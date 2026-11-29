@@ -1,0 +1,13 @@
+{
+  "name": "Motoko LTS",
+  "version": "2.0",
+  "arch": "arm64",
+  "base": "Ubuntu 24.04.5 LTS (noble)",
+  "format": "motoko-lts-2.0-ubuntu-arm64.tar.xz (proot 可直接运行，无需 root)",
+  "file": "motoko-lts-2.0-ubuntu-arm64.tar.xz",
+  "bytes": 36203964,
+  "sha256": "27a631a2e96798f5f26624df21965acdc036fafd0a8e9e16747808dc95389132",
+  "commands": 574,
+  "packages": 190,
+  "built_at": "2026-11-29T14:38:20Z"
+}

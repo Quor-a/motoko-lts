@@ -1,8 +1,16 @@
 # Motoko LTS
 
-**一个跑在 Android 上的 Linux 发行版。以 Ubuntu 24.04 LTS（noble）arm64 用户态为底座，把“命令不全”这件事补上，命名为 Motoko LTS。**
+**一个跑在 Android 上的 Linux 发行版，支持 Ubuntu / Debian / Alpine 三种底座，各自保留原生 shell 与包管理器，命名为 Motoko LTS。**
 
-Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`top`、`ip`、`curl`、`git`、`vim`、`jq`、`tree` 等常用工具；Motoko LTS 在同一个 noble 底座上把完整命令行补齐（**不含编译器/调试器/语言运行时**），并保持与 Ubuntu 仓库的二进制兼容——`apt install` 仍然直连 `ports.ubuntu.com`。
+Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`top`、`ip`、`curl`、`vim`、`jq`、`tree` 等常用工具；Motoko LTS 把完整命令行补齐（**不含编译器/调试器/语言运行时**）。
+
+| 底座 | shell | 包管理 | 压缩体积 |
+|---|---|---|---|
+| Ubuntu 24.04.5 LTS (noble) | bash 5.2 + dash | apt / dpkg | ~35 MB |
+| Debian 12 (bookworm) | bash 5.2 + dash | apt / dpkg | ~38 MB |
+| Alpine 3.20 | bash 5.2 + busybox ash | apk | ~11 MB |
+
+“各自原生”是硬约束：Alpine 的 `/bin/sh` 仍是 busybox ash，bash 用 Alpine 官方 musl 包；Debian/Ubuntu 的 `/bin/sh` 仍是 dash，包管理走各自仓库与归档密钥，不把 Ubuntu 的二进制硬塞给别的底座。
 
 ## 它是什么
 
@@ -17,7 +25,8 @@ Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`
 
 ```bash
 pkg install -y proot tar zstd curl
-bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v1.8/motoko-lts-1.8-arm64.tar.xz
+# 三选一：ubuntu / debian / alpine
+bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v2.0/motoko-lts-2.0-ubuntu-arm64.tar.xz
 motoko            # 进入 Motoko LTS
 motoko info       # 版本、包数、命令数、存储
 ```
@@ -47,7 +56,8 @@ motoko pkg install build-essential   # 需要编译时再装工具链
 motoko-lts/
 ├── build/
 │   ├── build.sh              # 可复现构建：组装 → 品牌化 → 裁剪 → 打包
-│   ├── bootstrap.sh          # 自研组装器：从仓库 deb 从零建 rootfs
+│   ├── bootstrap.sh          # apt 底座自研组装器（ubuntu / debian）
+│   ├── bootstrap-alpine.sh   # Alpine 底座：minirootfs + apk 装 bash/工具集
 │   ├── offline-install.py    # 宿主侧解包并重建 dpkg 数据库
 │   ├── packages/*.list       # 四组清单（基础、核心、网络、文本归档）
 │   └── packages.optional/    # 可选开发工具链清单（默认不装）
@@ -95,7 +105,13 @@ PROFILE=full ./build/build.sh all
 ./build/build.sh all
 ```
 
-产物落在 `dist/`：`motoko-lts-1.8-arm64.tar.xz`（35 MB，解包 174 MB）、`.sha256`、`.json`（含命令数/包数/大小）。
+产物落在 `dist/`：`motoko-lts-2.0-<flavor>-arm64.tar.xz`、`.sha256`、`.json`（含命令数/包数/大小）。
+
+```bash
+FLAVOR=ubuntu ./build/build.sh all   # 35 MB / 190 包 / 574 命令
+FLAVOR=debian ./build/build.sh all   # 38 MB / 195 包 / 592 命令
+FLAVOR=alpine ./build/build.sh all   # 11 MB / 63 包 / 230 命令
+```
 
 构建与抽测记录见 `dist/verify.txt`。
 
@@ -116,4 +132,4 @@ PROFILE=full ./build/build.sh all
 4. `1.5`：默认 lean 档，34 MB / 188 包 / 571 命令，对齐 ubuntu-base 的体积量级；slim（65 MB）与 full 仍可选。
 6. `1.3`：整机快照 `motoko backup`（zstd 优先，缺 zstd 退回 xz）与 `motoko clean` 空间回收。
 7. `1.4`：`motoko restore` 校验并解包快照；doctor 改用真实开伪终端的 pty 探测。
-8. `2.0`：armhf/riscv64 变体、可写 overlay 持久层、rooted 设备 chroot 模式。
+8. `2.0`：多发行版架构（Ubuntu / Debian / Alpine），各自原生 shell 与包管理；下一步 armhf/riscv64 变体与可写持久层。

@@ -17,7 +17,26 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="${WORK:-$ROOT/.build}"
 ROOTFS="$WORK/rootfs"
 BOOT="$WORK/boot"
-MIRROR="${MIRROR:-http://ports.ubuntu.com/ubuntu-ports}"
+FLAVOR="${FLAVOR:-ubuntu}"
+case "$FLAVOR" in
+  ubuntu)
+    SUITE=noble; SEC_SUITE=noble-security; UPD_SUITE=noble-updates
+    MIRROR="${MIRROR:-http://ports.ubuntu.com/ubuntu-ports}"
+    SEC_MIRROR="${SEC_MIRROR:-http://ports.ubuntu.com/ubuntu-ports}"
+    COMPONENTS="main restricted universe multiverse"
+    KEYRING_DEB="${KEYRING_DEB:-http://archive.ubuntu.com/ubuntu/pool/main/u/ubuntu-keyring/ubuntu-keyring_2023.11.28.1_all.deb}"
+    KEYFILE_NAME=ubuntu-archive-keyring.gpg
+    ;;
+  debian)
+    SUITE=bookworm; SEC_SUITE=bookworm-security; UPD_SUITE=bookworm-updates
+    MIRROR="${MIRROR:-http://deb.debian.org/debian}"
+    SEC_MIRROR="${SEC_MIRROR:-http://deb.debian.org/debian-security}"
+    COMPONENTS="main contrib"
+    KEYRING_DEB="${KEYRING_DEB:-}"
+    KEYFILE_NAME=debian-archive-keyring.gpg
+    ;;
+  *) die "未知 FLAVOR：$FLAVOR（可用 ubuntu|debian）" ;;
+esac
 FRESH=0
 [ "${1:-}" = "--fresh" ] && FRESH=1
 
@@ -32,6 +51,10 @@ lists=("$ROOT"/build/packages/*.list)
 SEEDS="base-files base-passwd debconf"
 pkgs="$SEEDS $(cat "${lists[@]}" | sed 's/#.*//' | tr -s ' \t' '\n' | grep -v '^$' | sort -u | tr '\n' ' ')"
 pkgs="$(echo "$pkgs" | tr -s ' ')"
+# Debian 底座换用它自己的归档密钥包（ubuntu-keyring 在 bookworm 不存在）
+if [ "$FLAVOR" = debian ]; then
+  pkgs="$(echo "$pkgs" | sed 's/\bubuntu-keyring\b/debian-archive-keyring/g')"
+fi
 
 # 精简档：保留命令名与能力边界，去掉“运行时/本地化/XML”这类体积大户
 PROFILE="${PROFILE:-lean}"
@@ -66,16 +89,23 @@ mkdir -p "$BOOT"/{etc/apt/trusted.gpg.d,etc/apt/preferences.d,var/lib/apt/lists/
 [ -f "$BOOT/var/lib/dpkg/status" ] || : > "$BOOT/var/lib/dpkg/status"
 
 cat > "$BOOT/etc/apt/sources.list" <<EOF
-deb $MIRROR noble main restricted universe multiverse
-deb $MIRROR noble-updates main restricted universe multiverse
-deb $MIRROR noble-security main restricted universe multiverse
+deb $MIRROR $SUITE $COMPONENTS
+deb $MIRROR $UPD_SUITE $COMPONENTS
+deb $SEC_MIRROR $SEC_SUITE $COMPONENTS
 EOF
 
 # 官方归档密钥：优先复用宿主的 ubuntu-keyring，缺失则从仓库取
 KEYRING="$BOOT/etc/apt/trusted.gpg.d"
 if ! ls "$KEYRING"/*.gpg >/dev/null 2>&1; then
   # ubuntu-archive-keyring.gpg 内含全部归档签名密钥（2012/2018/2021…）
-  if [ -f /usr/share/keyrings/ubuntu-archive-keyring.gpg ]; then
+  if [ "$FLAVOR" = debian ]; then
+    mkdir -p "$BOOT/tmp"
+    ( cd "$BOOT/tmp" \
+      && curl -fsSLO https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb \
+      && dpkg-deb -x debian-archive-keyring_2025.1_all.deb kr \
+      && cp kr/usr/share/keyrings/debian-archive-keyring.gpg "$KEYRING/debian-archive-keyring.gpg" ) \
+      || die "无法取得 debian 归档密钥"
+  elif [ -f /usr/share/keyrings/ubuntu-archive-keyring.gpg ]; then
     cp /usr/share/keyrings/ubuntu-archive-keyring.gpg "$KEYRING/ubuntu-archive-keyring.gpg"
   elif ls /etc/apt/trusted.gpg.d/ubuntu-keyring-*.gpg >/dev/null 2>&1; then
     cp /etc/apt/trusted.gpg.d/ubuntu-keyring-*.gpg "$KEYRING/"
@@ -94,7 +124,7 @@ APT_OPTS=(
   -o "Dir::Cache=$BOOT/var/cache/apt"
   -o "Dir::Etc::sourcelist=$BOOT/etc/apt/sources.list"
   -o "Dir::Etc::sourceparts=$BOOT/etc/apt/preferences.d"
-  -o "Dir::Etc::trusted=$KEYRING/ubuntu-archive-keyring.gpg"
+  -o "Dir::Etc::trusted=$KEYRING/$KEYFILE_NAME"
   -o "Dir::Etc::trustedparts=$KEYRING"
   -o "Dir::State::status=$BOOT/var/lib/dpkg/status"
   -o "APT::Architecture=arm64"
@@ -103,15 +133,18 @@ APT_OPTS=(
   -o "APT::Get::List-Cleanup=0"
 )
 
-log "拉取 noble / noble-updates / noble-security 索引"
+log "拉取 $SUITE / $UPD_SUITE / $SEC_SUITE 索引（$FLAVOR）"
 apt-get "${APT_OPTS[@]}" update -qq || die "apt update 失败"
 
 log "解析并下载 $(echo "$pkgs" | wc -w) 个种子包的依赖闭包"
 # 清空上一个配置档留下的 deb，避免把 full 档的包混进 slim 产物
 rm -rf "$BOOT/var/cache/apt/archives"
 mkdir -p "$BOOT/var/cache/apt/archives/partial"
-apt-get "${APT_OPTS[@]}" install -d -y --no-install-recommends $pkgs 2>&1 \
-  | grep -E 'Fetched|Need to get|download only' || true
+if ! apt-get "${APT_OPTS[@]}" install -d -y --no-install-recommends $pkgs > "$WORK/bootstrap-apt.log" 2>&1; then
+  tail -25 "$WORK/bootstrap-apt.log" >&2
+  die "依赖解析/下载失败（详见 $WORK/bootstrap-apt.log）"
+fi
+grep -E 'Fetched|Need to get' "$WORK/bootstrap-apt.log" || true
 
 debdir="$BOOT/var/cache/apt/archives"
 ndeb=$(ls "$debdir"/*.deb 2>/dev/null | wc -l)

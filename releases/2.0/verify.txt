@@ -1,0 +1,37 @@
+Motoko LTS 2.0 · 多发行版构建验证（2026-11-29，x86_64 宿主 qemu-aarch64 + proot）
+
+【产物】dist/motoko-lts-2.0-<flavor>-arm64.tar.xz
+
+1) Ubuntu 24.04.5 LTS (noble)
+   - 自研 apt 组装：USTC ports 镜像，190 个 deb，dpkg 数据库重建
+   - 压缩 36,204,408 B（35 MB）；解包约 174 MB
+   - 包 190 / 命令 574
+   - 启动抽测：os-release = "Motoko LTS 2.0 (ubuntu, Android arm64)"；
+     bash 5.2.21、dash 0.5.12、perl 5.38.2、mawk、GNU sed 4.9；
+     motoko info / pkg installed(190) / interp 正常
+
+2) Debian 12 (bookworm)
+   - FLAVOR=debian；仓库 USTC debian + debian-security；
+     归档密钥 debian-archive-keyring 2025.1；195 个 deb
+   - 压缩 39,568,208 B（38 MB）；解包约 294 MB
+   - 包 195 / 命令 592
+   - 启动抽测：os-release = "Motoko LTS 2.0 (debian, Android arm64)"；
+     bash 5.2.15-2+b13、dash 0.5.12-2、apt/dpkg 正常；
+     motoko info / pkg info bash / pkg status 正常
+
+3) Alpine 3.20
+   - 官方 alpine-minirootfs-3.20.3-aarch64 起步（Alpine 无 apt 式逐包仓库）
+   - apk 安装：bash 5.2.26（aarch64-alpine-linux-musl）、bash-completion、
+     coreutils、procps、iproute2、curl、ca-certificates、jq、less、tar、xz、zstd 等
+   - 压缩 10,794,292 B（11 MB）；解包约 42 MB
+   - 包 63 / 命令 230
+   - 启动抽测：/bin/sh -> busybox ash 1.36.1；bash 为 Alpine 原生 musl 包；
+     apk 2.14.4 可用；motoko pkg status（apk 分支）正常
+
+【完整性】
+   xz -t 全部通过；sha256sum -c 全部 OK
+   Alpine 与 Debian 均从 dist 压缩包重新解包后启动复测通过
+
+【边界】
+   不内置开发工具链；Alpine 需要 apk add build-base，apt 底座需要 build-essential
+   proot 环境无 systemd / 内核模块

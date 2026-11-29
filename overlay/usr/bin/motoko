@@ -7,10 +7,11 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="1.8"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
+NAME="Motoko LTS"; VERSION="2.0"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
-  BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH"
+  BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH" PM="${MOTOKO_PM:-apt}"
+  [ -n "${MOTOKO_DISTRO:-}" ] && BASE="$MOTOKO_DISTRO"
 
 c_bold=$'\033[1m'; c_dim=$'\033[2m'; c_grn=$'\033[32m'; c_red=$'\033[31m'; c_yel=$'\033[33m'; c_off=$'\033[0m'
 [ -t 1 ] || { c_bold=; c_dim=; c_grn=; c_red=; c_yel=; c_off=; }
@@ -31,7 +32,11 @@ cmd_info() {
   echo "  架构       : $ARCH ($(uname -m))"
   echo "  运行方式   : $(runtime_name)$( [ "$(runtime_name)" = proot ] && echo " · 无 root · 共享 Android 内核" )"
   echo "  内核       : $(uname -r) (宿主提供，本发行版不含内核)"
-  echo "  已装软件包 : $(dpkg-query -f '${binary:Package}\n' -W 2>/dev/null | wc -l | tr -d ' ') 个"
+  if [ "$PM" = apk ]; then
+    echo "  已装软件包 : $(apk info 2>/dev/null | wc -l | tr -d ' ') 个 (apk)"
+  else
+    echo "  已装软件包 : $(dpkg-query -f '${binary:Package}\n' -W 2>/dev/null | wc -l | tr -d ' ') 个 (dpkg)"
+  fi
   echo "  可用命令   : $(wc -l < "$MANIFEST" 2>/dev/null | tr -d ' ') 个"
   echo "  存储       : $(df -h / 2>/dev/null | awk 'NR==2{print $3"/"$2" 已用 ("$5")"}')"
   [ -d /sdcard ] && echo "  安卓存储   : /sdcard → $(df -h /sdcard 2>/dev/null | awk 'NR==2{print $2" 可用"}')"
@@ -39,7 +44,34 @@ cmd_info() {
 
 cmd_version() { echo "$NAME $VERSION ($ARCH, base $BASE)"; }
 
+cmd_pkg_apk() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    update)  apk update "$@" ;;
+    upgrade) apk update && apk upgrade -U "$@" ;;
+    install) apk add "$@" ;;
+    remove|purge) apk del "$@" ;;
+    search)  apk search "$@" ;;
+    show|info) [ -n "${1:-}" ] || { echo "用法: motoko pkg info <包名>" >&2; return 1; }; apk info -a "$1" ;;
+    list)    apk list "$@" ;;
+    installed|list-installed) apk list -I 2>/dev/null | awk '{print $1}' | sed 's/-[0-9].*//' | sort ;;
+    status)
+      echo "${c_bold}包管理状态（apk / Alpine）${c_off}"
+      echo "  已装包     : $(apk list -I 2>/dev/null | wc -l | tr -d ' ')"
+      echo "  缓存占用   : $(du -sh /var/cache/apk 2>/dev/null | cut -f1)"
+      echo "  软件源     : $(grep -cvE '^#|^$' /etc/apk/repositories 2>/dev/null) 条"
+      ;;
+    fix)     apk fix "$@" ;;
+    clean)   rm -rf /var/cache/apk/*; echo "已清理 apk 缓存" ;;
+    autoremove) echo "apk 无 autoremove；可用 motoko pkg list 查看后 apk del 手工移除" ;;
+    mirror)  echo "${c_bold}软件源${c_off}"; grep -hvE '^#|^$' /etc/apk/repositories 2>/dev/null ;;
+    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|status|fix|clean|mirror|list}" ;;
+    *)       apk "$sub" "$@" ;;
+  esac
+}
+
 cmd_pkg() {
+  [ "$PM" = apk ] && { cmd_pkg_apk "$@"; return; }
   local sub="${1:-}"; shift || true
   case "$sub" in
     update)  apt-get update "$@" ;;
@@ -105,8 +137,15 @@ cmd_doctor() {
   [ "$(uname -m)" = aarch64 ] && ok "架构 aarch64" || { bad "架构异常: $(uname -m)"; fails=$((fails+1)); }
   [ "$(id -u)" = 0 ] && ok "root 身份（proot 伪 root）" || warn "当前非 root，apt 安装可能失败"
   [ -r /proc/self/status ] && ok "/proc 已挂载" || { bad "/proc 未挂载"; fails=$((fails+1)); }
-  timeout 8 getent ahosts ports.ubuntu.com >/dev/null 2>&1 && ok "DNS 解析正常" || { bad "DNS 解析失败"; fails=$((fails+1)); }
-  command -v apt-get >/dev/null && ok "apt 可用" || { bad "apt 缺失"; fails=$((fails+1)); }
+  local probe=ports.ubuntu.com
+  [ "$PM" = apk ] && probe=dl-cdn.alpinelinux.org
+  [ "$PM" = apt ] && [ "$(cat /etc/motoko/distro 2>/dev/null)" = debian ] && probe=deb.debian.org
+  timeout 8 getent ahosts "$probe" >/dev/null 2>&1 && ok "DNS 解析正常（$probe）" || { bad "DNS 解析失败"; fails=$((fails+1)); }
+  if [ "$PM" = apk ]; then
+    command -v apk >/dev/null && ok "apk 可用（Alpine）" || { bad "apk 缺失"; fails=$((fails+1)); }
+  else
+    command -v apt-get >/dev/null && ok "apt 可用" || { bad "apt 缺失"; fails=$((fails+1)); }
+  fi
   if locale -a 2>/dev/null | grep -qi 'c\.utf8'; then
     ok "UTF-8 locale 就绪（C.UTF-8，glibc 内置）"
   elif locale -a 2>/dev/null | grep -qi 'zh_CN.utf8'; then
@@ -127,7 +166,11 @@ cmd_doctor() {
   if ip route show default >/dev/null 2>&1 || route -n 2>/dev/null | grep -q '^0.0.0.0'; then
     ok "默认路由存在"
   else warn "无默认路由（离线或未联网，属正常）"; fi
-  if [ "$(dpkg --audit 2>&1 | wc -l)" -eq 0 ]; then ok "dpkg 状态一致"; else bad "dpkg 有未完成配置（motoko pkg fix）"; fails=$((fails+1)); fi
+  if [ "$PM" = apk ]; then
+    apk info -e musl >/dev/null 2>&1 && ok "apk 数据库可用（musl 已登记）" || { bad "apk 数据库异常"; fails=$((fails+1)); }
+  else
+    if [ "$(dpkg --audit 2>&1 | wc -l)" -eq 0 ]; then ok "dpkg 状态一致"; else bad "dpkg 有未完成配置（motoko pkg fix）"; fails=$((fails+1)); fi
+  fi
   local lports; lports=$(ss -lnt 2>/dev/null | awk 'NR>1' | wc -l | tr -d ' ')
   echo "  监听端口   : ${lports:-0} 个（motoko port list 查看）"
   echo; [ "$fails" -eq 0 ] && echo "结论：环境健康。" || echo "结论：$fails 项硬性检查未通过。"
@@ -136,14 +179,28 @@ cmd_doctor() {
 
 cmd_interp() {
   local rc=0 v
-  echo "${c_bold}Shell 与解释器${c_off}（对照 ubuntu-base 24.04：bash / dash / mawk / perl-base / sed）"
+  if [ "$PM" = apk ]; then
+    echo "${c_bold}Shell 与解释器${c_off}（Alpine 原生：bash / busybox ash / busybox awk / GNU sed）"
+  else
+    echo "${c_bold}Shell 与解释器${c_off}（对照 ubuntu-base 24.04：bash / dash / mawk / perl-base / sed）"
+  fi
 
   v=$(bash --version 2>/dev/null | head -1); [ -n "$v" ] && ok "bash       $v" || { bad "bash 缺失"; rc=1; }
-  v=$(dpkg-query -W -f '${Version}' dash 2>/dev/null); [ -n "$v" ] && ok "dash       $v（/bin/sh）" || warn "dash 缺失"
+  if [ "$PM" = apk ]; then
+    v=$(/bin/busybox 2>/dev/null | head -1); [ -n "$v" ] && ok "ash        $v（/bin/sh → busybox ash，Alpine 原生）" || warn "busybox 缺失"
+  else
+    v=$(dpkg-query -W -f '${Version}' dash 2>/dev/null); [ -n "$v" ] && ok "dash       $v（/bin/sh）" || warn "dash 缺失"
+  fi
   v=$(perl -v 2>/dev/null | sed -n '2s/^This is //p'); if [ -n "$v" ]; then
     ok "perl       $v"; [ "$(perl -e 'print 6*7')" = 42 ] && ok "perl 执行   6*7=42" || { bad "perl 无法执行"; rc=1; }
+  elif [ "$PM" = apk ]; then
+    warn "Alpine 默认不含 perl；需要时 motoko pkg install perl"; rc=1
   else warn "perl-base 未安装（可 motoko pkg install perl-base）"; rc=1; fi
-  v=$(awk -W version 2>&1 | head -1); [ -n "$v" ] && ok "awk        $v" || warn "awk 缺失"
+  if [ "$PM" = apk ]; then
+    v=$(/bin/busybox 2>/dev/null | head -1); [ -n "$v" ] && ok "awk        busybox awk（$v）" || warn "awk 缺失"
+  else
+    v=$(awk -W version 2>&1 | head -1); [ -n "$v" ] && ok "awk        $v" || warn "awk 缺失"
+  fi
   v=$(sed --version 2>/dev/null | head -1); [ -n "$v" ] && ok "sed        $v" || warn "sed 缺失"
   v=$(grep --version 2>/dev/null | head -1); [ -n "$v" ] && ok "grep       $v" || warn "grep 缺失"
 

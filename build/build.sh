@@ -17,8 +17,21 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 ARCH=arm64
-BASE_VERSION=24.04.5
-BASE_NAME="ubuntu-base-${BASE_VERSION}-base-${ARCH}.tar.gz"
+FLAVOR="${FLAVOR:-ubuntu}"
+case "$FLAVOR" in
+  ubuntu)
+    BASE_VERSION=24.04.5; CODENAME=noble; BASE_LABEL="Ubuntu 24.04.5 LTS (noble)"
+    PM_KIND=apt; BUILD_BASE="ports.ubuntu.com / noble arm64"; ID_LIKE=ubuntu ;;
+  debian)
+    BASE_VERSION=12; CODENAME=bookworm; BASE_LABEL="Debian GNU/Linux 12 (bookworm)"
+    PM_KIND=apt; BUILD_BASE="deb.debian.org / bookworm arm64"; ID_LIKE=debian ;;
+  alpine)
+    BASE_VERSION=3.20; CODENAME=v3.20; BASE_LABEL="Alpine Linux 3.20"
+    PM_KIND=apk; BUILD_BASE="mirrors.ustc.edu.cn/alpine / v3.20"; ID_LIKE=alpine ;;
+  *)
+    BASE_VERSION=unknown; CODENAME=unknown; BASE_LABEL="${FLAVOR}"; PM_KIND=unknown; BUILD_BASE="${FLAVOR}"; ID_LIKE="${FLAVOR}" ;;
+esac
+BASE_NAME="${FLAVOR}-${BASE_VERSION}-base-${ARCH}"
 BASE_BASEURL="${BASE_BASEURL:-https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release}"
 WORK="${WORK:-$ROOT/.build}"
 DIST="$ROOT/dist"
@@ -109,7 +122,11 @@ in_root() {
 # 解析 Motoko 自己的种子清单、下载 deb、解包并重建 dpkg 数据库。
 stage_base() {
   log "自研组装 rootfs（不使用 ubuntu-base 预构建包）"
-  "$ROOT/build/bootstrap.sh" ${BOOTSTRAP_ARGS:-}
+  if [ "$FLAVOR" = alpine ]; then
+    "$ROOT/build/bootstrap-alpine.sh" ${BOOTSTRAP_ARGS:-}
+  else
+    "$ROOT/build/bootstrap.sh" ${BOOTSTRAP_ARGS:-}
+  fi
   [ "$RUNNER" = proot ] && install -m755 "$TOOLS/qemu-aarch64-static" "$ROOTFS/usr/bin/" || true
 }
 
@@ -175,20 +192,54 @@ merge_usr() {
 
 stage_image() {
   [ -d "$ROOTFS/etc" ] || die "缺少 rootfs，请先执行 build.sh base packages"
-  log "修复 merged-usr 目录结构"
-  merge_usr
-  log "补齐 alternatives / 时区 / 证书"
-  "$ROOT/build/postprocess.sh" "$ROOTFS"
+  if [ "$FLAVOR" != alpine ]; then
+    log "修复 merged-usr 目录结构"
+    merge_usr
+    log "补齐 alternatives / 时区 / 证书"
+    "$ROOT/build/postprocess.sh" "$ROOTFS"
+  else
+    log "Alpine 底座：保留其原生目录结构（不套 Debian 式 merged-usr 修补）"
+    mkdir -p "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/root" "$ROOTFS/tmp" "$ROOTFS/etc/profile.d"
+    chmod 1777 "$ROOTFS/tmp" 2>/dev/null || true
+    [ -e "$ROOTFS/etc/mtab" ] || ln -s /proc/mounts "$ROOTFS/etc/mtab"
+  fi
   log "写入 Motoko 品牌 overlay"
+  rm -f "$ROOTFS/usr/bin/which" "$ROOTFS/usr/bin/sponge"
   cp -a "$ROOT/overlay/." "$ROOTFS/"
+  cat > "$ROOTFS/etc/os-release" <<OSREL
+PRETTY_NAME="Motoko LTS ${VERSION} (${FLAVOR}, Android arm64)"
+NAME="Motoko LTS"
+VERSION_ID="${VERSION}"
+VERSION="${VERSION} (Android arm64)"
+ID=motoko
+ID_LIKE=${ID_LIKE}
+HOME_URL="https://github.com/Quor-a/motoko-lts"
+MOTOKO_FLAVOR="${FLAVOR}"
+MOTOKO_BASE="${BASE_LABEL}"
+OSREL
+  printf '%s\n' "${FLAVOR}" > "$ROOTFS/etc/motoko/distro"
+  cat > "$ROOTFS/etc/motoko/motd" <<MOTD
+  __  __  ___  _____ ___  _  __ __
+ |  \/  |/ _ \|_   _/ _ \| |/ /
+ | |\/| | (_) | | || (_) |   <
+ |_|  |_|\___/  |_| \___/|_|\_\
+
+ Motoko LTS ${VERSION}  ·  ${BASE_LABEL}  ·  ${ARCH}  ·  ${PM_KIND}
+ 输入 motoko help 查看发行版命令；motoko pkg 使用 ${PM_KIND} 安装/查询软件包。
+MOTD
   chmod 755 "$ROOTFS/usr/bin/motoko"
   rm -f "$ROOTFS/usr/bin/qemu-aarch64-static"
 
   log "生成命令清单与包清单"
   find "$ROOTFS/usr/bin" "$ROOTFS/usr/sbin" -maxdepth 1 \( -type f -o -type l \) -printf '%f\n' 2>/dev/null \
     | sort -u > "$ROOTFS/usr/lib/motoko/command-manifest.txt"
-  awk '/^Package: /{p=$2} /^Version: /{print p"\t"$2}' "$ROOTFS/var/lib/dpkg/status" \
-    | sort -u > "$ROOTFS/usr/lib/motoko/packages.txt"
+  if [ "$FLAVOR" = alpine ]; then
+    sed -n 's/^P://p' "$ROOTFS/lib/apk/db/installed" 2>/dev/null \
+      | sort -u > "$ROOTFS/usr/lib/motoko/packages.txt"
+  else
+    awk '/^Package: /{p=$2} /^Version: /{print p"\t"$2}' "$ROOTFS/var/lib/dpkg/status" \
+      | sort -u > "$ROOTFS/usr/lib/motoko/packages.txt"
+  fi
 
   # apt 索引占 200MB+，属于“缓存”而非系统内容；剥掉后首启 apt update 会重建
   if [ -d "$ROOTFS/var/lib/apt/lists" ]; then
@@ -200,8 +251,14 @@ stage_image() {
 
   cat >> "$ROOTFS/etc/motoko/motoko.conf" <<EOF
 MOTOKO_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-MOTOKO_BUILD_BASE="Motoko 自研 bootstrap（ports.ubuntu.com / noble arm64）"
+MOTOKO_BUILD_BASE="Motoko 自研 bootstrap（${BUILD_BASE}）"
 MOTOKO_PROFILE="${PROFILE:-lean}"
+MOTOKO_FLAVOR="${FLAVOR}"
+MOTOKO_PM="${PM_KIND}"
+MOTOKO_DISTRO="${BASE_LABEL}"
+MOTOKO_BASE_NAME="$(echo "$BASE_LABEL" | sed 's/ [0-9].*//')"
+MOTOKO_BASE_VERSION="${BASE_VERSION}"
+MOTOKO_BASE_CODENAME="${CODENAME}"
 EOF
 
   # /usr/share/doc：只保留版权文件（GPL 合规必需），其余说明文档裁掉
@@ -220,7 +277,7 @@ EOF
     rm -rf "$ROOTFS/usr/lib/git-core" "$ROOTFS/usr/lib/7zip" "$ROOTFS/usr/lib/cargo"
   fi
 
-  local base="motoko-lts-${VERSION}-${ARCH}"
+  local base="motoko-lts-${VERSION}-${FLAVOR}-${ARCH}"
   log "打包 rootfs"
   if command -v zstd >/dev/null 2>&1; then
     ( cd "$ROOTFS" && tar --numeric-owner --sort=name -cf - . ) \

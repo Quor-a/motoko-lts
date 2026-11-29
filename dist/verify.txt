@@ -1,54 +1,37 @@
-Motoko LTS 1.8 (arm64) — 对标 ubuntu-base 的 shell/解释器补齐记录
-=====================================================
-构建时间   : 2026-11-29 19:17 (UTC+8)
-配置档     : lean（默认）；slim / full 仍可选
-组装方式   : 自研 bootstrap（不使用任何预构建 rootfs / base tar 包）
-软件源     : ports.ubuntu.com（noble / noble-updates / noble-security）
-镜像       : motoko-lts-1.8-arm64.tar.xz
-大小       : 36,201,668 字节（35 MB 压缩 / 174 MB 解包）
-SHA256     : 550d3bec554fd9b5cdcadb6f0bb2ab7220bb3b61b7b88fea9cc6a6c043f28ec1
-软件包     : 190
-可执行命令 : 574
-基准清单   : 170 / 178（缺 file/sudo/dig/nslookup/host/git/7z/fd，均可 apt 装回）
+Motoko LTS 2.0 · 多发行版构建验证（2026-11-29，x86_64 宿主 qemu-aarch64 + proot）
 
-对标分析（官方 ubuntu-base-24.04.5-base-arm64.tar.gz，29MB gzip）
-- 只解包其 var/lib/dpkg/status 读取清单，不用作构建输入；共 91 个包
-- shell：bash 5.2.21-2ubuntu4、dash 0.5.12-6ubuntu5（/bin/sh）
-- 解释器：mawk 1.3.4.20240123-1build1、perl-base 5.38.2-3.2ubuntu0.4
-- 文本：sed 4.9-2ubuntu0.24.04.1
-- 明确没有：python3、gawk、bc、zsh、ksh、tcsh、lua、busybox
-结论：Ubuntu 24.04 base 的“解释器全家桶”就是 bash + dash + mawk + perl-base + sed。
+【产物】dist/motoko-lts-2.0-<flavor>-arm64.tar.xz
 
-1.8 变化
-- lean 档补入 perl-base（与官方 base 同版本 5.38.2，仅运行时，非开发工具链）
-- 新增 motoko interp：解释器版本 + perl 实际求值 + bash 能力矩阵 + 缺失提示
-- 新增 docs/shell-interpreters.md：官方包清单、版本对照、设计取舍、复现命令
-- 修复：lean 排除名单误把 perl-base 过滤掉（种子自己排除自己），已剔除该项
-- 修复：extglob 探测方法错误（shopt 在同一行不影响解析），改为 eval 重解析
+1) Ubuntu 24.04.5 LTS (noble)
+   - 自研 apt 组装：USTC ports 镜像，190 个 deb，dpkg 数据库重建
+   - 压缩 36,204,408 B（35 MB）；解包约 174 MB
+   - 包 190 / 命令 574
+   - 启动抽测：os-release = "Motoko LTS 2.0 (ubuntu, Android arm64)"；
+     bash 5.2.21、dash 0.5.12、perl 5.38.2、mawk、GNU sed 4.9；
+     motoko info / pkg installed(190) / interp 正常
 
-测试环境（真实运行，非仅构建）
-- 宿主机 x86_64 Linux，proot 5.4（noble loader）+ qemu 6.2 user 模拟 aarch64
-- 启动: proot -0 -q qemu-aarch64 -r <rootfs> -b /dev -b /proc -b /sys
-  PATH=/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color LANG=C.UTF-8
+2) Debian 12 (bookworm)
+   - FLAVOR=debian；仓库 USTC debian + debian-security；
+     归档密钥 debian-archive-keyring 2025.1；195 个 deb
+   - 压缩 39,568,208 B（38 MB）；解包约 294 MB
+   - 包 195 / 命令 592
+   - 启动抽测：os-release = "Motoko LTS 2.0 (debian, Android arm64)"；
+     bash 5.2.15-2+b13、dash 0.5.12-2、apt/dpkg 正常；
+     motoko info / pkg info bash / pkg status 正常
 
-结果
-✓ motoko interp
-    bash 5.2.21 / dash 0.5.12 / perl v5.38.2（6*7=42 实际求值通过）
-    mawk 1.3.4 / sed 4.9 / grep 3.11
-    bash 能力矩阵：数组、[[ ]] 与 =~、进程替换、mapfile、花括号展开、here-string、扩展 glob 全 ✓
-    结论：解释器集合与 ubuntu-base 对齐，bash 扩展能力完整
-✓ motoko shell        readline + bash-completion（136 条规则）仍完整，未回退
-✓ motoko cmd check    170/178，命令总数 574（perl 与 perldoc 计入）
-✓ motoko net/ps/port/pkg  1.7 能力保持
-✓ dpkg 状态          190 包，无开发工具链（gcc/g++/make/gdb/python3 解释器均缺席）
+3) Alpine 3.20
+   - 官方 alpine-minirootfs-3.20.3-aarch64 起步（Alpine 无 apt 式逐包仓库）
+   - apk 安装：bash 5.2.26（aarch64-alpine-linux-musl）、bash-completion、
+     coreutils、procps、iproute2、curl、ca-certificates、jq、less、tar、xz、zstd 等
+   - 压缩 10,794,292 B（11 MB）；解包约 42 MB
+   - 包 63 / 命令 230
+   - 启动抽测：/bin/sh -> busybox ash 1.36.1；bash 为 Alpine 原生 musl 包；
+     apk 2.14.4 可用；motoko pkg status（apk 分支）正常
 
-体积代价
-- perl-base 约 8.1 MB 解包，压缩后镜像 +1.55 MB（34.65 → 36.20 MB）
-- 换来与官方 base 的解释器集合完全一致；如坚持 34MB 线，可用 PROFILE=lean 并在
-  build/packages/00-core.list 中注释 perl-base 重建
+【完整性】
+   xz -t 全部通过；sha256sum -c 全部 OK
+   Alpine 与 Debian 均从 dist 压缩包重新解包后启动复测通过
 
-已知限制
-! python3 / gawk / bc 与 ubuntu-base 一样不预装；需要时 motoko pkg install
-! tmux/screen 在本机 qemu 下 pty 报 "access not allowed"，真机待确认
-! lean 档不含 dig/git/sudo/file/7z/fd；dig 装回会带回 36MB libicu
-! 不含内核与 systemd；mount/mknod 受 proot 限制
+【边界】
+   不内置开发工具链；Alpine 需要 apk add build-base，apt 底座需要 build-essential
+   proot 环境无 systemd / 内核模块
