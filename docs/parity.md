@@ -10,7 +10,7 @@
 
 | 指标 | Ubuntu 24.04 LTS base | Motoko LTS 1.0 |
 |---|---|---|
-| 可执行命令总数 | 409 | **692** |
+| 可执行命令总数 | 409 | **650** |
 | 基准清单覆盖 | 109 / 178 = **61%** | **178 / 178 = 100%** |
 | 开箱即用的网络工具 | 无 `curl`/`wget`，只有 apt 自带的 HTTP 客户端 | `curl`、`wget`、`git`、`ssh`、`scp`、`rsync`、`nc`、`socat`、`tcpdump`、`dig`、`ping`、`traceroute`、`mtr` |
 | 进程与系统观测 | `ps`/`top`/`free` 全缺 | `procps` + `psmisc` + `lsof` + `strace` + `htop` |
@@ -33,7 +33,7 @@
 
 - `ubuntu-standard` 仍不含 `curl`、`git`、`vim`、`build-essential`、`jq` 等，且会拉入 `rsyslog`、`cron` 这类需要 systemd/PID 1 的组件，在 proot 里只会增加体积与故障点。
 - `ubuntu-desktop` 约 2 GB，包含 GNOME、Wayland/X11 会话，在 Android 上无法直接运行。
-- Motoko 采取“**命令行完整 + 按需 apt**”的最小完整策略：119 MB 压缩包、解包约 749 MB，首次 `apt install` 任意桌面/服务包仍然可用。
+- Motoko 采取“**命令行完整 + 按需 apt**”的最小完整策略：86 MB 压缩包、解包约 427 MB，首次 `apt install` 任意桌面/服务包仍然可用。
 
 ## 如何在设备上复核
 

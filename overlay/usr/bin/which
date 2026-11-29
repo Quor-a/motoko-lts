@@ -1,0 +1,35 @@
+#!/bin/sh
+# which — Motoko LTS 自带实现
+#
+# Ubuntu noble 不提供独立的 which 包，debianutils 也不再附带，
+# 这里用 POSIX shell 实现常用语义：按 PATH 查找可执行文件，支持 -a 列出全部。
+# 退出码：任一参数未找到则 1，全部找到则 0。
+
+all=0
+case "${1:-}" in
+  -a|--all) all=1; shift ;;
+  --version) echo "which (Motoko LTS) 1.0"; exit 0 ;;
+  --help|-h)
+    echo "用法: which [-a] 命令..."
+    exit 0 ;;
+  "") echo "用法: which [-a] 命令..." >&2; exit 2 ;;
+esac
+
+status=0
+for name do
+  found=0
+  oldifs=$IFS
+  IFS=:
+  for dir in $PATH; do
+    [ -n "$dir" ] || continue
+    candidate="$dir/$name"
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+      echo "$candidate"
+      found=1
+      [ "$all" = 1 ] || break
+    fi
+  done
+  IFS=$oldifs
+  [ "$found" = 1 ] || status=1
+done
+exit $status

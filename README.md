@@ -8,6 +8,7 @@ Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`
 
 - **发行版形态**：arm64 rootfs（`tar.xz` / `tar.zst` 均可），在 Android 上通过 proot 运行，**不需要 root、不需要刷机、不虚拟化内核**。
 - **底座同源**：软件包全部来自 Ubuntu 24.04 LTS 官方 arm64 仓库，ABI/依赖关系与 noble 完全一致，`ID_LIKE="ubuntu debian"`、`UBUNTU_CODENAME=noble`。
+- **自研组装**：**不使用任何预构建 rootfs**。`build/bootstrap.sh` 在隔离 apt 工作区里按 Motoko 自己的种子清单解析依赖、下载 deb、逐个解包并重建 dpkg 数据库，`/etc` 骨架也由自己生成。
 - **命令完整**：预置 178 项基准命令（POSIX + GNU + 网络 + 归档 + 编辑器），覆盖 Ubuntu base 的全部缺口；**不内置编译器、调试器和语言运行时**，需要时一条命令补装。
 - **与手机互通**：`/sdcard` 直接挂到安卓共享存储，`adb push` 的文件进来就能用。
 - **品牌与工具**：`/etc/os-release`、`motoko` CLI（`info` / `doctor` / `cmd` / `pkg` / `storage`）、定制 motd 与中文 locale 配置。
@@ -16,7 +17,7 @@ Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`
 
 ```bash
 pkg install -y proot tar zstd curl
-bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v1.0/motoko-lts-1.0-arm64.tar.xz
+bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v1.1/motoko-lts-1.1-arm64.tar.xz
 motoko            # 进入 Motoko LTS
 motoko info       # 版本、包数、命令数、存储
 ```
@@ -45,8 +46,10 @@ motoko pkg install build-essential   # 需要编译时再装工具链
 ```
 motoko-lts/
 ├── build/
-│   ├── build.sh              # 可复现构建：拉 base → 装包 → 品牌化 → 打包
-│   ├── packages/*.list       # 三组清单（核心、网络、文本归档）
+│   ├── build.sh              # 可复现构建：组装 → 品牌化 → 裁剪 → 打包
+│   ├── bootstrap.sh          # 自研组装器：从仓库 deb 从零建 rootfs
+│   ├── offline-install.py    # 宿主侧解包并重建 dpkg 数据库
+│   ├── packages/*.list       # 四组清单（基础、核心、网络、文本归档）
 │   └── packages.optional/    # 可选开发工具链清单（默认不装）
 ├── overlay/                  # 品牌层，构建时覆盖到 rootfs
 │   ├── etc/os-release        # ID=motoko, ID_LIKE="ubuntu debian"
@@ -80,7 +83,7 @@ motoko pkg install build-essential gdb python3 python3-pip
 ./build/build.sh all
 ```
 
-产物落在 `dist/`：`motoko-lts-1.0-arm64.tar.xz`（119 MB，解包 749 MB）、`.sha256`、`.json`（含命令数/包数/大小）。
+产物落在 `dist/`：`motoko-lts-1.1-arm64.tar.xz`（86 MB，解包 427 MB）、`.sha256`、`.json`（含命令数/包数/大小）。
 
 构建与抽测记录见 `dist/verify.txt`。
 

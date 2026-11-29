@@ -23,6 +23,7 @@ mk() { [ -e "$R/usr/bin/$2" ] || ln -sf "$1" "$R/usr/bin/$2"; }
 [ -e "$R/usr/bin/gcc" ] && { mk gcc cc; }
 [ -e "$R/usr/bin/g++" ] && { mk g++ c++; }
 [ -e "$R/usr/bin/nc.openbsd" ] && mk nc.openbsd nc
+[ -e "$R/usr/bin/mawk" ] && { mk mawk awk; mk mawk nawk; }
 [ -e "$R/usr/bin/telnet.netkit" ] && mk telnet.netkit telnet
 [ -e "$R/usr/bin/inetutils-telnet" ] && mk inetutils-telnet telnet
 [ -e "$R/usr/bin/traceroute.db" ] && mk traceroute.db traceroute

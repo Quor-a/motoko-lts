@@ -4,8 +4,8 @@
 
 - **构建主机**：x86_64 或 arm64 的 Linux（推荐 Ubuntu 24.04 LTS；22.04 亦可，脚本会自动补一套新 glibc 给 proot 用）。
 - **不需要 root**：默认走 proot + qemu-user-static 交叉构建；若主机本身就是 arm64 且以 root 运行，脚本自动改用 chroot（更快）。
-- **磁盘**：工作目录预留 2 GiB（base 29 MB + 软件包 180 MB + 解包后约 750 MB + 压缩产物）。
-- **网络**：需要访问 `cdimage.ubuntu.com`（base 镜像）与 `ports.ubuntu.com` / `archive.ubuntu.com`（软件包与构建工具）。
+- **磁盘**：工作目录预留 1.5 GiB（下载的 deb 约 100 MB + 解包后约 430 MB + 打包临时文件）。
+- **网络**：需要访问 `ports.ubuntu.com`（arm64 软件包）与 `archive.ubuntu.com`（仅当宿主机缺 ubuntu 归档密钥时取一次 keyring）。
 
 ## 一条命令
 
@@ -16,27 +16,27 @@
 分阶段执行便于调试：
 
 ```bash
-./build/build.sh base       # 下载并校验 ubuntu-base-24.04.5-base-arm64.tar.gz
-./build/build.sh packages   # 安装 build/packages/*.list 里的包
-./build/build.sh image      # 品牌 overlay、命令清单、打包
+./build/build.sh base       # 自研组装 rootfs（bootstrap.sh：解析清单→下载→解包→建库→骨架）
+./build/build.sh image      # 品牌 overlay、命令清单、裁剪缓存、打包
 ```
 
 常用变量：
 
 ```bash
 WORK=/data/motoko-build ./build/build.sh all     # 自定义工作目录
-MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports ./build/build.sh packages
+MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports ./build/build.sh base
 ZSTD_LEVEL=19 JOBS=8 ./build/build.sh image      # 更小体积（更慢）
 EXTRA_LISTS=build/packages.optional/dev-toolchain.list ./build/build.sh all  # 需要工具链的变体
 ```
 
 ## 构建做了什么
 
-1. **取底座**：`ubuntu-base-24.04.5-base-arm64.tar.gz`，用官方 `SHA256SUMS` 校验（校验失败直接中止）。
-2. **补命令**：合并 `build/packages/*.list`，一次 `apt-get install --no-install-recommends` 装入核心系统、网络、文本归档三组包。`build/packages.optional/` 里的开发工具链默认不参与构建。
-3. **品牌化**：`overlay/` 覆盖 `/etc/os-release`、`/etc/lsb-release`、`/etc/issue`、`/etc/motoko/*`、`/etc/profile.d/00-motoko.sh`、`/usr/bin/motoko`；补 `fd`、`nc` 等 alternatives 软链（`python`/`pip` 仅在装了工具链的变体里生效）。
-4. **采集清单**：生成 `/usr/lib/motoko/command-manifest.txt`（命令总表）与 `packages.txt`（包与版本快照），写入构建时间与 base 版本。
-5. **打包**：`tar --numeric-owner --sort=name | zstd -12`（主机无 zstd 时退回 `xz -6`），产出 `dist/motoko-lts-1.0-arm64.tar.{zst,xz}`，同时写 `.sha256` 和 `.json` 元数据。
+1. **自研组装**（`build/bootstrap.sh`）：不使用任何预构建发行版 rootfs。在宿主机建一个隔离的 apt 工作区（自带 sources.list 与官方归档密钥、空的 dpkg status），把 `build/packages/*.list` 当作种子清单，解析出完整依赖闭包后 `apt-get install -d` 只下载 deb；随后逐个 `dpkg-deb -x` 解包，并由 `offline-install.py` 重建 `/var/lib/dpkg/status` 与 `info/`。
+2. **生成 /etc 骨架**：从 base-passwd 的 master 生成 `passwd`/`group`/`shadow`，写 `hostname`、`hosts`、`resolv.conf`、`nsswitch.conf`、`fstab`、`profile`、`bash.bashrc`、`sources.list`、`machine-id`、`timezone`，建立 `/var/lib/dpkg/arch` 等目录（等价于 Debian 安装器与各包 postinst 的关键动作）。
+3. **补命令**：种子清单分四组（`00-base` / `00-core` / `01-network` / `02-text-archive`）；`build/packages.optional/` 里的开发工具链默认不参与构建。
+4. **品牌化**：`overlay/` 覆盖 `/etc/os-release`、`/etc/lsb-release`、`/etc/issue`、`/etc/motoko/*`、`/etc/profile.d/00-motoko.sh`、`/usr/bin/motoko`、自带的 `which`；补 `fd`、`nc`、`awk` 等 alternatives 软链。
+5. **采集清单**：生成 `/usr/lib/motoko/command-manifest.txt`（命令总表）与 `packages.txt`（包与版本快照），写入构建时间与组装来源。
+6. **裁剪与打包**：删掉 `var/lib/apt/lists`（约 200 MB 的索引缓存，首启 `apt update` 会重建），再 `tar --numeric-owner --sort=name | zstd -12`（主机无 zstd 时退回 `xz -6`），产出 `dist/motoko-lts-<ver>-arm64.tar.{zst,xz}`，同时写 `.sha256` 和 `.json` 元数据。
 
 ## 交叉构建的两个坑（脚本已处理）
 
@@ -52,8 +52,8 @@ EXTRA_LISTS=build/packages.optional/dev-toolchain.list ./build/build.sh all  # �
 
 ```bash
 cd dist
-sha256sum -c motoko-lts-1.0-arm64.tar.xz.sha256
-cat motoko-lts-1.0-arm64.json      # 命令数、包数、大小、构建时间
+sha256sum -c motoko-lts-1.1-arm64.tar.xz.sha256
+cat motoko-lts-1.1-arm64.json      # 命令数、包数、大小、构建时间
 ```
 
 镜像内自检（装到设备后）：
@@ -67,12 +67,12 @@ motoko doctor        # 架构 / 伪 root / proc / DNS / apt / locale / 存储
 
 ```bash
 # 方式 A：推到手机，在 Termux 里安装
-adb push dist/motoko-lts-1.0-arm64.tar.xz /sdcard/Download/
+adb push dist/motoko-lts-1.1-arm64.tar.xz /sdcard/Download/
 # Termux 中：
-bash install.sh /sdcard/Download/motoko-lts-1.0-arm64.tar.xz
+bash install.sh /sdcard/Download/motoko-lts-1.1-arm64.tar.xz
 
 # 方式 B：先传到任意 HTTPS 服务器，再用 URL 安装（安装器会自动取 .sha256）
-bash install.sh https://example.com/motoko-lts-1.0-arm64.tar.xz
+bash install.sh https://example.com/motoko-lts-1.1-arm64.tar.xz
 ```
 
 ## 目录约定

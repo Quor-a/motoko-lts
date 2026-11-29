@@ -105,30 +105,12 @@ in_root() {
 }
 
 # ---------------------------------------------------------------- 阶段 1
+# 自研组装：不使用任何预构建发行版 tar 包，由 bootstrap.sh 从 ports 仓库
+# 解析 Motoko 自己的种子清单、下载 deb、解包并重建 dpkg 数据库。
 stage_base() {
-  mkdir -p "$WORK/base"
-  cd "$WORK/base"
-  if [ ! -f "$BASE_NAME" ]; then
-    log "下载 $BASE_NAME"
-    curl -fL --retry 3 -O "$BASE_BASEURL/$BASE_NAME"
-    curl -fsSL -o SHA256SUMS "$BASE_BASEURL/SHA256SUMS"
-  fi
-  log "校验 SHA256"
-  grep "[ *]$BASE_NAME\$" SHA256SUMS | sha256sum -c -
-  log "解包到 $ROOTFS"
-  rm -rf "$ROOTFS"; mkdir -p "$ROOTFS"
-  tar -xzf "$BASE_NAME" -C "$ROOTFS"
-  echo 'Asia/Shanghai' > "$ROOTFS/etc/timezone"
-  printf 'en_US.UTF-8 UTF-8\nzh_CN.UTF-8 UTF-8\n' > "$ROOTFS/etc/locale.gen"
-  echo 'motoko' > "$ROOTFS/etc/hostname"
-  printf '127.0.0.1\tlocalhost\n127.0.1.1\tmotoko\n' > "$ROOTFS/etc/hosts"
-  printf 'man-db man-db/auto-update boolean false\ntzdata tzdata/Areas select Asia\ntzdata tzdata/Zones/Asia select Shanghai\n' \
-    > "$ROOTFS/tmp/preseed.txt"
-  [ "$RUNNER" = proot ] && install -m755 "$TOOLS/qemu-aarch64-static" "$ROOTFS/usr/bin/"
-  if [ -n "${MIRROR:-}" ]; then
-    sed -i "s|http://ports.ubuntu.com/ubuntu-ports|$MIRROR|g" "$ROOTFS/etc/apt/sources.list.d/"*.sources
-  fi
-  log "base 就绪：$(du -sh "$ROOTFS" | cut -f1)"
+  log "自研组装 rootfs（不使用 ubuntu-base 预构建包）"
+  "$ROOT/build/bootstrap.sh" ${BOOTSTRAP_ARGS:-}
+  [ "$RUNNER" = proot ] && install -m755 "$TOOLS/qemu-aarch64-static" "$ROOTFS/usr/bin/" || true
 }
 
 # ---------------------------------------------------------------- 阶段 2
@@ -208,9 +190,17 @@ stage_image() {
   awk '/^Package: /{p=$2} /^Version: /{print p"\t"$2}' "$ROOTFS/var/lib/dpkg/status" \
     | sort -u > "$ROOTFS/usr/lib/motoko/packages.txt"
 
+  # apt 索引占 200MB+，属于“缓存”而非系统内容；剥掉后首启 apt update 会重建
+  if [ -d "$ROOTFS/var/lib/apt/lists" ]; then
+    log "裁剪 apt 索引缓存（预计省 200MB 解包体积）"
+    rm -rf "$ROOTFS/var/lib/apt/lists"
+    mkdir -p "$ROOTFS/var/lib/apt/lists/partial"
+  fi
+  rm -rf "$ROOTFS/var/cache/apt/archives"/*.deb 2>/dev/null || true
+
   cat >> "$ROOTFS/etc/motoko/motoko.conf" <<EOF
 MOTOKO_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-MOTOKO_BUILD_BASE="${BASE_NAME}"
+MOTOKO_BUILD_BASE="Motoko 自研 bootstrap（ports.ubuntu.com / noble arm64）"
 EOF
 
   local base="motoko-lts-${VERSION}-${ARCH}"
@@ -251,9 +241,8 @@ EOF
 
 detect_runner
 case "$STAGE" in
-  all)      fetch_host_tools; stage_base; stage_packages; stage_image ;;
+  all)      fetch_host_tools; stage_base; stage_image ;;
   base)     fetch_host_tools; stage_base ;;
-  packages) fetch_host_tools; stage_packages ;;
   image)    stage_image ;;
-  *)        die "未知阶段：$STAGE（可用 all|base|packages|image）" ;;
+  *)        die "未知阶段：$STAGE（可用 all|base|image）" ;;
 esac

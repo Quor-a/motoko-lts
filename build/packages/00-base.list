@@ -1,0 +1,35 @@
+# Motoko LTS — 基础系统种子（自研组装的最小底座）
+#
+# 这份清单是“从零组装”的起点：不依赖任何预构建 rootfs，以下包由
+# bootstrap.sh 从 ports.ubuntu.com 解析依赖闭包后逐个解包。
+# 原则：只放让系统可启动、可 apt、可登录所需的最小集合；
+# 编辑器、网络、归档等能力由 01/02 清单负责。
+
+base-files        # /etc 骨架、发行版标识文件
+base-passwd       # passwd/group 主模板
+bash              # 交互 shell
+dash              # /bin/sh（POSIX 脚本）
+coreutils         # ls/cp/mv/sort/date/… 整套
+sed
+grep
+findutils
+diffutils
+mawk              # awk
+debianutils       # tempfile, run-parts（noble 已不附带 which，改由 overlay 自带）
+util-linux        # mount 之外的分区/系统工具
+mount             # mount, umount（proot 下不可用，但命令要在位）
+bsdextrautils     # hexdump, col, look（新版从 bsdmainutils 拆出）
+hostname
+netbase
+tzdata
+ca-certificates
+ubuntu-keyring    # guest 内 apt 校验官方仓库签名
+libc-bin          # ldconfig, locale
+ncurses-base
+ncurses-bin
+apt
+dpkg
+debconf
+gzip
+man-db
+less
