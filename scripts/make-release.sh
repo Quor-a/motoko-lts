@@ -32,6 +32,7 @@ cat > "$OUT/RELEASE.md" <<'REL_EOF'
 Android 上的 Linux 发行版用户态：Ubuntu 24.04.5 LTS (noble) 底座，proot 运行，无需 root。
 **本版本不内置开发工具链**（无 gcc/g++/make/gdb/python3），需要时 \`motoko pkg install build-essential python3\`。
 **1.1 起改为自研组装**：不再解压官方 base tar 包，由 \`build/bootstrap.sh\` 从 ports 仓库按 Motoko 种子清单下载 deb、逐个解包并重建 dpkg 数据库。
+**1.4**：新增 `motoko restore`：校验快照完整性、目标目录非空即拒绝、解包后以 os-release 与 dpkg 状态判定成功；doctor 的 pty 探测改为 `script` 真实开伪终端。
 **1.3**：新增 `motoko backup`（整机快照，zstd -3 优先、缺 zstd 退回 xz，自动排除 /proc /sys /dev /run /sdcard /host-rootfs 与备份文件自身）与 `motoko clean`（清 apt 缓存与索引）；实测 327MB rootfs 快照 91MB，约 90 秒（qemu 模拟环境，真机更快）。
 **1.2 起默认 slim 档**：vim-tiny 取代完整 vim（省 vim-runtime 36MB + libpython 19MB），去掉 xmlstarlet→libicu(35MB) 与 locales(16MB)，doc 只留版权；解包 327MB、压缩 65MB，178 项基准仍全在。需要完整 vim 语法高亮时用 \`PROFILE=full\` 重建。
 

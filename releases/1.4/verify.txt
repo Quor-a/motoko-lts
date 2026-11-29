@@ -1,0 +1,40 @@
+Motoko LTS 1.4 (arm64) — 构建与实机使用测试记录
+=====================================================
+构建时间   : 2026-11-29 17:36 (UTC+8)
+组装方式   : 自研 bootstrap（不使用任何预构建 rootfs / base tar 包）
+软件源     : ports.ubuntu.com（noble / noble-updates / noble-security）
+配置档     : slim（默认）；PROFILE=full 可切回完整 vim 运行时
+镜像       : motoko-lts-1.4-arm64.tar.xz
+大小       : 67,530,992 字节（65 MB 压缩 / 327 MB 解包）
+SHA256     : a9d23522b3d52a411b2be51609d51d89745b7180b2fe5b72794e6f80ab80b452
+软件包     : 222
+可执行命令 : 645
+基准清单   : 178 / 178 = 100%
+开发工具链 : 不内置（gcc / g++ / cc / make / gdb / python3 解释器 / pip3 均缺席）
+
+1.4 变化
+- 新增 motoko restore <快照> [目标目录]：先 tar -t 校验完整性；目标目录非空即拒绝；
+  解包后以 etc/os-release 与 var/lib/dpkg/status 落地判定成功，不再只看 tar 退出码。
+- doctor 的 pty 探测由 open /dev/ptmx 改为 script 真实开伪终端。
+- backup/restore 成对可用：快照内排除 /proc /sys /dev /tmp /run /sdcard /host-rootfs 与快照文件自身。
+
+测试环境（真实运行，非仅构建）
+- 宿主机 x86_64 Linux，proot 5.4（noble loader）+ qemu 6.2 user 模拟 aarch64
+- 启动: proot -0 -q qemu-aarch64 -r <rootfs> -b /dev -b /proc -b /sys
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8
+
+结果
+✓ motoko version      Motoko LTS 1.4 (arm64, base Ubuntu 24.04.5 LTS (noble))
+✓ motoko doctor       架构 / root / /proc / DNS / apt / C.UTF-8 / pty / 根分区，结论“环境健康”
+✓ motoko cmd check    178 项基准命令全部就位，镜像内命令总数 645
+✓ motoko backup       zstd -3，91 MB / 11,886 条目 / 退出码 0，约 90 秒
+✓ motoko restore      快照恢复到 /root/rtest：327 MB、5,349 行 dpkg 状态、os-release 可读，退出码 0
+     tar 对 ./etc/ld.so.preload 报 utime 失败（proot 属性限制，非内容缺失），按关键文件判定为成功并如实提示
+✓ apt/dpkg 正常: apt-get update、dpkg -l、motoko pkg install hello（qemu 下约 63 秒）
+✓ 常用命令抽测: hello / jq / sort / curl / tar / sed / awk(mawk) / vim.tiny / which
+
+已知限制
+! tmux/screen 在 qemu 用户态模拟下打开 pty 报 "access not allowed"；真机 arm64 不经 qemu，待真机确认。
+  doctor 现在只能证明 script 能开 pty，不等于 tmux 可用。
+! /sdcard 未挂载时 doctor 给出黄色提示，属预期（Termux 启动器会绑定 /sdcard）。
+! 不含内核与 systemd；受 proot 限制，mount/mknod 等不可用。

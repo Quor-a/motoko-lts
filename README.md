@@ -11,13 +11,13 @@ Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`
 - **自研组装**：**不使用任何预构建 rootfs**。`build/bootstrap.sh` 在隔离 apt 工作区里按 Motoko 自己的种子清单解析依赖、下载 deb、逐个解包并重建 dpkg 数据库，`/etc` 骨架也由自己生成。
 - **命令完整**：预置 178 项基准命令（POSIX + GNU + 网络 + 归档 + 编辑器），覆盖 Ubuntu base 的全部缺口；**不内置编译器、调试器和语言运行时**，需要时一条命令补装。
 - **与手机互通**：`/sdcard` 直接挂到安卓共享存储，`adb push` 的文件进来就能用。
-- **品牌与工具**：`/etc/os-release`、`motoko` CLI（`info` / `doctor` / `cmd` / `pkg` / `backup` / `clean` / `storage`）、定制 motd 与中文 locale 配置。
+- **品牌与工具**：`/etc/os-release`、`motoko` CLI（`info` / `doctor` / `cmd` / `pkg` / `backup` / `restore` / `clean` / `storage`）、定制 motd 与中文 locale 配置。
 
 ## 安装（Termux，arm64 安卓设备）
 
 ```bash
 pkg install -y proot tar zstd curl
-bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v1.3/motoko-lts-1.3-arm64.tar.xz
+bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v1.4/motoko-lts-1.4-arm64.tar.xz
 motoko            # 进入 Motoko LTS
 motoko info       # 版本、包数、命令数、存储
 ```
@@ -95,7 +95,7 @@ PROFILE=full ./build/build.sh all
 ./build/build.sh all
 ```
 
-产物落在 `dist/`：`motoko-lts-1.3-arm64.tar.xz`（65 MB，解包 327 MB）、`.sha256`、`.json`（含命令数/包数/大小）。
+产物落在 `dist/`：`motoko-lts-1.4-arm64.tar.xz`（65 MB，解包 327 MB）、`.sha256`、`.json`（含命令数/包数/大小）。
 
 构建与抽测记录见 `dist/verify.txt`。
 
@@ -111,4 +111,5 @@ PROFILE=full ./build/build.sh all
 1. `1.1`：首启向导（`motoko firstboot`）、可选桌面（Xfce via Termux:X11）。
 2. `1.2`：slim / full 双档构建（slim 65 MB，去 vim-runtime、libicu、locales）。
 3. `1.3`：整机快照 `motoko backup`（zstd 优先，缺 zstd 退回 xz）与 `motoko clean` 空间回收。
-4. `2.0`：armhf/riscv64 变体、可写 overlay 持久层、rooted 设备 chroot 模式。
+4. `1.4`：`motoko restore` 校验并解包快照；doctor 改用真实开伪终端的 pty 探测。
+5. `2.0`：armhf/riscv64 变体、可写 overlay 持久层、rooted 设备 chroot 模式。

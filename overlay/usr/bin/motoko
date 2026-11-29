@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="1.3"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
+NAME="Motoko LTS"; VERSION="1.4"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH"
@@ -88,10 +88,10 @@ cmd_doctor() {
   else
     warn "无可用 UTF-8 locale（full 档可装 locales 生成）"
   fi
-  if (exec 9<>/dev/ptmx) 2>/dev/null; then
-    exec 9>&- 2>/dev/null; ok "pty 可用（tmux/screen 可开窗）"
+  if command -v script >/dev/null 2>&1 && script -qec 'true' /dev/null >/dev/null 2>&1; then
+    ok "pty 基本可用（script 可开伪终端；tmux 若失败多为模拟环境限制）"
   else
-    warn "pty 不可用（qemu 模拟下 openpty ioctl 受限；真机原生应可用）"
+    warn "pty 不可用（qemu 模拟下 openpty/ioctl 受限；真机原生应可用）"
   fi
   if [ -d /sdcard ]; then
     [ -w /sdcard ] && ok "/sdcard 可写" || warn "/sdcard 只读（检查启动参数 -b 绑定）"
@@ -120,6 +120,40 @@ cmd_backup() {
   else
     echo "备份失败" >&2; return 1
   fi
+}
+
+cmd_restore() {
+  local src="${1:-}" dst="${2:-/root/motoko-restore}"
+  [ -n "$src" ] || { echo "用法: motoko restore <快照.tar.zst|.tar.xz> [目标目录]" >&2; return 1; }
+  case "$src" in /*) ;; *) src="/root/$src" ;; esac
+  [ -f "$src" ] || { echo "快照不存在: $src" >&2; return 1; }
+  local flag
+  case "$src" in
+    *.tar.zst|*.tzst) flag=--zstd ;;
+    *.tar.xz|*.txz)   flag=-J ;;
+    *.tar.gz|*.tgz)   flag=-z ;;
+    *) echo "无法识别压缩格式（支持 .tar.zst / .tar.xz / .tar.gz）" >&2; return 1 ;;
+  esac
+  command -v tar >/dev/null || { echo "缺少 tar" >&2; return 1; }
+  case "$dst" in /|"") echo "拒绝恢复到 /（请指定独立目录）" >&2; return 1 ;; esac
+  echo "校验快照: $src"
+  tar -t $flag -f "$src" >/dev/null 2>&1 || { echo "快照损坏或不完整" >&2; return 1; }
+  if [ -d "$dst" ] && [ -n "$(ls -A "$dst" 2>/dev/null)" ]; then
+    echo "目标目录非空: $dst（请换一个空目录，避免覆盖现有系统）" >&2; return 1
+  fi
+  mkdir -p "$dst" || return 1
+  echo "恢复 → $dst"
+  local log=/tmp/motoko-restore.$$.log rc
+  tar -x $flag -f "$src" -C "$dst" --numeric-owner --no-same-owner 2>"$log"; rc=$?
+  # tar 退出码 1/2 常由 proot 不支持 utime/属主等引起；以关键文件是否落地为准
+  if [ -f "$dst/etc/os-release" ] && [ -f "$dst/var/lib/dpkg/status" ]; then
+    [ "$rc" -ne 0 ] && warn "tar 退出码 $rc（proot 属性限制），内容已解出：$(head -2 "$log" | tr '\n' ' ')"
+    echo "完成：$(du -sh "$dst" | cut -f1)  $dst（$(wc -l < "$dst/var/lib/dpkg/status") 行 dpkg 状态）"
+    echo "用启动器指向该目录即可启动：proot -0 -r $dst -b /dev -b /proc -b /sys /bin/bash"
+    rm -f "$log"; return 0
+  fi
+  echo "恢复失败，关键文件缺失；tar 输出：" >&2
+  tail -5 "$log" >&2; rm -f "$log"; return 1
 }
 
 cmd_clean() {
@@ -151,6 +185,7 @@ ${c_bold}$NAME $VERSION${c_off} — Ubuntu 24.04 LTS 用户态 · Android arm64 
   cmd       check（基准命令体检） | list（全部命令） | find <关键词>
   pkg       update | upgrade | install <包> | remove <包> | search <关键词>
   backup    [目标路径] 整机快照（默认 zstd，缺 zstd 退回 xz）
+  restore   <快照> [目标目录] 校验并解包快照到独立目录
   clean     清理 apt 缓存与索引，回收空间
   storage   查看 /sdcard 等挂载点
   help      本帮助
@@ -170,6 +205,7 @@ case "${1:-help}" in
   pkg)      shift; cmd_pkg "$@" ;;
   apt)      shift; cmd_pkg "$@" ;;
   backup)   shift; cmd_backup "$@" ;;
+  restore)  shift; cmd_restore "$@" ;;
   clean)    cmd_clean ;;
   storage)  cmd_storage ;;
   help|-h|--help) cmd_help ;;
