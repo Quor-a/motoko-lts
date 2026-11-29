@@ -1,6 +1,15 @@
 // Motoko LTS 的 apt 默认行为：中文提示、保留本地配置、禁用推荐包膨胀
 APT::Get::Show-User-Simulation-Note false;
 APT::Install-Recommends false;
+APT::Install-Suggests false;
+APT::Get::Assume-Yes false;
+
+// 弱网重试与超时（手机网络常用）
+Acquire::Retries "3";
+Acquire::http::Timeout "30";
+Acquire::https::Timeout "30";
+Acquire::Languages "none";
+
 Dpkg::Options {
   "--force-confdef";
   "--force-confold";

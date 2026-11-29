@@ -32,6 +32,7 @@ cat > "$OUT/RELEASE.md" <<'REL_EOF'
 Android 上的 Linux 发行版用户态：Ubuntu 24.04.5 LTS (noble) 底座，proot 运行，无需 root。
 **本版本不内置开发工具链**（无 gcc/g++/make/gdb/python3），需要时 \`motoko pkg install build-essential python3\`。
 **1.1 起改为自研组装**：不再解压官方 base tar 包，由 \`build/bootstrap.sh\` 从 ports 仓库按 Motoko 种子清单下载 deb、逐个解包并重建 dpkg 数据库。
+**1.7**：网络/进程/端口/包管理完善：`motoko net status|dns|ping|route|listen`、`motoko ps top|tree|find|kill|count`、`motoko port list|check`、`motoko pkg status|info|installed|fix|clean|autoremove|mirror`；doctor 增加默认路由与 dpkg 一致性；apt 默认关闭 Recommends/Suggests。
 **1.6**：完整 bash 交互层：bash 5.2 + readline + bash-completion（136 条补全规则，Tab 补全可用）、Motoko 版 `/etc/bash.bashrc`（历史/补全/别名/提示符）、登录 shell 的 profile.d 补全、`motoko shell` 自检；`/bin/sh` 保持 dash。
 **1.5**：默认 lean 档，34 MB 压缩 / 162 MB 解包 / 188 包 / 571 命令；为压到 ubuntu-base 量级移出 git 与 perl 栈（省 80 MB）、dnsutils 的 libicu 链（36 MB）、7z/fd/file/sudo；按需 `motoko pkg install` 装回。
 **1.4**：新增 `motoko restore`：校验快照完整性、目标目录非空即拒绝、解包后以 os-release 与 dpkg 状态判定成功；doctor 的 pty 探测改为 `script` 真实开伪终端。

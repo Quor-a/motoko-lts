@@ -1,26 +1,36 @@
-Motoko LTS 1.6 (arm64) — 完整 shell 层构建与实机测试记录
+Motoko LTS 1.7 (arm64) — 网络/进程/端口/包管理完善记录
 =====================================================
-构建时间   : 2026-11-29 18:32 (UTC+8)
+构建时间   : 2026-11-29 18:55 (UTC+8)
 配置档     : lean（默认）；slim / full 仍可选
 组装方式   : 自研 bootstrap（不使用任何预构建 rootfs / base tar 包）
 软件源     : ports.ubuntu.com（noble / noble-updates / noble-security）
-镜像       : motoko-lts-1.6-arm64.tar.xz
-大小       : 34,674,184 字节（34 MB 压缩 / 166 MB 解包）
-SHA256     : a5e0843966b52f3fbf9de3ac648055410c810fac78a3983dbadacdf15cef42b1
+镜像       : motoko-lts-1.7-arm64.tar.xz
+大小       : 34,654,904 字节（34 MB 压缩 / 166 MB 解包）
+SHA256     : 7dad8f30b4ef95b9962bcb52bf993243fa14d3e87cf2e8414714f341b7b5c14b
 软件包     : 189
 可执行命令 : 572
 基准清单   : 170 / 178（缺 file/sudo/dig/nslookup/host/git/7z/fd，均可 apt 装回）
 
-1.6 变化：把 shell / bash 做完整
-- 装回 bash-completion 2.11，并在 /etc/bash.bashrc 与 /etc/profile.d/00-motoko.sh 中启用
-  （此前 lean 档误把 /usr/share/bash-completion 一起裁掉，已修正并复测）
-- 新增 Motoko 版 /etc/bash.bashrc：HISTSIZE=5000/HISTFILESIZE=10000、ignoreboth:erasedups、
-  histappend、checkwinsize、cmdhist/lithist、cdspell/dirspell、彩色提示符、ll/la/l/grep/df/du/ip/.. 别名、
-  非交互 shell 直接返回、TERM=dumb 时退回纯文本提示符
-- 登录 shell 也加载补全（原来只有非登录交互 shell 会走 bash.bashrc）
-- 新增 command_not_found_handle：未找到命令时提示 motoko pkg install / motoko cmd find
-- 新增 motoko shell 自检：bash 版本、登录 shell、/bin/sh 指向、readline、completion 包、补全规则条数、配置文件、别名
-- /bin/sh 继续指向 dash，POSIX 脚本与 bash 扩展互不干扰
+1.7 变化
+- 新增 motoko net status|dns <域名>|ping <主机>|route|listen
+  status 汇总接口、默认路由、DNS、域名解析连通性；dns 分列 IPv4/IPv6
+- 新增 motoko ps top|tree|find <关键词>|kill <pid> [信号]|count
+  top 按 CPU 排序，tree 用 pstree，find 按关键词过滤 pid/用户/CPU/内存/命令行
+- 新增 motoko port list|check <端口>
+  list 合并 ss + lsof 的监听端口与进程；check 判断端口是否被占用
+- 扩展 motoko pkg：status（包数/apt 一致性/缓存/源数量）、
+  info <包>（apt-cache show）、installed（包名/版本/大小）、
+  fix（dpkg --configure -a + apt -f install）、clean、autoremove、mirror
+- doctor 增加：默认路由检查、dpkg 状态一致性（失败计入硬错误）、监听端口计数
+- apt 策略：默认不装 Recommends/Suggests（少下 30-50% 无关依赖）、弱网重试 3 次、
+  超时 30 秒、不下载翻译文件
+- 说明：proot 共享宿主 /proc 与网络命名空间，ps/port 会包含宿主进程，输出已明确标注；
+  这是 proot 的固有行为，不是镜像问题
+
+修掉的两个真 bug（本环境实测发现）
+1) 子命令参数错位：net dns/port check 把子命令本身当参数，原因是子命令函数没有先 shift
+2) 函数名裸写（ps()）遮蔽了外部 /bin/ps，导致 motoko ps 内部再调 ps 递归失败、find 恒为空；
+   已全部统一回 cmd_* 前缀，dispatch 同步修正
 
 测试环境（真实运行，非仅构建）
 - 宿主机 x86_64 Linux，proot 5.4（noble loader）+ qemu 6.2 user 模拟 aarch64
@@ -28,20 +38,20 @@ SHA256     : a5e0843966b52f3fbf9de3ac648055410c810fac78a3983dbadacdf15cef42b1
   PATH=/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color LANG=C.UTF-8
 
 结果
-✓ motoko shell          bash 5.2.21 / 登录 shell /bin/bash / /bin/sh → dash / readline 已链接 /
-                        bash-completion 已安装 / 补全规则 136 条 / 三处配置齐全 / 别名可用
-✓ bash -ic 'complete -p | wc -l'   136
-✓ bash -ic 'type ll'               ll is aliased to `ls -alF'
-✓ PS1                             \u@motoko:\w\$（含 xterm 窗口标题序列）
-✓ bash -lc                         登录 shell 正常，9 条别名生效
-✓ sh -c 'echo dash-ok'              dash-ok
-✓ motoko cmd check                 170/178，命令总数 572
-✓ motoko backup / restore          逻辑沿用 1.5（zstd ≈23 秒 / 恢复 ≈52 秒），未受 shell 改动影响
-✓ 非交互脚本不受交互配置污染（bash -c 直接执行正常）
+✓ motoko net status       eth0 9.x/32 在线、默认路由经 eth1、DNS 1.1.1.1/8.8.8.8、
+                          ports.ubuntu.com 解析成功（91.189.92.20）
+✓ motoko net dns          返回 IPv4 6 条 + IPv6 6 条，分组清晰
+✓ motoko port list        列出 19 个监听项（含宿主，已标注）；lsof 端口→进程段正常
+✓ motoko port check 22    正确报告“空闲”；8080 正确报告被监听并给出进程
+✓ motoko ps top/count/find/tree/kill   top 有表头与排序；count=42（含宿主）；find bash 命中；
+                          kill 做数字校验并发送 TERM
+✓ motoko pkg status       189 包 / dpkg 无异常 / apt 依赖一致 / 缓存 0 MiB / 3 条源
+✓ motoko pkg info curl    正确输出包元数据；mirror 列出三条 ports 源
+✓ motoko doctor           新增三项均通过，结论“环境健康”
+✓ motoko shell            bash 5.2.21 / 补全 136 条（1.6 能力未回退）
 
 已知限制
-! tmux/screen 在 qemu 用户态模拟下打开 pty 报 "access not allowed"；真机 arm64 不经 qemu，待真机确认。
-  这也意味着本环境只能用 bash -ic 验证补全规则加载，无法真实按键 Tab 交互测试。
-! /sdcard 未挂载时 doctor 给出黄色提示，属预期。
-! 不含内核与 systemd；受 proot 限制，mount/mknod 等不可用。
-! lean 档为体积仍不含 git/dig 等；需要更全命令用 slim（65MB/645 命令）或 pkg install。
+! proot 下 ps/port 必然包含宿主进程与监听，已标注；真机 Android 受权限限制，看到的宿主进程会更少。
+! tmux/screen 在本机 qemu 下 pty 报 "access not allowed"，真机待确认。
+! lean 档不含 dig/git/sudo/file/7z/fd；dig 装回会带回 36MB libicu，装前留意体积。
+! 不含内核与 systemd；mount/mknod 受 proot 限制。

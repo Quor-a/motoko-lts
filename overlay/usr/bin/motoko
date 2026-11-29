@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="1.6"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
+NAME="Motoko LTS"; VERSION="1.7"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH"
@@ -46,7 +46,33 @@ cmd_pkg() {
     upgrade) apt-get update && apt-get full-upgrade -y ;;
     install|remove|purge|search|show|list)
              apt-get "$sub" "$@" ;;
-    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <关键词>|list}" ;;
+    info)    [ -n "${1:-}" ] || { echo "用法: motoko pkg info <包名>" >&2; return 1; }
+             apt-cache show "$1" 2>/dev/null | sed -n '1,40p' ;;
+    installed|list-installed)
+             dpkg-query -W -f '${binary:Package}\t${Version}\t${Installed-Size}KB\n' 2>/dev/null | sort ;;
+    status)
+      echo "${c_bold}包管理状态${c_off}"
+      local n
+      n=$(dpkg-query -f '${binary:Package}\n' -W 2>/dev/null | wc -l | tr -d ' ')
+      echo "  已装包     : $n"
+      echo "  dpkg 状态  : $(dpkg --audit 2>&1 | head -3 | tr '\n' ' ')"
+      apt-get check >/dev/null 2>&1 && ok "apt 依赖关系一致" || { bad "apt 依赖有问题（可 motoko pkg fix）"; }
+      local cache; cache=$(du -sk /var/cache/apt/archives /var/lib/apt/lists 2>/dev/null | awk '{s+=$1} END{print s+0}')
+      echo "  缓存占用   : $((cache/1024)) MiB（motoko pkg clean 可清理）"
+      echo "  软件源     : $(grep -hE '^deb ' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null | wc -l | tr -d ' ') 条"
+      [ "$(dpkg --audit 2>&1 | wc -l)" -eq 0 ]
+      ;;
+    fix)
+      echo "修复 dpkg 未完成配置…"; dpkg --configure -a || true
+      echo "修复依赖…"; apt-get -f install -y ;;
+    clean)
+      apt-get clean; rm -rf /var/lib/apt/lists/*; mkdir -p /var/lib/apt/lists/partial
+      echo "已清理 apt 缓存与索引" ;;
+    autoremove) apt-get autoremove -y "$@" ;;
+    mirror)
+      echo "${c_bold}软件源${c_off}"
+      grep -hvE '^#|^$' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null ;;
+    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|status|fix|clean|autoremove|mirror|list}" ;;
     *)       apt-get "$sub" "$@" ;;
   esac
 }
@@ -98,6 +124,12 @@ cmd_doctor() {
   else warn "未绑定 /sdcard（启动器未挂载安卓存储）"; fi
   local avail; avail=$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}')
   [ "${avail:-0}" -ge 1048576 ] && ok "根分区可用 $((avail/1024)) MiB" || warn "根分区可用不足 1 GiB"
+  if ip route show default >/dev/null 2>&1 || route -n 2>/dev/null | grep -q '^0.0.0.0'; then
+    ok "默认路由存在"
+  else warn "无默认路由（离线或未联网，属正常）"; fi
+  if [ "$(dpkg --audit 2>&1 | wc -l)" -eq 0 ]; then ok "dpkg 状态一致"; else bad "dpkg 有未完成配置（motoko pkg fix）"; fails=$((fails+1)); fi
+  local lports; lports=$(ss -lnt 2>/dev/null | awk 'NR>1' | wc -l | tr -d ' ')
+  echo "  监听端口   : ${lports:-0} 个（motoko port list 查看）"
   echo; [ "$fails" -eq 0 ] && echo "结论：环境健康。" || echo "结论：$fails 项硬性检查未通过。"
   [ "$fails" -eq 0 ]
 }
@@ -130,6 +162,96 @@ cmd_shell() {
   [ "$rc" -eq 0 ] && echo "结论：shell 环境完整（bash + dash + readline + 补全）。" \
                   || echo "结论：有 $rc 类组件缺失。"
   [ "$rc" -eq 0 ]
+}
+
+cmd_net() {
+  local sub="${1:-status}"
+  [ $# -gt 0 ] && shift
+  case "$sub" in
+    status)
+      echo "${c_bold}网络状态${c_off}"
+      echo "接口:"; { ip -br addr 2>/dev/null || ifconfig -a 2>/dev/null | grep -E '^[a-z]|inet '; } | sed 's/^/  /'
+      echo "默认路由:"; { ip route show default 2>/dev/null || route -n 2>/dev/null | awk '$1=="0.0.0.0"'; } | sed 's/^/  /'
+      echo "DNS:"; grep -E '^nameserver' /etc/resolv.conf 2>/dev/null | sed 's/^/  /'
+      echo "域名解析:"
+      if timeout 8 getent ahosts ports.ubuntu.com >/dev/null 2>&1; then
+        ok "ports.ubuntu.com 可解析（$(getent ahosts ports.ubuntu.com | awk 'NR==1{print $1}')）"
+      else bad "ports.ubuntu.com 解析失败（检查 DNS / 网络）"; fi
+      ;;
+    dns|resolve)
+      [ -n "${1:-}" ] || { echo "用法: motoko net dns <域名>" >&2; return 1; }
+      local v4 v6
+      v4=$(getent ahostsv4 "$1" 2>/dev/null | awk '{print $1}' | sort -u)
+      v6=$(getent ahostsv6 "$1" 2>/dev/null | awk '{print $1}' | sort -u)
+      [ -n "$v4$v6" ] || { echo "解析失败：$1" >&2; return 1; }
+      [ -n "$v4" ] && { echo "IPv4:"; echo "$v4" | sed 's/^/  /'; }
+      [ -n "$v6" ] && { echo "IPv6:"; echo "$v6" | sed 's/^/  /'; }
+      ;;
+    ping)
+      [ -n "${1:-}" ] || { echo "用法: motoko net ping <主机>" >&2; return 1; }
+      ping -c 4 -W 3 "$1" ;;
+    route)
+      { ip route 2>/dev/null || route -n; } ;;
+    listen|ports)
+      echo "# proot 共享宿主网络命名空间，含宿主监听"
+      { ss -lntup 2>/dev/null || netstat -lntup 2>/dev/null; } ;;
+    ""|help)
+      echo "用法: motoko net {status|dns <域名>|ping <主机>|route|listen}" ;;
+    *) echo "未知子命令: $sub" >&2; return 1 ;;
+  esac
+}
+
+cmd_ps() {
+  local sub="${1:-top}"
+  [ $# -gt 0 ] && shift
+  case "$sub" in
+    top)
+      echo "# proot 共享宿主 /proc，以下包含宿主进程"
+      { ps -eo pid,ppid,user,stat,%cpu,%mem,comm --sort=-%cpu 2>/dev/null || ps aux; } | head -16 ;;
+    tree|pstree)
+      command -v pstree >/dev/null && pstree -p "${1:-}" 2>/dev/null | head -60 || ps -eo pid,ppid,comm ;;
+    find|grep)
+      [ -n "${1:-}" ] || { echo "用法: motoko ps find <关键词>" >&2; return 1; }
+      shift
+      echo "# proot 共享宿主 /proc，以下包含宿主进程"
+      ps -eo pid,ppid,user,stat,%cpu,%mem,comm,args 2>/dev/null | grep -i -- "$*" | grep -v grep ;;
+    kill)
+      local pid="${1:-}"
+      [ -n "$pid" ] || { echo "用法: motoko ps kill <pid> [信号]" >&2; return 1; }
+      case "$pid" in ''|*[!0-9]*) echo "pid 必须是数字" >&2; return 1 ;; esac
+      kill -"${2:-TERM}" "$pid" && echo "已发送 ${2:-TERM} 给 $pid"
+      ;;
+    count) echo "# 含宿主进程（proot 共享 /proc）"; ps -e 2>/dev/null | wc -l ;;
+    ""|help) echo "用法: motoko ps {top|tree|find <关键词>|kill <pid> [信号]|count}" ;;
+    *) echo "未知子命令: $sub" >&2; return 1 ;;
+  esac
+}
+
+cmd_port() {
+  local sub="${1:-list}"
+  [ $# -gt 0 ] && shift
+  case "$sub" in
+    list|listen)
+      echo "${c_bold}监听端口${c_off}（proot 共享宿主网络命名空间，含宿主进程）"
+      { ss -lntup 2>/dev/null || netstat -lntup 2>/dev/null; } | sed 's/^/  /'
+      if command -v lsof >/dev/null 2>&1; then
+        echo; echo "${c_bold}端口 → 进程${c_off}"
+        lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR==1 || NR<20' | sed 's/^/  /'
+      fi
+      ;;
+    check)
+      local p="${1:-}"
+      [ -n "$p" ] || { echo "用法: motoko port check <端口>" >&2; return 1; }
+      case "$p" in ''|*[!0-9]*) echo "端口必须是数字" >&2; return 1 ;; esac
+      if ss -lnt 2>/dev/null | awk -v p=":$p" '$4 ~ p {found=1} END{exit !found}'; then
+        echo "端口 $p 已被监听："; ss -lntp 2>/dev/null | awk -v p=":$p" '$4 ~ p'
+      else
+        echo "端口 $p 空闲（未被监听）"; return 0
+      fi
+      ;;
+    ""|help) echo "用法: motoko port {list|check <端口>}" ;;
+    *) echo "未知子命令: $sub" >&2; return 1 ;;
+  esac
 }
 
 cmd_backup() {
@@ -217,6 +339,9 @@ ${c_bold}$NAME $VERSION${c_off} — Ubuntu 24.04 LTS 用户态 · Android arm64 
   backup    [目标路径] 整机快照（默认 zstd，缺 zstd 退回 xz）
   restore   <快照> [目标目录] 校验并解包快照到独立目录
   shell     检查 bash/dash/readline/补全与交互配置
+  net       status|dns <域名>|ping <主机>|route|listen
+  ps        top|tree|find <关键词>|kill <pid> [信号]|count
+  port      list|check <端口>
   clean     清理 apt 缓存与索引，回收空间
   storage   查看 /sdcard 等挂载点
   help      本帮助
@@ -238,6 +363,9 @@ case "${1:-help}" in
   backup)   shift; cmd_backup "$@" ;;
   restore)  shift; cmd_restore "$@" ;;
   shell)    cmd_shell ;;
+  net)      shift; cmd_net "$@" ;;
+  ps)       shift; cmd_ps "$@" ;;
+  port)     shift; cmd_port "$@" ;;
   clean)    cmd_clean ;;
   storage)  cmd_storage ;;
   help|-h|--help) cmd_help ;;
