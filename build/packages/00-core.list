@@ -24,3 +24,4 @@ man-db
 manpages
 less
 most
+bash-completion      # Tab 补全（/usr/share/bash-completion）

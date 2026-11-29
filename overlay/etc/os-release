@@ -1,7 +1,7 @@
-PRETTY_NAME="Motoko LTS 1.5 (Android arm64)"
+PRETTY_NAME="Motoko LTS 1.6 (Android arm64)"
 NAME="Motoko LTS"
-VERSION_ID="1.5"
-VERSION="1.5 (Android arm64)"
+VERSION_ID="1.6"
+VERSION="1.6 (Android arm64)"
 VERSION_CODENAME=motoko
 ID=motoko
 ID_LIKE="ubuntu debian"

@@ -213,7 +213,7 @@ EOF
 
   if [ "${PROFILE:-lean}" = lean ]; then
     log "lean 裁剪：手册/翻译/补全/groff/时区精简"
-    rm -rf "$ROOTFS/usr/share/info" "$ROOTFS/usr/share/bash-completion" "$ROOTFS/usr/share/zsh" "$ROOTFS/usr/share/perl" "$ROOTFS/usr/share/perl5"
+    rm -rf "$ROOTFS/usr/share/info" "$ROOTFS/usr/share/zsh" "$ROOTFS/usr/share/perl" "$ROOTFS/usr/share/perl5"
     find "$ROOTFS/usr/share/locale" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
     find "$ROOTFS/usr/share/zoneinfo" -mindepth 1 -maxdepth 1 ! -name UTC ! -name Asia -exec rm -rf {} + 2>/dev/null || true
     find "$ROOTFS/usr/share/zoneinfo/Asia" -mindepth 1 -maxdepth 1 ! -name Shanghai -exec rm -rf {} + 2>/dev/null || true

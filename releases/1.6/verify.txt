@@ -1,0 +1,47 @@
+Motoko LTS 1.6 (arm64) — 完整 shell 层构建与实机测试记录
+=====================================================
+构建时间   : 2026-11-29 18:32 (UTC+8)
+配置档     : lean（默认）；slim / full 仍可选
+组装方式   : 自研 bootstrap（不使用任何预构建 rootfs / base tar 包）
+软件源     : ports.ubuntu.com（noble / noble-updates / noble-security）
+镜像       : motoko-lts-1.6-arm64.tar.xz
+大小       : 34,674,184 字节（34 MB 压缩 / 166 MB 解包）
+SHA256     : a5e0843966b52f3fbf9de3ac648055410c810fac78a3983dbadacdf15cef42b1
+软件包     : 189
+可执行命令 : 572
+基准清单   : 170 / 178（缺 file/sudo/dig/nslookup/host/git/7z/fd，均可 apt 装回）
+
+1.6 变化：把 shell / bash 做完整
+- 装回 bash-completion 2.11，并在 /etc/bash.bashrc 与 /etc/profile.d/00-motoko.sh 中启用
+  （此前 lean 档误把 /usr/share/bash-completion 一起裁掉，已修正并复测）
+- 新增 Motoko 版 /etc/bash.bashrc：HISTSIZE=5000/HISTFILESIZE=10000、ignoreboth:erasedups、
+  histappend、checkwinsize、cmdhist/lithist、cdspell/dirspell、彩色提示符、ll/la/l/grep/df/du/ip/.. 别名、
+  非交互 shell 直接返回、TERM=dumb 时退回纯文本提示符
+- 登录 shell 也加载补全（原来只有非登录交互 shell 会走 bash.bashrc）
+- 新增 command_not_found_handle：未找到命令时提示 motoko pkg install / motoko cmd find
+- 新增 motoko shell 自检：bash 版本、登录 shell、/bin/sh 指向、readline、completion 包、补全规则条数、配置文件、别名
+- /bin/sh 继续指向 dash，POSIX 脚本与 bash 扩展互不干扰
+
+测试环境（真实运行，非仅构建）
+- 宿主机 x86_64 Linux，proot 5.4（noble loader）+ qemu 6.2 user 模拟 aarch64
+- 启动: proot -0 -q qemu-aarch64 -r <rootfs> -b /dev -b /proc -b /sys
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color LANG=C.UTF-8
+
+结果
+✓ motoko shell          bash 5.2.21 / 登录 shell /bin/bash / /bin/sh → dash / readline 已链接 /
+                        bash-completion 已安装 / 补全规则 136 条 / 三处配置齐全 / 别名可用
+✓ bash -ic 'complete -p | wc -l'   136
+✓ bash -ic 'type ll'               ll is aliased to `ls -alF'
+✓ PS1                             \u@motoko:\w\$（含 xterm 窗口标题序列）
+✓ bash -lc                         登录 shell 正常，9 条别名生效
+✓ sh -c 'echo dash-ok'              dash-ok
+✓ motoko cmd check                 170/178，命令总数 572
+✓ motoko backup / restore          逻辑沿用 1.5（zstd ≈23 秒 / 恢复 ≈52 秒），未受 shell 改动影响
+✓ 非交互脚本不受交互配置污染（bash -c 直接执行正常）
+
+已知限制
+! tmux/screen 在 qemu 用户态模拟下打开 pty 报 "access not allowed"；真机 arm64 不经 qemu，待真机确认。
+  这也意味着本环境只能用 bash -ic 验证补全规则加载，无法真实按键 Tab 交互测试。
+! /sdcard 未挂载时 doctor 给出黄色提示，属预期。
+! 不含内核与 systemd；受 proot 限制，mount/mknod 等不可用。
+! lean 档为体积仍不含 git/dig 等；需要更全命令用 slim（65MB/645 命令）或 pkg install。

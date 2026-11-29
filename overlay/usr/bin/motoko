@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="1.5"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
+NAME="Motoko LTS"; VERSION="1.6"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH"
@@ -102,6 +102,36 @@ cmd_doctor() {
   [ "$fails" -eq 0 ]
 }
 
+cmd_shell() {
+  local rc=0
+  echo "${c_bold}Motoko Shell 自检${c_off}"
+  if command -v bash >/dev/null; then
+    ok "$(bash --version | head -1)"
+  else bad "bash 缺失"; rc=1; fi
+  echo "  登录 shell : $(getent passwd root 2>/dev/null | cut -d: -f7)"
+  echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)（POSIX shell，dash）"
+  if ls /usr/lib/*/libreadline.so.* >/dev/null 2>&1 || ls /lib/*/libreadline.so.* >/dev/null 2>&1; then
+    ok "readline 已链接（行编辑/历史/补全可用）"
+  else warn "readline 缺失，交互行编辑受限"; rc=1; fi
+  if [ -f /usr/share/bash-completion/bash_completion ]; then
+    ok "bash-completion 已安装"
+  else warn "bash-completion 未安装（Tab 补全仅限 bash 内置）"; rc=1; fi
+  local ncomp
+  ncomp=$(bash -ic 'complete -p' 2>/dev/null | wc -l | tr -d ' ')
+  echo "  补全规则   : ${ncomp:-0} 条（bash -ic 'complete -p'）"
+  [ "${ncomp:-0}" -gt 0 ] && ok "补全规则已加载" || warn "未加载补全规则（检查 /etc/bash.bashrc）"
+  for f in /etc/profile /etc/bash.bashrc /etc/profile.d/00-motoko.sh; do
+    [ -r "$f" ] && echo "  配置       : $f" || { warn "缺少 $f"; rc=1; }
+  done
+  local al
+  al=$(bash -ic 'alias ll' 2>/dev/null)
+  [ -n "$al" ] && ok "别名可用：$al" || warn "别名未生效"
+  echo
+  [ "$rc" -eq 0 ] && echo "结论：shell 环境完整（bash + dash + readline + 补全）。" \
+                  || echo "结论：有 $rc 类组件缺失。"
+  [ "$rc" -eq 0 ]
+}
+
 cmd_backup() {
   local ext=xz comp="xz -6"
   if command -v zstd >/dev/null 2>&1; then ext=zst; comp="zstd -3 -T0"; fi
@@ -186,6 +216,7 @@ ${c_bold}$NAME $VERSION${c_off} — Ubuntu 24.04 LTS 用户态 · Android arm64 
   pkg       update | upgrade | install <包> | remove <包> | search <关键词>
   backup    [目标路径] 整机快照（默认 zstd，缺 zstd 退回 xz）
   restore   <快照> [目标目录] 校验并解包快照到独立目录
+  shell     检查 bash/dash/readline/补全与交互配置
   clean     清理 apt 缓存与索引，回收空间
   storage   查看 /sdcard 等挂载点
   help      本帮助
@@ -206,6 +237,7 @@ case "${1:-help}" in
   apt)      shift; cmd_pkg "$@" ;;
   backup)   shift; cmd_backup "$@" ;;
   restore)  shift; cmd_restore "$@" ;;
+  shell)    cmd_shell ;;
   clean)    cmd_clean ;;
   storage)  cmd_storage ;;
   help|-h|--help) cmd_help ;;
