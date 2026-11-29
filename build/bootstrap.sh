@@ -46,7 +46,7 @@ case "$PROFILE" in
     # 34MB 路线：对齐 ubuntu-base 的体积量级，去掉开发工具与可选增强
     # git(22MB)+perl 栈(58MB，git 与 moreutils 的依赖)、man 手册(16MB)、
     # dnsutils 经 bind9-libs→libxml2→libicu74(36MB)、7zip/rg/fd/file 等可 apt 装回
-    pkgs="$(echo "$pkgs" | tr ' ' '\n' | grep -vxE 'vim|xmlstarlet|locales|git|moreutils|dnsutils|bind9-host|p7zip-full|7zip|fd-find|sudo|file|perl|perl-base|perl-modules-5.38|libperl5.38t64' | tr '\n' ' ') vim-tiny"
+    pkgs="$(echo "$pkgs" | tr ' ' '\n' | grep -vxE 'vim|xmlstarlet|locales|git|moreutils|dnsutils|bind9-host|p7zip-full|7zip|fd-find|sudo|file|perl|perl-modules-5.38|libperl5.38t64' | tr '\n' ' ') vim-tiny"
     ;;
   full) ;;
   *) die "未知 PROFILE：$PROFILE（可用 lean|slim|full）" ;;

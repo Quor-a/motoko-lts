@@ -25,3 +25,4 @@ manpages
 less
 most
 bash-completion      # Tab 补全（/usr/share/bash-completion）
+perl-base           # ubuntu-base 同款最小 Perl 运行时（非开发工具链）
