@@ -16,7 +16,7 @@ Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`
 
 ```bash
 pkg install -y proot tar zstd curl
-bash install.sh https://<你的镜像地址>/motoko-lts-1.0-arm64.tar.xz
+bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v1.0/motoko-lts-1.0-arm64.tar.xz
 motoko            # 进入 Motoko LTS
 motoko info       # 版本、包数、命令数、存储
 ```
