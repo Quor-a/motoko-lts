@@ -1,53 +1,41 @@
-Motoko LTS 1.2 (arm64) 构建与验证记录
-=====================================
-构建时间   : 2026-11-29 15:53 (UTC+8)
+Motoko LTS 1.3 (arm64) — 构建与实机使用测试记录
+=====================================================
+构建时间   : 2026-11-29 16:38 (UTC+8)
 组装方式   : 自研 bootstrap（不使用任何预构建 rootfs / base tar 包）
              隔离 apt 工作区 → 解析 Motoko 种子清单依赖闭包 → 下载 arm64 deb
              → 逐个 dpkg-deb 解包 → 重建 dpkg 数据库 → 生成 /etc 骨架
 软件源     : ports.ubuntu.com（noble / noble-updates / noble-security）
 配置档     : slim（默认）；PROFILE=full 可切回完整 vim 运行时
-镜像       : motoko-lts-1.2-arm64.tar.xz
-大小       : 67,547,924 字节（65 MB 压缩 / 327 MB 解包）
-SHA256     : 630087271ed3b21fb3dd429698a9501820cf3a285e4ff630c1f933bbf6590e72
+镜像       : motoko-lts-1.3-arm64.tar.xz
+大小       : 67,545,548 字节（65 MB 压缩 / 327 MB 解包）
+SHA256     : 7eda2dc8b72e1a75cc089b6c418c6cbfd61ebc9881ee966b847aff7ccc5e4df0
 软件包     : 222
 可执行命令 : 645
 基准清单   : 178 / 178 = 100%
 开发工具链 : 不内置（gcc / g++ / cc / make / gdb / python3 解释器 / pip3 均缺席）
+新增命令   : motoko backup（zstd 优先，缺 zstd 退回 xz）、motoko clean
+新增修复   : backup 排除 ./host-rootfs（proot 暴露的宿主根视图），避免权限报错与备份失败
 
-精简明细（相对 1.1 的 86 MB）
---------------------------
-- vim 改为 vim-tiny，去掉 vim-runtime 35.7 MB 与 libpython 18.9 MB；
-  vim/vi/view/vimdiff 由 alternatives 软链指向 vim.tiny，命令名全部保留
-- 去掉 xmlstarlet，同时移除其经 libxml2 带入的 libicu74 35.4 MB
-- 去掉 locales 16.3 MB（C.UTF-8 由 glibc 内置）
-- 剥离 var/lib/apt/lists 索引缓存；/usr/share/doc 只保留 copyright
-- 保留 git（会带 perl，约 57 MB），因此本轮未压到 60 MB 以下
+测试环境（真实运行，非仅构建）
+- 宿主机 x86_64 Linux，proot 5.4（noble loader）+ qemu 6.2 user 模拟 aarch64
+- 启动: proot -0 -q qemu-aarch64 -r <rootfs> -b /dev -b /proc -b /sys
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8
 
-验证环境
---------
-宿主 x86_64 Ubuntu（proot 5.4 + qemu-user 6.2 静态，PROOT_NO_SECCOMP=1）
-构建阶段装包不经过 qemu 内的 dpkg-deb（模拟器下 tar 子进程会 double free），
-由宿主机解包并写库；真机为 arm64 原生执行，不经过模拟。
+结果
+✓ motoko version      Motoko LTS 1.3 (arm64, base Ubuntu 24.04.5 LTS (noble))
+✓ motoko doctor       架构 / root / /proc / DNS / apt / C.UTF-8 / pty / 根分区，结论“环境健康”
+✓ motoko cmd check    178 项基准命令全部就位，镜像内命令总数 645
+✓ motoko help         子命令列表含 backup / clean
+✓ motoko clean        清理 apt 缓存与索引成功
+✓ motoko backup /root/b.tar.zst
+     zstd -3 实测 91 MB、11,886 个条目、退出码 0，耗时约 90 秒（qemu 模拟；真机 arm64 无指令模拟，预计快数倍）
+     tar 清单确认不含 ./host-rootfs（已加入排除项，修复此前备份触发宿主机目录权限报错的问题）
+     恢复: tar -C <新rootfs> -xf b.tar.zst -I zstd
+✓ apt/dpkg 正常: apt-get update、dpkg -l、motoko pkg install hello（qemu 下约 63 秒）
+✓ 常用命令抽测: hello / jq / sort / curl / tar / sed / awk(mawk) / vim.tiny / which
 
-功能抽测（对发布包重新解包后实跑）
-----------------------------------
-[PASS] vim --version              VIM 9.1（vim-tiny 提供 vim/vi/view/vimdiff）
-[PASS] sponge                     moreutils 正常（管道计数 1）
-[PASS] which vim awk              路径解析正确（自带 which 实现）
-[PASS] awk                        表达式求值正确（mawk 经 alternatives 暴露）
-[PASS] bash / sort / sed / grep   版本与功能正常
-[PASS] man ls                     手册页保留，可读
-[PASS] curl HTTPS                 https://example.com → HTTP 200
-[PASS] apt-get update             纯净镜像可直接更新索引
-[PASS] apt-get -s install hello   解析成功：1 newly installed
-[PASS] motoko cmd check           178 项全部就位（命令总数 645）
-[PASS] motoko info                1.2 / noble / arm64 / 222 包
-[PASS] 无 gcc / python3 / make / gdb（command -v 均为 ABSENT）
-
-已知边界
---------
-- 不提供内核，使用 Android 宿主内核；不能加载模块、不能改内核参数。
-- 无 systemd（proot 无 PID 1），服务用 tmux / nohup / supervisord。
-- proot 基于 ptrace：mount、mknod、原始套接字、部分 ptrace/perf 不可用。
-- vim 为 tiny 版：无语法高亮与部分插件；需要时 `PROFILE=full` 重建或用 apt 装 vim。
-- 真机性能开销约 3%–10%（仅路径与身份翻译，无指令模拟）。
+已知限制
+! tmux/screen 在 qemu 用户态模拟下打开 pty 报 "access not allowed"；宿主机 proot 直跑 arm64 真机不经 qemu，
+  但本环境无法验证真机原生 pty，列为待真机确认项。doctor 的 pty 探测（open /dev/ptmx）偏弱。
+! /sdcard 未挂载时 doctor 给出黄色提示，属预期（Termux 启动器会绑定 /sdcard）。
+! 不含内核与 systemd；受 proot 限制，mount/mknod 等不可用。

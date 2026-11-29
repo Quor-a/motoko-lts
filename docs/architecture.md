@@ -41,7 +41,7 @@ Motoko LTS 不是“再造一个内核”，而是在 **Android 上获得一个�
 
 ## 3. 与 Ubuntu 24.04 LTS 的关系
 
-| 维度 | Ubuntu 24.04 LTS | Motoko LTS 1.2 |
+| 维度 | Ubuntu 24.04 LTS | Motoko LTS 1.3 |
 |---|---|---|
 | 用户态来源 | 官方 arm64 仓库 | 同一仓库（noble / noble-updates / noble-security） |
 | 组装方式 | 官方预构建 rootfs | **自研 bootstrap**：只从仓库取 deb，自行解包、建 dpkg 库、生成 /etc 骨架 |

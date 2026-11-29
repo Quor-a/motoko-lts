@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="1.0"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
+NAME="Motoko LTS"; VERSION="1.3"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH"
@@ -81,7 +81,18 @@ cmd_doctor() {
   [ -r /proc/self/status ] && ok "/proc 已挂载" || { bad "/proc 未挂载"; fails=$((fails+1)); }
   timeout 8 getent ahosts ports.ubuntu.com >/dev/null 2>&1 && ok "DNS 解析正常" || { bad "DNS 解析失败"; fails=$((fails+1)); }
   command -v apt-get >/dev/null && ok "apt 可用" || { bad "apt 缺失"; fails=$((fails+1)); }
-  locale -a 2>/dev/null | grep -qi 'zh_CN.utf8' && ok "中文 locale 已生成" || warn "未生成 zh_CN.UTF-8（locale-gen 可修复）"
+  if locale -a 2>/dev/null | grep -qi 'c\.utf8'; then
+    ok "UTF-8 locale 就绪（C.UTF-8，glibc 内置）"
+  elif locale -a 2>/dev/null | grep -qi 'zh_CN.utf8'; then
+    ok "中文 locale 已生成（zh_CN.UTF-8）"
+  else
+    warn "无可用 UTF-8 locale（full 档可装 locales 生成）"
+  fi
+  if (exec 9<>/dev/ptmx) 2>/dev/null; then
+    exec 9>&- 2>/dev/null; ok "pty 可用（tmux/screen 可开窗）"
+  else
+    warn "pty 不可用（qemu 模拟下 openpty ioctl 受限；真机原生应可用）"
+  fi
   if [ -d /sdcard ]; then
     [ -w /sdcard ] && ok "/sdcard 可写" || warn "/sdcard 只读（检查启动参数 -b 绑定）"
   else warn "未绑定 /sdcard（启动器未挂载安卓存储）"; fi
@@ -89,6 +100,36 @@ cmd_doctor() {
   [ "${avail:-0}" -ge 1048576 ] && ok "根分区可用 $((avail/1024)) MiB" || warn "根分区可用不足 1 GiB"
   echo; [ "$fails" -eq 0 ] && echo "结论：环境健康。" || echo "结论：$fails 项硬性检查未通过。"
   [ "$fails" -eq 0 ]
+}
+
+cmd_backup() {
+  local ext=xz comp="xz -6"
+  if command -v zstd >/dev/null 2>&1; then ext=zst; comp="zstd -3 -T0"; fi
+  local dest="${1:-/root/motoko-backup-$(date +%Y%m%d-%H%M%S).tar.$ext}"
+  command -v tar >/dev/null || { echo "缺少 tar，无法备份" >&2; return 1; }
+  mkdir -p "$(dirname "$dest")" 2>/dev/null || true
+  case "$dest" in /*) ;; *) dest="/root/$dest" ;; esac
+  local rel; rel="$(realpath --relative-to=/ "$dest" 2>/dev/null || echo "${dest#/}")"
+  echo "备份 Motoko rootfs → $dest（$comp）"
+  echo "（排除 /proc /sys /dev /tmp /run /sdcard /host-rootfs，以及备份文件自身）"
+  if tar -C / --numeric-owner -I "$comp" -cf "$dest" \
+      --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./tmp \
+      --exclude=./run --exclude=./sdcard --exclude=./host-rootfs --exclude="./$rel" . ; then
+    echo "完成：$(du -h "$dest" | cut -f1)  $dest"
+    echo "恢复到新 rootfs：tar -C <目标rootfs> -xf $dest"
+  else
+    echo "备份失败" >&2; return 1
+  fi
+}
+
+cmd_clean() {
+  local before after
+  before=$(du -sk /var/cache/apt /var/lib/apt/lists 2>/dev/null | awk '{s+=$1} END{print s+0}')
+  apt-get clean 2>/dev/null || true
+  rm -rf /var/lib/apt/lists/* 2>/dev/null || true
+  mkdir -p /var/lib/apt/lists/partial 2>/dev/null || true
+  after=$(du -sk /var/cache/apt /var/lib/apt/lists 2>/dev/null | awk '{s+=$1} END{print s+0}')
+  echo "已清理 apt 缓存与索引：$(( (before-after)/1024 )) MiB"
 }
 
 cmd_storage() {
@@ -109,6 +150,8 @@ ${c_bold}$NAME $VERSION${c_off} — Ubuntu 24.04 LTS 用户态 · Android arm64 
   doctor    环境自检（架构/root/proc/DNS/apt/locale/存储）
   cmd       check（基准命令体检） | list（全部命令） | find <关键词>
   pkg       update | upgrade | install <包> | remove <包> | search <关键词>
+  backup    [目标路径] 整机快照（默认 zstd，缺 zstd 退回 xz）
+  clean     清理 apt 缓存与索引，回收空间
   storage   查看 /sdcard 等挂载点
   help      本帮助
 
@@ -126,6 +169,8 @@ case "${1:-help}" in
   cmd)      shift; cmd_cmd "$@" ;;
   pkg)      shift; cmd_pkg "$@" ;;
   apt)      shift; cmd_pkg "$@" ;;
+  backup)   shift; cmd_backup "$@" ;;
+  clean)    cmd_clean ;;
   storage)  cmd_storage ;;
   help|-h|--help) cmd_help ;;
   *) echo "未知子命令: $1"; echo; cmd_help; exit 2 ;;

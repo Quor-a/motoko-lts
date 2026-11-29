@@ -1,0 +1,33 @@
+# Motoko LTS 1.3 (arm64)
+
+Android 上的 Linux 发行版用户态：Ubuntu 24.04.5 LTS (noble) 底座，proot 运行，无需 root。
+**本版本不内置开发工具链**（无 gcc/g++/make/gdb/python3），需要时 \`motoko pkg install build-essential python3\`。
+**1.1 起改为自研组装**：不再解压官方 base tar 包，由 \`build/bootstrap.sh\` 从 ports 仓库按 Motoko 种子清单下载 deb、逐个解包并重建 dpkg 数据库。
+**1.3**：新增 `motoko backup`（整机快照，zstd -3 优先、缺 zstd 退回 xz，自动排除 /proc /sys /dev /run /sdcard /host-rootfs 与备份文件自身）与 `motoko clean`（清 apt 缓存与索引）；实测 327MB rootfs 快照 91MB，约 90 秒（qemu 模拟环境，真机更快）。
+**1.2 起默认 slim 档**：vim-tiny 取代完整 vim（省 vim-runtime 36MB + libpython 19MB），去掉 xmlstarlet→libicu(35MB) 与 locales(16MB)，doc 只留版权；解包 327MB、压缩 65MB，178 项基准仍全在。需要完整 vim 语法高亮时用 \`PROFILE=full\` 重建。
+
+## 资产
+
+| 文件 | 说明 |
+|---|---|
+| \`motoko-lts-1.3-arm64.tar.xz\` | arm64 rootfs，xz 压缩 |
+| \`.sha256\` | 镜像校验和 |
+| \`.json\` | 命令数、包数、大小、构建时间 |
+| \`install.sh\` | Termux 安装器（自动校验 + 解包 + 装启动器） |
+| \`termux-launcher.sh\` | proot 启动器（伪 root、/sdcard、DNS、link2symlink） |
+| \`verify.txt\` | 构建验证记录 |
+
+## 安装
+
+\`\`\`bash
+pkg install -y proot tar zstd curl
+bash install.sh https://<本 Release 资产地址>/motoko-lts-1.3-arm64.tar.xz
+motoko info
+motoko cmd check
+\`\`\`
+
+## 校验
+
+\`\`\`bash
+sha256sum -c SHA256SUMS
+\`\`\`
