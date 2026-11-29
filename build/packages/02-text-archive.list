@@ -20,3 +20,4 @@ zstd
 lz4
 cpio
 xxd               # vim 之外的独立小工具：hex dump / 二进制编辑
+patch             # 补丁合并（文本工具，非编译器）

@@ -13,7 +13,7 @@ Motoko LTS 不是“再造一个内核”，而是在 **Android 上获得一个�
 │          ├─ 身份映射：uid/gid 1234 → 0（伪 root）   │
 │          └─ 绑定挂载：/dev /proc /sys /sdcard $HOME │
 │              └─ Motoko LTS rootfs（arm64, noble）   │
-│                  ├─ bash + coreutils + 198 项基准命令│
+│                  ├─ bash + coreutils + 178 项基准命令│
 │                  ├─ apt → ports.ubuntu.com          │
 │                  └─ /usr/bin/motoko（发行版 CLI）    │
 └────────────────────────────────────────────────────┘

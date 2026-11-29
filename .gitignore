@@ -6,3 +6,7 @@ dist/*.tar.zst
 # 编辑器
 *.swp
 .DS_Store
+
+# Release 资产（走 GitHub Releases，不入 git）
+releases/*/*.tar.xz
+releases/*/*.tar.zst

@@ -10,7 +10,7 @@
 
 | 指标 | Ubuntu 24.04 LTS base | Motoko LTS 1.0 |
 |---|---|---|
-| 可执行命令总数 | 409 | **851** |
+| 可执行命令总数 | 409 | **692** |
 | 基准清单覆盖 | 109 / 178 = **61%** | **178 / 178 = 100%** |
 | 开箱即用的网络工具 | 无 `curl`/`wget`，只有 apt 自带的 HTTP 客户端 | `curl`、`wget`、`git`、`ssh`、`scp`、`rsync`、`nc`、`socat`、`tcpdump`、`dig`、`ping`、`traceroute`、`mtr` |
 | 进程与系统观测 | `ps`/`top`/`free` 全缺 | `procps` + `psmisc` + `lsof` + `strace` + `htop` |
@@ -18,14 +18,14 @@
 | 开发链 | 无 | **不预置**；`motoko pkg install build-essential gdb python3` 按需补装（同为 arm64 原生） |
 | 数据处理 | `awk`/`sed`/`grep` 之外的 `jq`/`rg`/`fd`/`tree` 缺失 | 全部预置 |
 
-## Ubuntu base 缺少的 89 项基准命令（代表性条目）
+## Ubuntu base 缺少的 69 项基准命令（代表性条目）
 
 | 类别 | 缺失命令 | Motoko 补齐来源 |
 |---|---|---|
 | 网络 | `curl` `wget` `git` `ssh` `scp` `sftp` `rsync` `nc` `socat` `tcpdump` `dig` `host` `nslookup` `ping` `traceroute` `mtr` `whois` `telnet` `ip` `ss` `ifconfig` `netstat` `route` `arp` | `01-network.list` |
-| 进程/系统 | `ps` `top` `free` `vmstat` `pgrep` `pkill` `killall` `pstree` `lsof` `strace` `ltrace` `watch` `htop` `ncdu` `dmesg` `lsblk` `lscpu` | `00-core.list` |
-| 文本/数据 | `jq` `yq` `rg` `ag` `fd` `column` `hexdump` `xxd` `sponge` `look` `cal` | `00-core.list` / `02-text-archive.list` |
-| 归档 | `7z` `zip` `unzip` `bzip2` `xz` `zstd` `lz4` `cpio` `ar` | `02-text-archive.list` |
+| 进程/系统 | `ps` `top` `free` `vmstat` `pgrep` `pkill` `killall` `pstree` `lsof` `strace` `watch` `htop` `ncdu` `dmesg` `lsblk` `lscpu` | `00-core.list` |
+| 文本/数据 | `jq` `rg` `ag` `fd` `column` `hexdump` `xxd` `sponge` `look` `cal` `patch` | `00-core.list` / `02-text-archive.list` |
+| 归档 | `7z` `zip` `unzip` `bzip2` `xz` `zstd` `lz4` `cpio` | `02-text-archive.list` |
 | 编辑器/终端 | `vim` `nano` `less` `most` `tmux` `screen` `apropos` | `00-core.list` / `02-text-archive.list` |
 | 开发链 | `gcc` `g++` `make` `gdb` `python3` `pip3` | **刻意不预置**，`build/packages.optional/dev-toolchain.list` 保留清单 |
 
@@ -33,7 +33,7 @@
 
 - `ubuntu-standard` 仍不含 `curl`、`git`、`vim`、`build-essential`、`jq` 等，且会拉入 `rsyslog`、`cron` 这类需要 systemd/PID 1 的组件，在 proot 里只会增加体积与故障点。
 - `ubuntu-desktop` 约 2 GB，包含 GNOME、Wayland/X11 会话，在 Android 上无法直接运行。
-- Motoko 采取“**命令行完整 + 按需 apt**”的最小完整策略：395 MB 压缩包、解包约 1.3 GB，首次 `apt install` 任意桌面/服务包仍然可用。
+- Motoko 采取“**命令行完整 + 按需 apt**”的最小完整策略：119 MB 压缩包、解包约 749 MB，首次 `apt install` 任意桌面/服务包仍然可用。
 
 ## 如何在设备上复核
 

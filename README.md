@@ -2,7 +2,7 @@
 
 **一个跑在 Android 上的 Linux 发行版。以 Ubuntu 24.04 LTS（noble）arm64 用户态为底座，把“命令不全”这件事补上，命名为 Motoko LTS。**
 
-Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`top`、`ip`、`curl`、`git`、`vim`、`jq`、`tree`、`gcc` 等常用工具；Motoko LTS 在同一个 noble 底座上把完整命令行补齐，并保持与 Ubuntu 仓库的二进制兼容——`apt install` 仍然直连 `ports.ubuntu.com`。
+Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`top`、`ip`、`curl`、`git`、`vim`、`jq`、`tree` 等常用工具；Motoko LTS 在同一个 noble 底座上把完整命令行补齐（**不含编译器/调试器/语言运行时**），并保持与 Ubuntu 仓库的二进制兼容——`apt install` 仍然直连 `ports.ubuntu.com`。
 
 ## 它是什么
 
@@ -27,7 +27,7 @@ motoko info       # 版本、包数、命令数、存储
 
 ```bash
 motoko                    # 进入发行版 shell
-motoko cmd check          # 逐项体检 198 项基准命令
+motoko cmd check          # 逐项体检 178 项基准命令
 motoko cmd find compress  # 找命令
 motoko pkg install ffmpeg # 从 Ubuntu 仓库补装任意软件
 motoko doctor             # 排查 DNS / apt / 存储 / 架构
@@ -80,7 +80,7 @@ motoko pkg install build-essential gdb python3 python3-pip
 ./build/build.sh all
 ```
 
-产物落在 `dist/`：`motoko-lts-1.0-arm64.tar.xz`（395 MB，解包 1.3 GB）、`.sha256`、`.json`（含命令数/包数/大小）。
+产物落在 `dist/`：`motoko-lts-1.0-arm64.tar.xz`（119 MB，解包 749 MB）、`.sha256`、`.json`（含命令数/包数/大小）。
 
 构建与抽测记录见 `dist/verify.txt`。
 

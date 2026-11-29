@@ -195,6 +195,8 @@ stage_image() {
   [ -d "$ROOTFS/etc" ] || die "缺少 rootfs，请先执行 build.sh base packages"
   log "修复 merged-usr 目录结构"
   merge_usr
+  log "补齐 alternatives / 时区 / 证书"
+  "$ROOT/build/postprocess.sh" "$ROOTFS"
   log "写入 Motoko 品牌 overlay"
   cp -a "$ROOT/overlay/." "$ROOTFS/"
   chmod 755 "$ROOTFS/usr/bin/motoko"

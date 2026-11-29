@@ -4,7 +4,7 @@
 
 - **构建主机**：x86_64 或 arm64 的 Linux（推荐 Ubuntu 24.04 LTS；22.04 亦可，脚本会自动补一套新 glibc 给 proot 用）。
 - **不需要 root**：默认走 proot + qemu-user-static 交叉构建；若主机本身就是 arm64 且以 root 运行，脚本自动改用 chroot（更快）。
-- **磁盘**：工作目录预留 2.5 GiB（base 29 MB + 软件包 180 MB + 解包后约 900 MB + 压缩产物）。
+- **磁盘**：工作目录预留 2 GiB（base 29 MB + 软件包 180 MB + 解包后约 750 MB + 压缩产物）。
 - **网络**：需要访问 `cdimage.ubuntu.com`（base 镜像）与 `ports.ubuntu.com` / `archive.ubuntu.com`（软件包与构建工具）。
 
 ## 一条命令
@@ -34,7 +34,7 @@ EXTRA_LISTS=build/packages.optional/dev-toolchain.list ./build/build.sh all  # �
 
 1. **取底座**：`ubuntu-base-24.04.5-base-arm64.tar.gz`，用官方 `SHA256SUMS` 校验（校验失败直接中止）。
 2. **补命令**：合并 `build/packages/*.list`，一次 `apt-get install --no-install-recommends` 装入核心系统、网络、文本归档三组包。`build/packages.optional/` 里的开发工具链默认不参与构建。
-3. **品牌化**：`overlay/` 覆盖 `/etc/os-release`、`/etc/lsb-release`、`/etc/issue`、`/etc/motoko/*`、`/etc/profile.d/00-motoko.sh`、`/usr/bin/motoko`；补 `fd`/`python`/`pip` 等别名软链。
+3. **品牌化**：`overlay/` 覆盖 `/etc/os-release`、`/etc/lsb-release`、`/etc/issue`、`/etc/motoko/*`、`/etc/profile.d/00-motoko.sh`、`/usr/bin/motoko`；补 `fd`、`nc` 等 alternatives 软链（`python`/`pip` 仅在装了工具链的变体里生效）。
 4. **采集清单**：生成 `/usr/lib/motoko/command-manifest.txt`（命令总表）与 `packages.txt`（包与版本快照），写入构建时间与 base 版本。
 5. **打包**：`tar --numeric-owner --sort=name | zstd -12`（主机无 zstd 时退回 `xz -6`），产出 `dist/motoko-lts-1.0-arm64.tar.{zst,xz}`，同时写 `.sha256` 和 `.json` 元数据。
 
@@ -59,7 +59,7 @@ cat motoko-lts-1.0-arm64.json      # 命令数、包数、大小、构建时间
 镜像内自检（装到设备后）：
 
 ```bash
-motoko cmd check     # 198 项基准命令逐条验证
+motoko cmd check     # 178 项基准命令逐条验证
 motoko doctor        # 架构 / 伪 root / proc / DNS / apt / locale / 存储
 ```
 

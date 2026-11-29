@@ -5,9 +5,9 @@
   "base": "Ubuntu 24.04.5 LTS (noble)",
   "format": "motoko-lts-1.0-arm64.tar.xz (proot 可直接运行，无需 root)",
   "file": "motoko-lts-1.0-arm64.tar.xz",
-  "bytes": 413986612,
-  "sha256": "2b883210e4eb60627d4155e8cc308b1376a53ad843d20cd92214dbcdab4a500f",
-  "commands": 851,
-  "packages": 329,
-  "built_at": "2026-11-29T05:55:34Z"
+  "bytes": 124470796,
+  "sha256": "a912ad123c722960c96c0c93969a5c0b91d6845e07401824750769e9156ed765",
+  "commands": 692,
+  "packages": 239,
+  "built_at": "2026-11-29T06:32:34Z"
 }
