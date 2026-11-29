@@ -201,7 +201,7 @@ stage_image() {
   cat >> "$ROOTFS/etc/motoko/motoko.conf" <<EOF
 MOTOKO_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 MOTOKO_BUILD_BASE="Motoko 自研 bootstrap（ports.ubuntu.com / noble arm64）"
-MOTOKO_PROFILE="${PROFILE:-slim}"
+MOTOKO_PROFILE="${PROFILE:-lean}"
 EOF
 
   # /usr/share/doc：只保留版权文件（GPL 合规必需），其余说明文档裁掉
@@ -209,6 +209,15 @@ EOF
     log "裁剪 /usr/share/doc（保留 copyright）"
     find "$ROOTFS/usr/share/doc" -mindepth 2 -type f ! -name 'copyright' ! -name 'copyright.*' -delete 2>/dev/null || true
     find "$ROOTFS/usr/share/doc" -mindepth 2 -type d -empty -delete 2>/dev/null || true
+  fi
+
+  if [ "${PROFILE:-lean}" = lean ]; then
+    log "lean 裁剪：手册/翻译/补全/groff/时区精简"
+    rm -rf "$ROOTFS/usr/share/info" "$ROOTFS/usr/share/bash-completion" "$ROOTFS/usr/share/zsh" "$ROOTFS/usr/share/perl" "$ROOTFS/usr/share/perl5"
+    find "$ROOTFS/usr/share/locale" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+    find "$ROOTFS/usr/share/zoneinfo" -mindepth 1 -maxdepth 1 ! -name UTC ! -name Asia -exec rm -rf {} + 2>/dev/null || true
+    find "$ROOTFS/usr/share/zoneinfo/Asia" -mindepth 1 -maxdepth 1 ! -name Shanghai -exec rm -rf {} + 2>/dev/null || true
+    rm -rf "$ROOTFS/usr/lib/git-core" "$ROOTFS/usr/lib/7zip" "$ROOTFS/usr/lib/cargo"
   fi
 
   local base="motoko-lts-${VERSION}-${ARCH}"
@@ -220,7 +229,7 @@ EOF
     OUT="$DIST/$base.tar.zst"
   else
     log "未找到 zstd，退回 xz"
-    ( cd "$ROOTFS" && XZ_OPT="-T$JOBS -6" tar --numeric-owner --sort=name -cJf "$DIST/$base.tar.xz" . )
+    ( cd "$ROOTFS" && XZ_OPT="-T$JOBS -9e" tar --numeric-owner --sort=name -cJf "$DIST/$base.tar.xz" . )
     ( cd "$DIST" && sha256sum "$base.tar.xz" > "$base.tar.xz.sha256" )
     OUT="$DIST/$base.tar.xz"
   fi

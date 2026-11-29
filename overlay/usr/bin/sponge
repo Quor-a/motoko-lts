@@ -1,0 +1,21 @@
+#!/bin/sh
+# sponge（Motoko 自写实现，替代 moreutils 的 perl 版本）
+# 用法: sponge [-a] 文件
+# 把标准输入全部读入后再写入文件，保证“读—改—写”同一文件不截断。
+set -u
+append=0
+if [ "${1:-}" = "-a" ] || [ "${1:-}" = "--append" ]; then append=1; shift; fi
+file="${1:-}"
+[ -n "$file" ] || { echo "用法: sponge [-a] 文件" >&2; exit 1; }
+
+dir=$(dirname "$file")
+tmp=$(mktemp "$dir/.sponge.XXXXXX") || exit 1
+if ! cat > "$tmp"; then rm -f "$tmp"; exit 1; fi
+
+if [ "$append" = 1 ] && [ -f "$file" ]; then
+  out=$(mktemp "$dir/.sponge.XXXXXX") || { rm -f "$tmp"; exit 1; }
+  cat "$file" "$tmp" > "$out" && mv "$out" "$file"
+  rm -f "$tmp"
+else
+  mv "$tmp" "$file"
+fi

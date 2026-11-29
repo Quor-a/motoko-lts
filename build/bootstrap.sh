@@ -34,7 +34,7 @@ pkgs="$SEEDS $(cat "${lists[@]}" | sed 's/#.*//' | tr -s ' \t' '\n' | grep -v '^
 pkgs="$(echo "$pkgs" | tr -s ' ')"
 
 # 精简档：保留命令名与能力边界，去掉“运行时/本地化/XML”这类体积大户
-PROFILE="${PROFILE:-slim}"
+PROFILE="${PROFILE:-lean}"
 case "$PROFILE" in
   slim)
     # vim-runtime(36MB) + libpython(19MB) 只为完整版 vim 服务；vim-tiny 仍提供 vim/vi
@@ -42,8 +42,14 @@ case "$PROFILE" in
     # locales 16MB；C.UTF-8 由 glibc 内置，不依赖 locale 数据
     pkgs="$(echo "$pkgs" | tr ' ' '\n' | grep -vxE 'vim|xmlstarlet|locales' | tr '\n' ' ') vim-tiny"
     ;;
+  lean)
+    # 34MB 路线：对齐 ubuntu-base 的体积量级，去掉开发工具与可选增强
+    # git(22MB)+perl 栈(58MB，git 与 moreutils 的依赖)、man 手册(16MB)、
+    # dnsutils 经 bind9-libs→libxml2→libicu74(36MB)、7zip/rg/fd/file 等可 apt 装回
+    pkgs="$(echo "$pkgs" | tr ' ' '\n' | grep -vxE 'vim|xmlstarlet|locales|git|moreutils|dnsutils|bind9-host|bash-completion|p7zip-full|7zip|fd-find|sudo|file|perl|perl-base|perl-modules-5.38|libperl5.38t64' | tr '\n' ' ') vim-tiny"
+    ;;
   full) ;;
-  *) die "未知 PROFILE：$PROFILE（可用 slim|full）" ;;
+  *) die "未知 PROFILE：$PROFILE（可用 lean|slim|full）" ;;
 esac
 pkgs="$(echo "$pkgs" | tr -s ' ')"
 
