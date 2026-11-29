@@ -1,0 +1,9 @@
+PRETTY_NAME="Motoko LTS 1.0 (Android arm64)"
+NAME="Motoko LTS"
+VERSION_ID="1.0"
+VERSION="1.0 (Android arm64)"
+VERSION_CODENAME=motoko
+ID=motoko
+ID_LIKE="ubuntu debian"
+UBUNTU_CODENAME=noble
+VENDOR="Motoko Project"

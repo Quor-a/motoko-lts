@@ -1,0 +1,98 @@
+# Motoko LTS
+
+**一个跑在 Android 上的 Linux 发行版。以 Ubuntu 24.04 LTS（noble）arm64 用户态为底座，把“命令不全”这件事补上，命名为 Motoko LTS。**
+
+Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`top`、`ip`、`curl`、`git`、`vim`、`jq`、`tree`、`gcc` 等常用工具；Motoko LTS 在同一个 noble 底座上把完整命令行补齐，并保持与 Ubuntu 仓库的二进制兼容——`apt install` 仍然直连 `ports.ubuntu.com`。
+
+## 它是什么
+
+- **发行版形态**：arm64 rootfs（`tar.xz` / `tar.zst` 均可），在 Android 上通过 proot 运行，**不需要 root、不需要刷机、不虚拟化内核**。
+- **底座同源**：软件包全部来自 Ubuntu 24.04 LTS 官方 arm64 仓库，ABI/依赖关系与 noble 完全一致，`ID_LIKE="ubuntu debian"`、`UBUNTU_CODENAME=noble`。
+- **命令完整**：预置 178 项基准命令（POSIX + GNU + 网络 + 归档 + 编辑器），覆盖 Ubuntu base 的全部缺口；**不内置编译器、调试器和语言运行时**，需要时一条命令补装。
+- **与手机互通**：`/sdcard` 直接挂到安卓共享存储，`adb push` 的文件进来就能用。
+- **品牌与工具**：`/etc/os-release`、`motoko` CLI（`info` / `doctor` / `cmd` / `pkg` / `storage`）、定制 motd 与中文 locale 配置。
+
+## 安装（Termux，arm64 安卓设备）
+
+```bash
+pkg install -y proot tar zstd curl
+bash install.sh https://<你的镜像地址>/motoko-lts-1.0-arm64.tar.xz
+motoko            # 进入 Motoko LTS
+motoko info       # 版本、包数、命令数、存储
+```
+
+安装器会校验 SHA256、解包到 `~/.motoko/rootfs`、把启动器装到 `$PREFIX/bin/motoko`。
+
+## 日常使用
+
+```bash
+motoko                    # 进入发行版 shell
+motoko cmd check          # 逐项体检 198 项基准命令
+motoko cmd find compress  # 找命令
+motoko pkg install ffmpeg # 从 Ubuntu 仓库补装任意软件
+motoko doctor             # 排查 DNS / apt / 存储 / 架构
+```
+
+发行版内部就是普通 Ubuntu：
+
+```bash
+apt update && apt install neovim
+motoko pkg install build-essential   # 需要编译时再装工具链
+```
+
+## 仓库结构
+
+```
+motoko-lts/
+├── build/
+│   ├── build.sh              # 可复现构建：拉 base → 装包 → 品牌化 → 打包
+│   ├── packages/*.list       # 三组清单（核心、网络、文本归档）
+│   └── packages.optional/    # 可选开发工具链清单（默认不装）
+├── overlay/                  # 品牌层，构建时覆盖到 rootfs
+│   ├── etc/os-release        # ID=motoko, ID_LIKE="ubuntu debian"
+│   ├── etc/motoko/           # 发行版元数据、motd
+│   ├── etc/profile.d/        # 登录环境
+│   └── usr/bin/motoko        # 发行版 CLI
+├── android/
+│   ├── install.sh            # Termux 安装器（校验、解包、装启动器）
+│   └── termux-launcher.sh    # proot 启动器（-b /sdcard、DNS、link2symlink）
+├── docs/
+│   ├── architecture.md       # 运行原理与挂载模型
+│   ├── parity.md             # 与 Ubuntu 24.04 的命令覆盖对照
+│   └── build.md              # 构建说明
+└── dist/                     # 构建产物：rootfs、sha256、元数据 json
+```
+
+## 为什么不内置开发工具
+
+镜像默认不带 `gcc/g++/make/gdb`、`pkg-config`、头文件和 `python3/pip`：命令行系统只保证“系统管理 + 网络 + 文本 + 归档”这层能力完整，把几百 MB 的工具链留给需要的人。补装是原生的，不经过模拟：
+
+```bash
+motoko pkg install build-essential gdb python3 python3-pip
+```
+
+`build/packages.optional/dev-toolchain.list` 就是这份可选清单，构建时可用 `EXTRA_LISTS` 打进去（见 `docs/build.md`）。
+
+## 构建
+
+```bash
+# 任意 x86_64 Ubuntu 主机即可（proot + qemu-user 交叉构建，无需 root）
+./build/build.sh all
+```
+
+产物落在 `dist/`：`motoko-lts-1.0-arm64.tar.xz`（395 MB，解包 1.3 GB）、`.sha256`、`.json`（含命令数/包数/大小）。
+
+构建与抽测记录见 `dist/verify.txt`。
+
+## 边界（诚实说明）
+
+- **不提供内核**：用设备自带的 Android 内核，因此不能加载内核模块、不能改内核参数。
+- **无 systemd**：容器内没有 PID 1，`systemctl` 不可用；服务请用 `tmux`/`nohup` 或 `supervisord` 自行管理。
+- **受限的系统调用**：proot 基于 ptrace，`mount`、`mknod`、原始套接字、部分 `ptrace`/`perf` 能力不可用；`ping` 需用非特权模式（镜像内已配置）。
+- **性能**：arm64 设备上 proot 只是路径/身份翻译，不模拟指令，开销约 3%–10%；x86 主机上构建时才需要 qemu 模拟。
+
+## 路线
+
+1. `1.1`：首启向导（`motoko firstboot`）、可选桌面（Xfce via Termux:X11）、`motoko backup/restore`。
+2. `1.2`：armhf 与 riscv64 变体；可写 overlay 的持久化层。
+3. `2.0`：rooted 设备 chroot 模式、SystemUI 集成（Termux:API 通知/存储选择器）。

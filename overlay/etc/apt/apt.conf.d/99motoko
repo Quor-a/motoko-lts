@@ -1,0 +1,7 @@
+// Motoko LTS 的 apt 默认行为：中文提示、保留本地配置、禁用推荐包膨胀
+APT::Get::Show-User-Simulation-Note false;
+APT::Install-Recommends false;
+Dpkg::Options {
+  "--force-confdef";
+  "--force-confold";
+}

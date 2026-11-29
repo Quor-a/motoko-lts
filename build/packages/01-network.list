@@ -1,0 +1,19 @@
+# Motoko LTS — 网络与传输
+ca-certificates
+curl
+wget
+git
+openssh-client
+rsync
+iproute2          # ip, ss, tc
+net-tools         # ifconfig, netstat, route, arp
+iputils-ping
+iputils-tracepath
+traceroute
+dnsutils          # dig, nslookup, host
+netcat-openbsd    # nc
+socat
+tcpdump
+mtr-tiny
+whois
+inetutils-telnet  # telnet（上游把二进制命名为 inetutils-telnet，另建 telnet 软链）

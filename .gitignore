@@ -1,0 +1,8 @@
+# 构建工作区（可重建，不入库）
+/.build/
+# 镜像产物（体积大，单独留档，不入 git）
+dist/*.tar.xz
+dist/*.tar.zst
+# 编辑器
+*.swp
+.DS_Store

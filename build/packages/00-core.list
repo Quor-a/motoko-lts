@@ -1,0 +1,26 @@
+# Motoko LTS — 核心系统命令（补齐 Ubuntu 24.04 LTS base 的系统命令缺口）
+# 每行一个包；# 开头为注释。构建脚本会把本目录下所有 *.list 合并为一次 apt 安装。
+
+# 进程 / 系统
+procps            # ps, top, free, vmstat, pgrep, pkill, watch
+psmisc            # killall, fuser, pstree
+util-linux        # base 自带，显式钉住：lsblk, fallocate, setpriv …
+bsdmainutils      # column, cal, look, hexdump
+moreutils         # sponge, ts, vidir, ifne, pee
+bc                # bc, dc
+time              # /usr/bin/time -v
+file              # file, libmagic
+tree
+pv
+lsof
+strace
+htop
+ncdu
+sudo
+dialog
+whiptail
+locales
+man-db
+manpages
+less
+most

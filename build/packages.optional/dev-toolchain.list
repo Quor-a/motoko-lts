@@ -1,0 +1,10 @@
+# 可选层：开发工具链（默认**不打进镜像**，装好系统后按需安装）
+#
+#   motoko pkg install build-essential gdb pkg-config python3 python3-pip
+#
+pkg-config
+gdb
+python3
+python3-pip
+python3-venv
+python3-dev

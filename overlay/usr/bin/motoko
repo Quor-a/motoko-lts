@@ -1,0 +1,132 @@
+#!/bin/bash
+# motoko — Motoko LTS 发行版命令行入口
+# 目标：在 Android（proot，无 root）上提供一套“命令齐全”的 Ubuntu 24.04 LTS 用户态。
+set -uo pipefail
+
+CONF=/etc/motoko/motoko.conf
+ESSENTIALS=/usr/lib/motoko/command-essentials.txt
+MANIFEST=/usr/lib/motoko/command-manifest.txt
+
+NAME="Motoko LTS"; VERSION="1.0"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
+  BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH"
+
+c_bold=$'\033[1m'; c_dim=$'\033[2m'; c_grn=$'\033[32m'; c_red=$'\033[31m'; c_yel=$'\033[33m'; c_off=$'\033[0m'
+[ -t 1 ] || { c_bold=; c_dim=; c_grn=; c_red=; c_yel=; c_off=; }
+
+ok()   { printf '  %s✓%s %s\n' "$c_grn" "$c_off" "$*"; }
+bad()  { printf '  %s✗%s %s\n' "$c_red" "$c_off" "$*"; }
+warn() { printf '  %s!%s %s\n' "$c_yel" "$c_off" "$*"; }
+
+runtime_name() {
+  if [ "${MOTOKO_RUNTIME:-}" = proot ]; then echo proot
+  elif [ -d /data/data/com.termux ] || [ -n "${TERMUX_VERSION:-}" ]; then echo proot
+  else echo native; fi
+}
+
+cmd_info() {
+  echo "${c_bold}$NAME $VERSION${c_off}  ($MOTOKO_CODENAME, $MOTOKO_CHANNEL)"
+  echo "  基础发行版 : $BASE"
+  echo "  架构       : $ARCH ($(uname -m))"
+  echo "  运行方式   : $(runtime_name)$( [ "$(runtime_name)" = proot ] && echo " · 无 root · 共享 Android 内核" )"
+  echo "  内核       : $(uname -r) (宿主提供，本发行版不含内核)"
+  echo "  已装软件包 : $(dpkg-query -f '${binary:Package}\n' -W 2>/dev/null | wc -l | tr -d ' ') 个"
+  echo "  可用命令   : $(wc -l < "$MANIFEST" 2>/dev/null | tr -d ' ') 个"
+  echo "  存储       : $(df -h / 2>/dev/null | awk 'NR==2{print $3"/"$2" 已用 ("$5")"}')"
+  [ -d /sdcard ] && echo "  安卓存储   : /sdcard → $(df -h /sdcard 2>/dev/null | awk 'NR==2{print $2" 可用"}')"
+}
+
+cmd_version() { echo "$NAME $VERSION ($ARCH, base $BASE)"; }
+
+cmd_pkg() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    update)  apt-get update "$@" ;;
+    upgrade) apt-get update && apt-get full-upgrade -y ;;
+    install|remove|purge|search|show|list)
+             apt-get "$sub" "$@" ;;
+    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <关键词>|list}" ;;
+    *)       apt-get "$sub" "$@" ;;
+  esac
+}
+
+cmd_cmd() {
+  local sub="${1:-check}"
+  case "$sub" in
+    list) [ -r "$MANIFEST" ] || { echo "缺少命令清单 $MANIFEST"; return 1; }
+          cat "$MANIFEST" ;;
+    find|search) shift; grep -i -- "$*" "$MANIFEST" 2>/dev/null || echo "未找到：$*" ;;
+    check)
+      [ -r "$ESSENTIALS" ] || { echo "缺少基准清单 $ESSENTIALS"; return 1; }
+      local total=0 miss=0 name
+      while read -r name; do
+        case "$name" in ''|\#*) continue ;; esac
+        total=$((total+1))
+        command -v "$name" >/dev/null 2>&1 || { bad "缺失命令: $name"; miss=$((miss+1)); }
+      done < "$ESSENTIALS"
+      if [ "$miss" -eq 0 ]; then ok "基准命令 $total 项全部就位"; else
+        warn "基准命令 $total 项中缺失 $miss 项"; fi
+      echo "  镜像内命令总数: $(wc -l < "$MANIFEST" 2>/dev/null | tr -d ' ')"
+      [ "$miss" -eq 0 ] ;;
+    *) echo "用法: motoko cmd {check|list|find <关键词>}" ;;
+  esac
+}
+
+cmd_doctor() {
+  local fails=0
+  echo "${c_bold}Motoko 自检${c_off}"
+  [ "$(uname -m)" = aarch64 ] && ok "架构 aarch64" || { bad "架构异常: $(uname -m)"; fails=$((fails+1)); }
+  [ "$(id -u)" = 0 ] && ok "root 身份（proot 伪 root）" || warn "当前非 root，apt 安装可能失败"
+  [ -r /proc/self/status ] && ok "/proc 已挂载" || { bad "/proc 未挂载"; fails=$((fails+1)); }
+  timeout 8 getent ahosts ports.ubuntu.com >/dev/null 2>&1 && ok "DNS 解析正常" || { bad "DNS 解析失败"; fails=$((fails+1)); }
+  command -v apt-get >/dev/null && ok "apt 可用" || { bad "apt 缺失"; fails=$((fails+1)); }
+  locale -a 2>/dev/null | grep -qi 'zh_CN.utf8' && ok "中文 locale 已生成" || warn "未生成 zh_CN.UTF-8（locale-gen 可修复）"
+  if [ -d /sdcard ]; then
+    [ -w /sdcard ] && ok "/sdcard 可写" || warn "/sdcard 只读（检查启动参数 -b 绑定）"
+  else warn "未绑定 /sdcard（启动器未挂载安卓存储）"; fi
+  local avail; avail=$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}')
+  [ "${avail:-0}" -ge 1048576 ] && ok "根分区可用 $((avail/1024)) MiB" || warn "根分区可用不足 1 GiB"
+  echo; [ "$fails" -eq 0 ] && echo "结论：环境健康。" || echo "结论：$fails 项硬性检查未通过。"
+  [ "$fails" -eq 0 ]
+}
+
+cmd_storage() {
+  echo "${c_bold}挂载与存储${c_off}"
+  df -h 2>/dev/null | awk 'NR==1 || /sdcard|storage|rootfs|\/data/'
+  echo
+  [ -d /sdcard ] && echo "/sdcard → $(readlink -f /sdcard 2>/dev/null)"
+}
+
+cmd_help() {
+  cat <<EOF
+${c_bold}$NAME $VERSION${c_off} — Ubuntu 24.04 LTS 用户态 · Android arm64 · 无 root
+
+用法: motoko <子命令> [参数]
+
+  info      发行版、内核、包数、命令数与存储概况
+  version   一行版本信息
+  doctor    环境自检（架构/root/proc/DNS/apt/locale/存储）
+  cmd       check（基准命令体检） | list（全部命令） | find <关键词>
+  pkg       update | upgrade | install <包> | remove <包> | search <关键词>
+  storage   查看 /sdcard 等挂载点
+  help      本帮助
+
+示例:
+  motoko cmd find compress      # 查找压缩相关命令
+  motoko pkg install ffmpeg     # 直接从 Ubuntu 仓库补装任意软件
+  motoko doctor                 # 排查 apt / DNS / 存储问题
+EOF
+}
+
+case "${1:-help}" in
+  info)     cmd_info ;;
+  version|-v|--version) cmd_version ;;
+  doctor)   cmd_doctor ;;
+  cmd)      shift; cmd_cmd "$@" ;;
+  pkg)      shift; cmd_pkg "$@" ;;
+  apt)      shift; cmd_pkg "$@" ;;
+  storage)  cmd_storage ;;
+  help|-h|--help) cmd_help ;;
+  *) echo "未知子命令: $1"; echo; cmd_help; exit 2 ;;
+esac

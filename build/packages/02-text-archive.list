@@ -1,0 +1,22 @@
+# Motoko LTS — 文本处理、归档与数据
+vim               # vim, vi, view, vimdiff
+nano
+tmux
+screen
+bash-completion
+jq
+ripgrep           # rg
+fd-find           # fdfind（overlay 里补 fd 软链）
+silversearcher-ag # ag
+dos2unix
+xmlstarlet
+busybox-static    # 300+ 内置 applet，作为急救命令集
+zip
+unzip
+p7zip-full        # 7z, 7za
+bzip2
+xz-utils
+zstd
+lz4
+cpio
+xxd               # vim 之外的独立小工具：hex dump / 二进制编辑

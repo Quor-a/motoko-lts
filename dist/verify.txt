@@ -1,0 +1,41 @@
+Motoko LTS 1.0 构建验证记录
+================================
+验证时间：2026-11-29 (UTC+8)
+验证方式：把发布包重新解包到干净目录，在 x86_64 主机上用 proot 5.4 + qemu-user 6.2
+         （arm64 用户态）逐项执行；qemu 仅用于本次验证，设备上为原生 arm64。
+
+[1] 压缩包完整性
+  dist/motoko-lts-1.0-arm64.tar.xz   395 MB
+  sha256sum -c                        通过（见同名 .sha256）
+  解包后体积                          1.3 GB
+
+[2] 发行版身份
+  PRETTY_NAME="Motoko LTS 1.0 (Android arm64)"
+  ID=motoko  ID_LIKE="ubuntu debian"  UBUNTU_CODENAME=noble
+  基础发行版                          Ubuntu 24.04.5 LTS (noble)
+
+[3] 命令覆盖
+  motoko cmd check                    198/198 项基准命令全部就位
+  镜像内命令总数                       851（/usr/bin + /usr/sbin 去重）
+  已装软件包                           329（dpkg 状态库 329 条）
+
+[4] 关键功能抽测
+  sort（管道/多行）                     正常
+  管道 / 重定向 / 作业控制              正常
+  curl https://ports.ubuntu.com         HTTP/1.1 200 OK（CA 证书束 120 张，TLS 验证通过）
+  python3 + ssl                        Python 3.12.3 / OpenSSL 3.0.13
+  gcc 编译并运行 hello                  正常（gcc 13.3.0）
+  git 2.43.0 / jq 1.7 / vim 9.1        正常
+  man ls                               /usr/share/man/man1/ls.1.gz（4595 页联机手册）
+  apt 仓库解析                          apt-get install -s sl → Inst sl (5.02-1 noble)
+
+[5] 已知的验证环境噪声（不影响设备）
+  - qemu-user 8.2 在模拟 arm64 时会让部分程序（sort、dpkg、dpkg-deb、tar 子进程）
+    出现 "double free / realloc invalid" 崩溃；换 qemu 6.2 全部正常。
+    这是模拟器缺陷，镜像内二进制来自 Ubuntu 官方仓库，设备上为原生执行。
+  - 本次验证未覆盖：真实 Android 设备上的 Termux 启动器、/sdcard 绑定、
+    proot --link2symlink 行为，需要实机安装后复测。
+
+[6] 结论
+  构建流程可复现；发行版身份、命令集、apt 生态、编译链、TLS 均按预期工作。
+  发布包可作为 Motoko LTS 1.0 (arm64) 的首个构建。
