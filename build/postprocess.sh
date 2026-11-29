@@ -20,6 +20,7 @@ fi
 # 3) update-alternatives 的关键链接（离线装包不会自动创建）
 mk() { [ -e "$R/usr/bin/$2" ] || ln -sf "$1" "$R/usr/bin/$2"; }
 [ -e "$R/usr/bin/vim.basic" ] && { mk vim.basic vim; mk vim vi; mk vim view; mk vim vimdiff; }
+[ -e "$R/usr/bin/vim.tiny" ] && { mk vim.tiny vim; mk vim.tiny vi; mk vim.tiny view; mk vim.tiny vimdiff; }
 [ -e "$R/usr/bin/gcc" ] && { mk gcc cc; }
 [ -e "$R/usr/bin/g++" ] && { mk g++ c++; }
 [ -e "$R/usr/bin/nc.openbsd" ] && mk nc.openbsd nc

@@ -17,7 +17,7 @@ Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`
 
 ```bash
 pkg install -y proot tar zstd curl
-bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v1.1/motoko-lts-1.1-arm64.tar.xz
+bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v1.2/motoko-lts-1.2-arm64.tar.xz
 motoko            # 进入 Motoko LTS
 motoko info       # 版本、包数、命令数、存储
 ```
@@ -76,6 +76,18 @@ motoko pkg install build-essential gdb python3 python3-pip
 
 `build/packages.optional/dev-toolchain.list` 就是这份可选清单，构建时可用 `EXTRA_LISTS` 打进去（见 `docs/build.md`）。
 
+## 体积：两个配置档
+
+默认 `PROFILE=slim`，用 `vim-tiny` 提供 `vim/vi/view/vimdiff`，去掉只为完整版 vim 服务的 `vim-runtime`(36MB)、其连带的 `libpython`(19MB)，以及 `xmlstarlet` 经 `libxml2` 带入的 `libicu74`(35MB) 和 `locales`(16MB)；`/usr/share/doc` 只保留版权文件。命令名与 178 项基准一个不少，解包 327MB、压缩 65MB。
+
+需要完整 vim 运行时（语法高亮、大文件语法文件）就切回全量档：
+
+```bash
+PROFILE=full ./build/build.sh all
+```
+
+`git` 仍会带 perl（Ubuntu 的 git 依赖 perl），这是下一轮可优化的点；`gcc` 等编译器始终不预置。
+
 ## 构建
 
 ```bash
@@ -83,7 +95,7 @@ motoko pkg install build-essential gdb python3 python3-pip
 ./build/build.sh all
 ```
 
-产物落在 `dist/`：`motoko-lts-1.1-arm64.tar.xz`（86 MB，解包 427 MB）、`.sha256`、`.json`（含命令数/包数/大小）。
+产物落在 `dist/`：`motoko-lts-1.2-arm64.tar.xz`（65 MB，解包 327 MB）、`.sha256`、`.json`（含命令数/包数/大小）。
 
 构建与抽测记录见 `dist/verify.txt`。
 

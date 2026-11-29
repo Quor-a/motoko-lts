@@ -33,6 +33,22 @@ SEEDS="base-files base-passwd debconf"
 pkgs="$SEEDS $(cat "${lists[@]}" | sed 's/#.*//' | tr -s ' \t' '\n' | grep -v '^$' | sort -u | tr '\n' ' ')"
 pkgs="$(echo "$pkgs" | tr -s ' ')"
 
+# 精简档：保留命令名与能力边界，去掉“运行时/本地化/XML”这类体积大户
+PROFILE="${PROFILE:-slim}"
+case "$PROFILE" in
+  slim)
+    # vim-runtime(36MB) + libpython(19MB) 只为完整版 vim 服务；vim-tiny 仍提供 vim/vi
+    # xmlstarlet 会经 libxml2 拉入 libicu74(35MB)
+    # locales 16MB；C.UTF-8 由 glibc 内置，不依赖 locale 数据
+    pkgs="$(echo "$pkgs" | tr ' ' '\n' | grep -vxE 'vim|xmlstarlet|locales' | tr '\n' ' ') vim-tiny"
+    ;;
+  full) ;;
+  *) die "未知 PROFILE：$PROFILE（可用 slim|full）" ;;
+esac
+pkgs="$(echo "$pkgs" | tr -s ' ')"
+
+log "配置档：$PROFILE（种子 $(echo "$pkgs" | wc -w) 个）"
+
 if [ "$FRESH" = 1 ]; then
   log "清空工作区（--fresh）"
   rm -rf "$ROOTFS" "$BOOT"
@@ -85,6 +101,9 @@ log "拉取 noble / noble-updates / noble-security 索引"
 apt-get "${APT_OPTS[@]}" update -qq || die "apt update 失败"
 
 log "解析并下载 $(echo "$pkgs" | wc -w) 个种子包的依赖闭包"
+# 清空上一个配置档留下的 deb，避免把 full 档的包混进 slim 产物
+rm -rf "$BOOT/var/cache/apt/archives"
+mkdir -p "$BOOT/var/cache/apt/archives/partial"
 apt-get "${APT_OPTS[@]}" install -d -y --no-install-recommends $pkgs 2>&1 \
   | grep -E 'Fetched|Need to get|download only' || true
 

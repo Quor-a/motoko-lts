@@ -201,7 +201,15 @@ stage_image() {
   cat >> "$ROOTFS/etc/motoko/motoko.conf" <<EOF
 MOTOKO_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 MOTOKO_BUILD_BASE="Motoko 自研 bootstrap（ports.ubuntu.com / noble arm64）"
+MOTOKO_PROFILE="${PROFILE:-slim}"
 EOF
+
+  # /usr/share/doc：只保留版权文件（GPL 合规必需），其余说明文档裁掉
+  if [ -d "$ROOTFS/usr/share/doc" ]; then
+    log "裁剪 /usr/share/doc（保留 copyright）"
+    find "$ROOTFS/usr/share/doc" -mindepth 2 -type f ! -name 'copyright' ! -name 'copyright.*' -delete 2>/dev/null || true
+    find "$ROOTFS/usr/share/doc" -mindepth 2 -type d -empty -delete 2>/dev/null || true
+  fi
 
   local base="motoko-lts-${VERSION}-${ARCH}"
   log "打包 rootfs"

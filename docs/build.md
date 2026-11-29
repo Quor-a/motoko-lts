@@ -25,6 +25,7 @@
 ```bash
 WORK=/data/motoko-build ./build/build.sh all     # 自定义工作目录
 MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports ./build/build.sh base
+PROFILE=full ./build/build.sh all                # 全量档：完整 vim 运行时（+60MB）
 ZSTD_LEVEL=19 JOBS=8 ./build/build.sh image      # 更小体积（更慢）
 EXTRA_LISTS=build/packages.optional/dev-toolchain.list ./build/build.sh all  # 需要工具链的变体
 ```
@@ -52,8 +53,8 @@ EXTRA_LISTS=build/packages.optional/dev-toolchain.list ./build/build.sh all  # �
 
 ```bash
 cd dist
-sha256sum -c motoko-lts-1.1-arm64.tar.xz.sha256
-cat motoko-lts-1.1-arm64.json      # 命令数、包数、大小、构建时间
+sha256sum -c motoko-lts-1.2-arm64.tar.xz.sha256
+cat motoko-lts-1.2-arm64.json      # 命令数、包数、大小、构建时间
 ```
 
 镜像内自检（装到设备后）：
@@ -67,12 +68,12 @@ motoko doctor        # 架构 / 伪 root / proc / DNS / apt / locale / 存储
 
 ```bash
 # 方式 A：推到手机，在 Termux 里安装
-adb push dist/motoko-lts-1.1-arm64.tar.xz /sdcard/Download/
+adb push dist/motoko-lts-1.2-arm64.tar.xz /sdcard/Download/
 # Termux 中：
-bash install.sh /sdcard/Download/motoko-lts-1.1-arm64.tar.xz
+bash install.sh /sdcard/Download/motoko-lts-1.2-arm64.tar.xz
 
 # 方式 B：先传到任意 HTTPS 服务器，再用 URL 安装（安装器会自动取 .sha256）
-bash install.sh https://example.com/motoko-lts-1.1-arm64.tar.xz
+bash install.sh https://example.com/motoko-lts-1.2-arm64.tar.xz
 ```
 
 ## 目录约定
