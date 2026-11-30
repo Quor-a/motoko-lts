@@ -42,6 +42,13 @@ cat > "$OUT/RELEASE.md" <<'REL_EOF'
 
 **本版本不内置开发工具链**（无 gcc/g++/make/gdb/python3），需要时用各自包管理器装（apt 或 apk）。
 
+**2.1 bash 交互层完善**
+- `/etc/motoko/inputrc`：补全忽略大小写、连字符等价、候选彩色标记、菜单补全；方向键改为按前缀搜索历史，Ctrl+左右按词跳转；关闭响铃、开启括号粘贴。
+- `/etc/bash.bashrc`：历史去重（`erasedups`）+ `histappend` / `globstar` / `cdspell` / `dirspell`；失败命令在提示符显示 `[退出码]`；`ls` 默认彩色；窗口标题随目录更新。
+- 交互函数：`mkcd`（建目录并进入）、`extract`（tar/xz/gz/bz2/zip/7z 统一解包）、`pkgof`（命令反查所属包，apt/apk 双实现）。
+- `motoko` 子命令 Tab 补全（info/pkg/net/ps/port/cmd…，含 pkg 动作与网络/进程子项）。
+- `motoko shell` 自检扩展到 inputrc、历史、交互函数、补全注册、`PROMPT_COMMAND`。
+
 **2.0 多发行版架构**
 - `FLAVOR=ubuntu|debian|alpine` 一套构建脚本产出三种 rootfs；资产名带 flavor，互不混淆。
 - Ubuntu/Debian 仍走自研 apt 组装（下载 deb → 逐个解包 → 重建 dpkg 数据库），只是把仓库、套件、归档密钥参数化：`ports.ubuntu.com/noble` 与 `deb.debian.org/bookworm`。

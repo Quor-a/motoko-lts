@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="2.0"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
+NAME="Motoko LTS"; VERSION="2.1"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH" PM="${MOTOKO_PM:-apt}"
@@ -231,8 +231,12 @@ cmd_shell() {
     ok "$(bash --version | head -1)"
   else bad "bash 缺失"; rc=1; fi
   echo "  登录 shell : $(getent passwd root 2>/dev/null | cut -d: -f7)"
-  echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)（POSIX shell，dash）"
-  if ls /usr/lib/*/libreadline.so.* >/dev/null 2>&1 || ls /lib/*/libreadline.so.* >/dev/null 2>&1; then
+  if [ "$PM" = apk ]; then
+    echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)（POSIX shell，busybox ash）"
+  else
+    echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)（POSIX shell，dash）"
+  fi
+  if ls /usr/lib/*/libreadline.so.* /lib/*/libreadline.so.* /usr/lib/libreadline.so.* /lib/libreadline.so.* >/dev/null 2>&1; then
     ok "readline 已链接（行编辑/历史/补全可用）"
   else warn "readline 缺失，交互行编辑受限"; rc=1; fi
   if [ -f /usr/share/bash-completion/bash_completion ]; then
@@ -248,6 +252,22 @@ cmd_shell() {
   local al
   al=$(bash -ic 'alias ll' 2>/dev/null)
   [ -n "$al" ] && ok "别名可用：$al" || warn "别名未生效"
+
+  # 交互层细节：inputrc / 历史 / 函数 / motoko 补全 / 提示符
+  if [ -r /etc/motoko/inputrc ]; then
+    local nb; nb=$(bash -ic 'bind -v 2>/dev/null | grep -c "completion-ignore-case on"' 2>/dev/null)
+    [ "${nb:-0}" -ge 1 ] && ok "inputrc 已生效（补全忽略大小写、方向键历史搜索）" || warn "inputrc 存在但未生效（bind -f 失败）"
+  else warn "/etc/motoko/inputrc 缺失"; rc=1; fi
+  local ho; ho=$(bash -ic 'shopt -q histappend && echo y' 2>/dev/null)
+  local hs; hs=$(bash -ic 'printf "%s" "$HISTSIZE"' 2>/dev/null)
+  [ "$ho" = y ] && ok "历史：histappend + 去重（HISTSIZE=${hs:-?}）" || warn "历史写入未开启 histappend"
+  local fn; fn=$(bash -ic 'type -t mkcd; type -t extract; type -t pkgof' 2>/dev/null | grep -c function)
+  [ "${fn:-0}" -ge 3 ] && ok "交互函数就绪：mkcd / extract / pkgof" || warn "交互函数不完整（$fn/3）"
+  bash -ic 'complete -p motoko' >/dev/null 2>&1 && ok "motoko 子命令补全已注册" || warn "motoko 子命令补全未注册"
+  if [ "$(bash -ic 'printf "%s" "${PROMPT_COMMAND:-}"' 2>/dev/null)" = __motoko_prompt_command ] \
+     && [ -n "$(bash -ic 'printf "%s" "${MOTOKO_PS1_BASE:-}"' 2>/dev/null)" ]; then
+    ok "提示符：失败命令显示 [退出码]"
+  else warn "PROMPT_COMMAND / PS1 基座未设置"; fi
   echo
   [ "$rc" -eq 0 ] && echo "结论：shell 环境完整（bash + dash + readline + 补全）。" \
                   || echo "结论：有 $rc 类组件缺失。"

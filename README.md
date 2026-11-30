@@ -76,6 +76,10 @@ motoko-lts/
 └── dist/                     # 构建产物：rootfs、sha256、元数据 json
 ```
 
+## bash 交互层
+
+三底座共用一套 Motoko bash 体验：历史去重与跨终端追加、失败命令在提示符显示 `[退出码]`、方向键前缀搜历史、彩色补全、`mkcd` / `extract` / `pkgof` 函数、`motoko` 子命令 Tab 补全、`command_not_found_handle` 安装建议；readline 配置放在 `/etc/motoko/inputrc`，不覆盖发行版自带文件。`motoko shell` 可逐项自检。细节见 `docs/bash-shell.md`。
+
 ## 为什么不内置开发工具
 
 镜像默认不带 `gcc/g++/make/gdb`、`pkg-config`、头文件和 `python3/pip`：命令行系统只保证“系统管理 + 网络 + 文本 + 归档”这层能力完整，把几百 MB 的工具链留给需要的人。补装是原生的，不经过模拟：
@@ -132,4 +136,5 @@ FLAVOR=alpine ./build/build.sh all   # 11 MB / 63 包 / 230 命令
 4. `1.5`：默认 lean 档，34 MB / 188 包 / 571 命令，对齐 ubuntu-base 的体积量级；slim（65 MB）与 full 仍可选。
 6. `1.3`：整机快照 `motoko backup`（zstd 优先，缺 zstd 退回 xz）与 `motoko clean` 空间回收。
 7. `1.4`：`motoko restore` 校验并解包快照；doctor 改用真实开伪终端的 pty 探测。
-8. `2.0`：多发行版架构（Ubuntu / Debian / Alpine），各自原生 shell 与包管理；下一步 armhf/riscv64 变体与可写持久层。
+8. `2.0`：多发行版架构（Ubuntu / Debian / Alpine），各自原生 shell 与包管理。
+9. `2.1`：bash 交互层完善（inputrc、历史、失败状态提示符、`mkcd/extract/pkgof`、`motoko` 补全、`motoko shell` 深度自检）；下一步 armhf/riscv64 变体与可写持久层。

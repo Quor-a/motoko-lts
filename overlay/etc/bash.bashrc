@@ -4,27 +4,39 @@
 
 # ---------- 历史 ----------
 HISTCONTROL=ignoreboth:erasedups
-HISTSIZE=5000
-HISTFILESIZE=10000
-shopt -s histappend checkwinsize
+HISTSIZE=${MOTOKO_HISTSIZE:-5000}
+HISTFILESIZE=${MOTOKO_HISTFILESIZE:-10000}
+shopt -s histappend checkwinsize cmdhist lithist cdspell dirspell globstar
 
-# 多行命令、目录拼写纠错
-shopt -s cmdhist lithist cdspell dirspell
+# ---------- 行编辑 / 键位（readline） ----------
+if [ -r /etc/motoko/inputrc ]; then
+  bind -f /etc/motoko/inputrc 2>/dev/null || true
+fi
 
 # ---------- 提示符 ----------
 # 颜色仅在终端支持时启用；MOTOKO_PLAIN_PROMPT=1 可退回纯文本
 if [ "${MOTOKO_PLAIN_PROMPT:-0}" = 1 ] || [ "${TERM:-dumb}" = dumb ]; then
-  PS1='\u@motoko:\w\$ '
+  MOTOKO_PS1_BASE='\u@motoko:\w'
+  MOTOKO_TITLE=0
 else
-  PS1='\[\e[1;32m\]\u@motoko\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+  MOTOKO_PS1_BASE='\[\e[1;32m\]\u@motoko\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]'
+  MOTOKO_TITLE=1
 fi
 
-# 窗口标题（xterm 系）
-case "${TERM:-}" in
-  xterm*|rxvt*|screen*|tmux*) PS1='\[\e]0;\u@motoko: \w\a\]'"$PS1" ;;
-esac
+__motoko_prompt_command() {
+  local st=$?
+  if [ "$st" -ne 0 ]; then
+    PS1="${MOTOKO_PS1_BASE}\[\e[1;31m\][${st}]\[\e[0m\] \$ "
+  else
+    PS1="${MOTOKO_PS1_BASE}\$ "
+  fi
+  [ "$MOTOKO_TITLE" = 1 ] && printf '\033]0;%s@motoko: %s\007' "${USER:-user}" "$PWD" 2>/dev/null
+  return 0
+}
+PROMPT_COMMAND=__motoko_prompt_command
 
 # ---------- 别名 ----------
+alias ls='ls --color=auto'
 alias ll='ls -alF'
 alias la='ls -A'
 alias l='ls -CF'
@@ -33,8 +45,53 @@ alias df='df -h'
 alias free='free -h'
 alias du='du -h'
 alias ip='ip --color=auto'
+alias cd='cd -P'
 alias ..='cd ..'
 alias ...='cd ../..'
+alias md='mkdir -p'
+alias rd='rmdir'
+alias cls='clear'
+
+# ---------- 交互函数 ----------
+# 建目录并进入
+mkcd() {
+  [ -n "${1:-}" ] || { printf '用法：mkcd <目录>\n' >&2; return 1; }
+  mkdir -p -- "$1" && cd -- "$1"
+}
+
+# 统一解包入口（按扩展名选择工具，缺工具时明确报错）
+extract() {
+  local f="${1:-}"
+  [ -n "$f" ] || { printf '用法：extract <压缩包>\n' >&2; return 1; }
+  [ -f "$f" ] || { printf 'extract: 不是文件：%s\n' "$f" >&2; return 1; }
+  case "$f" in
+    *.tar.xz|*.txz)   tar -xJf "$f" ;;
+    *.tar.gz|*.tgz)   tar -xzf "$f" ;;
+    *.tar.bz2|*.tbz2) tar -xjf "$f" ;;
+    *.tar.zst|*.tzst) tar --zstd -xf "$f" ;;
+    *.tar)            tar -xf "$f" ;;
+    *.zip)            command -v unzip >/dev/null || { printf 'extract: 需要 unzip（motoko pkg install unzip）\n' >&2; return 1; }; unzip "$f" ;;
+    *.7z)             command -v 7z >/dev/null || { printf 'extract: 需要 7z（motoko pkg install p7zip-full / 7zip）\n' >&2; return 1; }; 7z x "$f" ;;
+    *.gz)             gunzip -k "$f" ;;
+    *.xz)             unxz -k "$f" ;;
+    *.bz2)            bunzip2 -k "$f" ;;
+    *) printf 'extract: 不认识的格式：%s\n' "$f" >&2; return 1 ;;
+  esac
+}
+
+# 查看某命令属于哪个包（apt / apk 各自实现）
+pkgof() {
+  [ -n "${1:-}" ] || { printf '用法：pkgof <命令或文件>\n' >&2; return 1; }
+  local p
+  p="$(command -v -- "$1" 2>/dev/null || printf '%s' "$1")"
+  if command -v dpkg >/dev/null 2>&1; then
+    dpkg -S "$p" 2>/dev/null
+  elif command -v apk >/dev/null 2>&1; then
+    apk info -W "$p" 2>/dev/null || printf 'apk: 未找到 %s（可 apk info -W <路径>）\n' "$p" >&2
+  else
+    printf 'pkgof: 当前底座没有 dpkg/apk\n' >&2; return 1
+  fi
+}
 
 # ---------- 补全 ----------
 if ! shopt -oq posix; then
@@ -43,14 +100,37 @@ if ! shopt -oq posix; then
   elif [ -f /etc/bash_completion ]; then
     . /etc/bash_completion
   fi
+
+  _motoko_complete() {
+    local cur
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    local subs="info version doctor cmd pkg net ps port backup restore clean storage shell interp help"
+    if [ "$COMP_CWORD" -eq 1 ]; then
+      COMPREPLY=( $(compgen -W "$subs" -- "$cur") )
+      return 0
+    fi
+    case "${COMP_WORDS[1]}" in
+      pkg)
+        if [ "$COMP_CWORD" -eq 2 ]; then
+          COMPREPLY=( $(compgen -W "update upgrade install remove purge search info installed list status fix clean autoremove mirror" -- "$cur") )
+        fi ;;
+      cmd)
+        if [ "$COMP_CWORD" -eq 2 ]; then
+          COMPREPLY=( $(compgen -W "list find check" -- "$cur") )
+        fi ;;
+      net)  [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "status dns ping route listen" -- "$cur") ) ;;
+      ps)   [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "top tree find kill count" -- "$cur") ) ;;
+      port) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "list check" -- "$cur") ) ;;
+    esac
+    return 0
+  }
+  complete -F _motoko_complete motoko 2>/dev/null || true
 fi
 
-# ---------- 交互辅助 ----------
-# 命令不存在时给出可执行的安装建议（不依赖 command-not-found 包）
+# ---------- 命令未找到 ----------
 command_not_found_handle() {
   printf 'motoko: 未找到命令 %s\n' "$1" >&2
-  if command -v apt-get >/dev/null 2>&1; then
-    printf '  可尝试：motoko pkg install <包名>，或 motoko cmd find %s\n' "$1" >&2
-  fi
+  [[ "$1" == */* ]] && return 127
+  printf '  可尝试：motoko cmd find %s，或用 motoko pkg install <包名> 安装\n' "$1" >&2
   return 127
 }

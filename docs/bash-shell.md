@@ -1,0 +1,56 @@
+# Motoko LTS 的 bash 交互层（2.1）
+
+Motoko 的 bash 不是“装个 bash 就结束”，而是在三个底座上统一了一套可用的交互环境：
+
+| 文件 | 作用 |
+|---|---|
+| `/etc/bash.bashrc` | 系统级交互配置：历史、提示符、别名、函数、补全、命令未找到处理 |
+| `/etc/motoko/inputrc` | readline 键位与补全行为，通过 `bind -f` 载入，不覆盖发行版 `/etc/inputrc` |
+| `/etc/profile.d/00-motoko.sh` | 登录 shell：PATH、`MOTOKO_*` 环境变量、补全加载、motd |
+
+## 历史
+
+- `HISTCONTROL=ignoreboth:erasedups`：忽略重复、忽略前导空格、全历史去重。
+- `HISTSIZE=5000`、`HISTFILESIZE=10000`，可用 `MOTOKO_HISTSIZE` 覆盖。
+- `histappend` + `cmdhist` + `lithist`：多终端追加而不是互相覆盖，多行命令保持为一条。
+- 方向键 `↑/↓` 按当前已输入前缀搜索历史（`history-search-backward/forward`）。
+
+## 提示符
+
+- 默认 `root@motoko:/path$`，绿色用户、蓝色路径；窗口标题随目录更新。
+- 命令失败时在提示符前显示红色 `[退出码]`，例如 `root@motoko:~[1]$`。
+- `MOTOKO_PLAIN_PROMPT=1` 或 `TERM=dumb` 退回纯文本提示符。
+- `PROMPT_COMMAND=__motoko_prompt_command`，不会污染非交互脚本。
+
+## 别名与函数
+
+别名：`ls`（彩色）、`ll/la/l`、`grep --color`、`df/free/du -h`、`ip --color`、`cd -P`、`..`、`...`、`md`、`cls`。
+
+函数：
+
+- `mkcd <目录>`：建目录并进入。
+- `extract <压缩包>`：按扩展名分派 `tar.xz/tar.gz/tar.bz2/tar.zst/tar/zip/7z/gz/xz/bz2`，缺工具时给出对应安装命令。
+- `pkgof <命令>`：反查命令属于哪个包；apt 用 `dpkg -S`，Alpine 用 `apk info -W`。
+
+## 补全
+
+- 加载发行版自带的 `bash-completion`（Ubuntu/Debian 的 130+ 条规则；Alpine 的 bash-completion 包）。
+- 额外注册 `motoko` 子命令补全：`info/version/doctor/cmd/pkg/net/ps/port/backup/restore/clean/storage/shell/interp/help`，并补 `pkg` 动作、`net`/`ps`/`port` 子项。
+- inputrc：补全忽略大小写、`-`/`_` 等价、首次 Tab 列候选、再次 Tab 菜单选择、彩色候选与目录标记、括号粘贴。
+
+## 命令未找到
+
+`command_not_found_handle` 输出命令名，并提示 `motoko cmd find` 或 `motoko pkg install`；不再依赖 `command-not-found` 包。
+
+## 自检
+
+```bash
+motoko shell
+```
+
+检查 bash 版本、readline、bash-completion 规则数、inputrc 是否生效、`histappend`、`mkcd/extract/pkgof`、`motoko` 补全注册、`PROMPT_COMMAND`、别名与配置文件是否存在。
+
+## 三底座差异
+
+- Ubuntu/Debian：`/bin/sh` 仍是 dash；bash 来自各自仓库；`bind -f` 与 bash-completion 路径一致。
+- Alpine：`/bin/sh` 是 busybox ash；bash 是 Alpine 的 musl 包（5.2.26），bash-completion 来自 Alpine 仓库；函数与别名同样生效。

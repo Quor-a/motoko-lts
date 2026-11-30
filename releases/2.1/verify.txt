@@ -1,0 +1,34 @@
+Motoko LTS 2.1 · 多发行版 + bash 交互层验证（2026-11-30，x86_64 宿主 qemu-aarch64 + proot）
+
+【产物】dist/motoko-lts-2.1-<flavor>-arm64.tar.xz
+
+1) bash 交互层（三底座统一）
+   - /etc/bash.bashrc + /etc/motoko/inputrc + profile.d + root/.bashrc
+   - Ubuntu/Debian：bash 自带 SYS_BASHRC 读取 /etc/bash.bashrc
+   - Alpine：bash 不读 SYS_BASHRC，由 /root/.bashrc 与登录 profile.d 显式加载
+   - 实测（bash -ic）：
+       complete -p motoko 已注册
+       bind -v: completion-ignore-case on / show-all-if-ambiguous on
+       shopt: histappend on，globstar on
+       type -t mkcd / extract / pkgof -> function
+       PROMPT_COMMAND=__motoko_prompt_command
+   - 交互提示符实测：false 后提示符显示 [1]，窗口标题随目录更新
+   - Ubuntu 补全规则 137 条；Alpine 124 条（bash-completion 包）
+
+2) Ubuntu 24.04.5 LTS (noble)
+   - 自研 apt 组装，190 包 / 574 命令，压缩 36.2 MB
+   - bash 5.2.21 / dash 0.5.12 / perl 5.38.2 / mawk / GNU sed 4.9
+
+3) Debian 12 (bookworm)
+   - 自研 apt 组装（bookworm + bookworm-security，debian-archive-keyring 2025.1）
+   - 195 包 / 592 命令，压缩 39.6 MB
+   - bash 5.2.15 / dash 0.5.12
+
+4) Alpine 3.20
+   - alpine-minirootfs 3.20.3 起步 + apk 安装
+   - 63 包 / 230 命令，压缩 10.8 MB
+   - /bin/sh -> busybox ash 1.36.1；bash 5.2.26（musl 原生）；apk 2.14.4
+
+【完整性】xz -t 全部通过；sha256sum -c 全部 OK；Debian/Alpine 从 dist 包重新解包启动复测通过
+
+【边界】不内置开发工具链；proot 无 systemd/内核模块；qemu 模拟偶发 malloc 告警属构建宿主现象，真机原生无此问题

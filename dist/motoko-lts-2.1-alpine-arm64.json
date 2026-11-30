@@ -1,0 +1,13 @@
+{
+  "name": "Motoko LTS",
+  "version": "2.1",
+  "arch": "arm64",
+  "base": "Ubuntu 3.20 LTS (noble)",
+  "format": "motoko-lts-2.1-alpine-arm64.tar.xz (proot 可直接运行，无需 root)",
+  "file": "motoko-lts-2.1-alpine-arm64.tar.xz",
+  "bytes": 10799768,
+  "sha256": "8cac06cb7614e55a2bad086b504f4455cca31485c739d9dd180bb69bc39f51c2",
+  "commands": 230,
+  "packages": 63,
+  "built_at": "2026-11-30T01:33:54Z"
+}
