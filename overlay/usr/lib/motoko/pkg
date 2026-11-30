@@ -219,6 +219,14 @@ extract_apk() { # file pkg version
   mkdir -p "$APK_ROOT"
   tar -tf "$f" 2>/dev/null | grep -v '^\.SIGN' | grep -v '^\.PKGINFO' > "$tmp.files"
   tar -xzf "$f" -C "$APK_ROOT" --no-same-owner 2>/dev/null || { err "apk 解包失败"; rm -f "$tmp.files"; return 1; }
+  rm -f "$APK_ROOT/.PKGINFO" "$APK_ROOT"/.SIGN.* 2>/dev/null
+  # musl 的 PT_INTERP 固定找 /lib/ld-musl-<arch>.so.1；装 musl 时补一个入口
+  local ld
+  for ld in "$APK_ROOT"/lib/ld-musl-*.so.1; do
+    [ -e "$ld" ] || continue
+    mkdir -p "$ROOT/lib"
+    ln -sfn "/opt/alpine/lib/$(basename "$ld")" "$ROOT/lib/$(basename "$ld")"
+  done
   sed 's#^\./##' "$tmp.files" | grep -v '^$' > "$FILES/$pkg"
   printf '%s\t%s\n' "$pkg" "$ver" > "$INST/$pkg"
   rm -f "$tmp.files"

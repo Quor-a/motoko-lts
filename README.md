@@ -42,7 +42,7 @@ pkg install -y proot tar xz-utils curl
 bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v3.0/motoko-lts-3.0-arm64.tar.xz
 motoko            # 进入 Motoko LTS
 motoko info       # 版本、包数、命令数、存储
-motoko pkg engines
+motoko pkg status
 ```
 
 安装器会校验 SHA256、解包到 `~/.motoko/rootfs`、把启动器装到 `$PREFIX/bin/motoko`。

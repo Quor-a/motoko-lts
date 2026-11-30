@@ -84,7 +84,7 @@ deb 与 apk 的包名索引、`names` 补全、`reindex` 都保留；仓库统�
 pkg install -y proot tar xz-utils curl
 bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v@VER@/motoko-lts-@VER@-arm64.tar.xz
 motoko info
-motoko pkg engines
+motoko pkg status
 ```
 
 ## 校验

@@ -4,8 +4,8 @@ export MOTOKO_VERSION="$(sed -n 's/^MOTOKO_VERSION="\(.*\)"/\1/p' /etc/motoko/mo
 [ -r "$MOTOKO_HOME/command-manifest.txt" ] && export MOTOKO_COMMANDS="$(wc -l < "$MOTOKO_HOME/command-manifest.txt" | tr -d ' ')"
 
 case ":$PATH:" in
-  *:/usr/local/sbin:*) ;;
-  *) PATH="/usr/local/sbin:/usr/local/bin:$PATH" ;;
+  *:/opt/alpine/usr/bin:*) ;;
+  *) PATH="/usr/local/sbin:/usr/local/bin:/opt/alpine/usr/bin:/opt/alpine/bin:$PATH" ;;
 esac
 export PATH
 
