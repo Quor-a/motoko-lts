@@ -37,10 +37,15 @@ cat > "$OUT/RELEASE.md" <<'REL_EOF'
 | 资产 | 底座 | shell | 包管理 | 压缩体积 |
 |---|---|---|---|---|
 | `motoko-lts-@VER@-ubuntu-arm64.tar.xz` | Ubuntu 24.04.5 LTS (noble) | bash 5.2 + dash（/bin/sh） | apt / dpkg | 36.7 MB |
-| `motoko-lts-@VER@-debian-arm64.tar.xz` | Debian 12 (bookworm) | bash 5.2 + dash（/bin/sh） | apt / dpkg | 40.0 MB |
+| `motoko-lts-@VER@-debian-arm64.tar.xz` | Debian 12 (bookworm) | bash 5.2 + dash（/bin/sh） | apt / dpkg | 39.9 MB |
 | `motoko-lts-@VER@-alpine-arm64.tar.xz` | Alpine 3.20 | bash 5.2（apk 原生包）+ busybox ash（/bin/sh） | apk | 8.7 MB |
 
 **本版本不内置开发工具链**（无 gcc/g++/make/gdb/python3），需要时用各自包管理器装（apt 或 apk）。
+
+**2.4 作业控制与历史体验**
+- 提示符新增后台作业计数段 `[&N]`（纯 bash 内建统计，`MOTOKO_PROMPT_JOBS=0` 可关）。
+- 新增 `histgrep <关键词>` 与别名 `hg`，不依赖 fzf；历史默认带 `%F %T` 时间戳。
+- `motoko shell` 自检新增作业计数段与 `histgrep` 检查。
 
 **2.3 索引自维护**
 - `motoko pkg update` / `upgrade` 在软件源刷新后自动重建 `/usr/lib/motoko/pkg-names.txt`，补全不会停留在旧包名。

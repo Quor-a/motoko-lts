@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="2.3"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
+NAME="Motoko LTS"; VERSION="2.4"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH" PM="${MOTOKO_PM:-apt}"
@@ -301,16 +301,21 @@ cmd_shell() {
   local ho; ho=$(bash -ic 'shopt -q histappend && echo y' 2>/dev/null)
   local hs; hs=$(bash -ic 'printf "%s" "$HISTSIZE"' 2>/dev/null)
   [ "$ho" = y ] && ok "历史：histappend + 去重（HISTSIZE=${hs:-?}）" || warn "历史写入未开启 histappend"
-  local fn; fn=$(bash -ic 'type -t mkcd; type -t extract; type -t pkgof' 2>/dev/null | grep -c function)
-  [ "${fn:-0}" -ge 3 ] && ok "交互函数就绪：mkcd / extract / pkgof" || warn "交互函数不完整（$fn/3）"
+  local fn; fn=$(bash -ic 'type -t mkcd; type -t extract; type -t pkgof; type -t histgrep' 2>/dev/null | grep -c function)
+  [ "${fn:-0}" -ge 4 ] && ok "交互函数就绪：mkcd / extract / pkgof / histgrep" || warn "交互函数不完整（$fn/4）"
   bash -ic 'complete -p motoko' >/dev/null 2>&1 && ok "motoko 子命令补全已注册" || warn "motoko 子命令补全未注册"
   if [ -r /usr/lib/motoko/pkg-names.txt ]; then
-    ok "包名索引 $(wc -l < /usr/lib/motoko/pkg-names.txt | tr -d ' ') 条（pkg install Tab 补全）"
+    ok "包名索引 $(LC_ALL=C grep -c '' /usr/lib/motoko/pkg-names.txt) 条（pkg install Tab 补全）"
   elif [ "$PM" = apk ]; then warn "包名索引缺失（重建镜像可生成）"; fi
   if [ "$(bash -ic 'printf "%s" "${PROMPT_COMMAND:-}"' 2>/dev/null)" = __motoko_prompt_command ] \
      && [ -n "$(bash -ic 'printf "%s" "${MOTOKO_PS1_BASE:-}"' 2>/dev/null)" ]; then
     ok "提示符：失败命令显示 [退出码]"
   else warn "PROMPT_COMMAND / PS1 基座未设置"; fi
+  local jp; jp=$(bash -ic 'sleep 2 & __motoko_prompt_command >/dev/null 2>&1; printf "%s" "$PS1"' 2>/dev/null)
+  case "$jp" in
+    *'[&1]'*) ok "后台作业计数段 [&N] 生效" ;;
+    *) warn "后台作业计数段未生效（MOTOKO_PROMPT_JOBS）" ;;
+  esac
   echo
   [ "$rc" -eq 0 ] && echo "结论：shell 环境完整（bash + dash + readline + 补全）。" \
                   || echo "结论：有 $rc 类组件缺失。"

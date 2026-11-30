@@ -1,0 +1,31 @@
+Motoko LTS 2.4 · 作业控制与历史体验验证（2026-11-30，x86_64 宿主 qemu-aarch64 + proot）
+
+【产物】dist/motoko-lts-2.4-<flavor>-arm64.tar.xz
+
+1) 2.4 新能力
+   - 提示符后台作业计数段：[&N]，只统计 jobs -rp 运行中作业
+     Ubuntu rootfs 实测 sleep 2 & 后 PS1 出现 [&1]，作业结束自动消失
+     纯 bash 内建统计，不调用外部进程；MOTOKO_PROMPT_JOBS=0 关闭
+   - 历史搜索：histgrep <关键词> / 别名 hg，大小写不敏感，不依赖 fzf
+   - 历史时间戳：HISTTIMEFORMAT 默认 "%F %T "
+   - jobs 别名 j = jobs -l
+   - motoko shell 自检新增：histgrep 函数、[&1] 作业段检查
+
+2) 累计 2.2 / 2.3 能力
+   - motoko pkg update / upgrade 自动刷新包名索引，pkg reindex 手工重建
+   - 防缩水：新索引不足旧一半拒绝替换（Debian 实测 195 vs 63197 被拒）
+   - motoko extract 全格式解包
+   - pkg install/remove/info/search/names 动态包名 Tab 补全
+   - 提示符 git 分支（纯 bash 读 .git/HEAD）
+
+3) 体积 / 包 / 命令
+   Ubuntu 24.04.5 LTS：36.7 MB · 190 包 · 574 命令
+   Debian 12 bookworm：39.9 MB · 195 包 · 592 命令
+   Alpine 3.20：8.7 MB · 63 包 · 230 命令
+
+4) 底座原生性
+   Ubuntu/Debian：bash 5.2 + dash(/bin/sh)，apt/dpkg
+   Alpine：bash 5.2.26(musl) + busybox ash(/bin/sh)，apk 2.14.x
+
+【完整性】xz -t 通过；sha256sum -c 通过
+【边界】不内置开发工具链；proot 无 systemd/内核模块

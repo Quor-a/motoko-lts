@@ -140,3 +140,4 @@ FLAVOR=alpine ./build/build.sh all   # 11 MB / 63 包 / 230 命令
 9. `2.1`：bash 交互层完善（inputrc、历史、失败状态提示符、`mkcd/extract/pkgof`、`motoko` 补全、`motoko shell` 深度自检）。
 10. `2.2`：`motoko extract` 正式子命令、`motoko pkg names` 包名索引、`pkg install` 动态包名 Tab 补全、提示符 git 分支段。
 11. `2.3`：包名索引随 `pkg update` / `pkg upgrade` 自动刷新，新增 `motoko pkg reindex`；索引查询固定 `LC_ALL=C`，规避 C.UTF-8 下大索引触发的 malloc 崩溃。
+12. `2.4`：后台作业计数段 `[&N]`、`histgrep` / `hg` 历史搜索、历史时间戳；shell 自检覆盖作业段。

@@ -6,6 +6,7 @@
 HISTCONTROL=ignoreboth:erasedups
 HISTSIZE=${MOTOKO_HISTSIZE:-5000}
 HISTFILESIZE=${MOTOKO_HISTFILESIZE:-10000}
+HISTTIMEFORMAT="${HISTTIMEFORMAT:-%F %T }"
 shopt -s histappend checkwinsize cmdhist lithist cdspell dirspell globstar
 
 # ---------- 行编辑 / 键位（readline） ----------
@@ -42,14 +43,25 @@ __motoko_git_branch() {
   esac
 }
 
+# 运行中的后台作业数（纯 bash 内建，不 fork）
+__motoko_jobs() {
+  local -a p
+  p=($(jobs -rp 2>/dev/null))
+  printf '%s' "${#p[@]}"
+}
+
 __motoko_prompt_command() {
-  local st=$? gb="" seg=""
+  local st=$? gb="" seg="" jn=0 jseg=""
   if [ "${MOTOKO_PROMPT_GIT:-1}" = 1 ]; then gb=$(__motoko_git_branch); fi
   [ -n "$gb" ] && seg="\[\e[1;33m\](${gb})\[\e[0m\]"
+  if [ "${MOTOKO_PROMPT_JOBS:-1}" = 1 ]; then
+    jn=$(__motoko_jobs)
+    [ "${jn:-0}" -gt 0 ] && jseg="\[\e[1;36m\][&${jn}]\[\e[0m\]"
+  fi
   if [ "$st" -ne 0 ]; then
-    PS1="${MOTOKO_PS1_BASE}${seg}\[\e[1;31m\][${st}]\[\e[0m\] \$ "
+    PS1="${MOTOKO_PS1_BASE}${seg}${jseg}\[\e[1;31m\][${st}]\[\e[0m\] \$ "
   else
-    PS1="${MOTOKO_PS1_BASE}${seg}\$ "
+    PS1="${MOTOKO_PS1_BASE}${seg}${jseg}\$ "
   fi
   [ "$MOTOKO_TITLE" = 1 ] && printf '\033]0;%s@motoko: %s\007' "${USER:-user}" "$PWD" 2>/dev/null
   return 0
@@ -72,6 +84,8 @@ alias ...='cd ../..'
 alias md='mkdir -p'
 alias rd='rmdir'
 alias cls='clear'
+alias hg='history | grep -i --'
+alias j='jobs -l'
 
 # ---------- 交互函数 ----------
 # 建目录并进入
@@ -154,6 +168,12 @@ if ! shopt -oq posix; then
 fi
 
 # ---------- 命令未找到 ----------
+# 历史搜索：histgrep <关键词>（不依赖 fzf，大小写不敏感）
+histgrep() {
+  [ -n "${1:-}" ] || { printf '用法：histgrep <关键词>\n' >&2; return 1; }
+  history | grep -i -- "$*"
+}
+
 command_not_found_handle() {
   printf 'motoko: 未找到命令 %s\n' "$1" >&2
   [[ "$1" == */* ]] && return 127
