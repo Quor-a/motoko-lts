@@ -1,54 +1,51 @@
 # Motoko LTS
 
-**一个跑在 Android 上的 Linux 发行版，支持 Ubuntu / Debian / Alpine 三种底座，各自保留原生 shell 与包管理器，命名为 Motoko LTS。**
+**一个发行版，一个 bash，一个包管理器。**
 
-Ubuntu 官方 `ubuntu-base-24.04.5` 只有 409 个可执行命令，缺 `ps`、`top`、`ip`、`curl`、`vim`、`jq`、`tree` 等常用工具；Motoko LTS 把完整命令行补齐（**不含编译器/调试器/语言运行时**）。
+Motoko LTS 是跑在 Android 上的单一 Linux 用户态：一份 rootfs、一个登录 shell（bash，`/bin/sh` 也指向 bash）、一个统一包管理器 `motoko pkg`。不再拆成 Ubuntu / Debian / Alpine 三种底座，也不需要切换发行版。
 
-| 底座 | shell | 包管理 | 压缩体积 |
+主系统来自 Ubuntu 24.04.5 LTS（noble）arm64 仓库，ABI/依赖与 noble 一致。`motoko pkg` 是自写的统一包管理器：它自己下载并解析 Ubuntu 的 `Packages.gz` 和 Alpine 的 `APKINDEX.tar.gz`，自己读 `.deb` 的 ar 头、解 `data.tar.*`，自己解 `.apk`，不调用 apt/dpkg/apk 命令，也不把任何现成包管理器当引擎。
+
+| 包格式 | 索引 | 安装位置 | 依赖处理 |
 |---|---|---|---|
-| Ubuntu 24.04.5 LTS (noble) | bash 5.2 + dash | apt / dpkg | ~35 MB |
-| Debian 12 (bookworm) | bash 5.2 + dash | apt / dpkg | ~38 MB |
-| Alpine 3.20 | bash 5.2 + busybox ash | apk | ~11 MB |
+| deb（Ubuntu noble） | `dists/noble/*/binary-arm64/Packages.gz` | `/` | 递归解析 `Depends`（`\|` 取第一、去版本约束） |
+| apk（Alpine 3.20） | `APKINDEX.tar.gz` | `/opt/alpine` | 递归解析 `D:`，`so:`/`cmd:` 通过 `p:` 提供者反查 |
 
-“各自原生”是硬约束：Alpine 的 `/bin/sh` 仍是 busybox ash，bash 用 Alpine 官方 musl 包；Debian/Ubuntu 的 `/bin/sh` 仍是 dash，包管理走各自仓库与归档密钥，不把 Ubuntu 的二进制硬塞给别的底座。
+常用命令：
+
+```bash
+motoko pkg update                 # 抓取并解析 deb + apk 索引
+motoko pkg search zstd            # 两个格式一起搜
+motoko pkg info hello             # 版本、依赖、下载地址、大小
+motoko pkg install hello          # 自动装 deb 依赖后解包到 /
+motoko pkg install zstd           # 自动装 apk 依赖后解包到 /opt/alpine
+motoko pkg upgrade                # 按已装清单对比索引升级
+motoko pkg list / remove <包>     # 只管理自己装过的包，不碰系统包
+```
+
+仓库地址写在 `/etc/motoko/repos.conf`，每行 `deb <镜像> <套件> <组件…>` 或 `apk <镜像> <分支> <仓库…>`。
 
 ## 它是什么
 
-- **发行版形态**：arm64 rootfs（`tar.xz` / `tar.zst` 均可），在 Android 上通过 proot 运行，**不需要 root、不需要刷机、不虚拟化内核**。
-- **底座同源**：软件包全部来自 Ubuntu 24.04 LTS 官方 arm64 仓库，ABI/依赖关系与 noble 完全一致，`ID_LIKE="ubuntu debian"`、`UBUNTU_CODENAME=noble`。
-- **自研组装**：**不使用任何预构建 rootfs**。`build/bootstrap.sh` 在隔离 apt 工作区里按 Motoko 自己的种子清单解析依赖、下载 deb、逐个解包并重建 dpkg 数据库，`/etc` 骨架也由自己生成。
-- **命令完整**：预置 178 项基准命令（POSIX + GNU + 网络 + 归档 + 编辑器），覆盖 Ubuntu base 的全部缺口；**不内置编译器与调试器**；语言解释器与 ubuntu-base 对齐（bash/dash/mawk/perl-base/sed），python3 等按需 `motoko pkg install`。
-- **与手机互通**：`/sdcard` 直接挂到安卓共享存储，`adb push` 的文件进来就能用。
-- **品牌与工具**：`/etc/os-release`、`motoko` CLI（`info` / `doctor` / `cmd` / `pkg` / `net` / `ps` / `port` / `backup` / `restore` / `clean` / `storage`）、定制 motd 与中文 locale 配置。
+- **发行版形态**：arm64 rootfs（`tar.xz`），在 Android 上通过 proot 运行，不需要 root、不刷机、不虚拟化内核。
+- **单 shell**：`/bin/bash` 是登录与交互 shell，`/bin/sh` 指向 bash；输入法、补全、历史、提示符全部由 `/etc/bash.bashrc` + `/etc/motoko/inputrc` 统一提供。
+- **单包管理**：`motoko pkg` 是唯一入口，自己抓索引、自己解 deb/apk、自己算依赖；系统里的 apt 只用于构建底座，不再出现在用户命令面。
+- **自研组装**：不使用任何预构建 rootfs；`build/bootstrap.sh` 在隔离 apt 工作区里解析依赖、下载 deb、逐个解包并重建 dpkg 数据库。
+- **命令完整**：预置 178 项基准命令（POSIX + GNU + 网络 + 归档 + 编辑器），不含编译器/调试器；python3 等按需安装。
+- **与手机互通**：`/sdcard` 挂到安卓共享存储，`adb push` 的文件直接可用。
+- **品牌与工具**：`/etc/os-release`、`motoko` CLI（`info` / `doctor` / `cmd` / `pkg` / `net` / `ps` / `port` / `backup` / `restore` / `clean` / `storage`）。
 
 ## 安装（Termux，arm64 安卓设备）
 
 ```bash
-pkg install -y proot tar zstd curl
-# 三选一：ubuntu / debian / alpine
-bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v2.0/motoko-lts-2.0-ubuntu-arm64.tar.xz
+pkg install -y proot tar xz-utils curl
+bash install.sh https://github.com/Quor-a/motoko-lts/releases/download/v3.0/motoko-lts-3.0-arm64.tar.xz
 motoko            # 进入 Motoko LTS
 motoko info       # 版本、包数、命令数、存储
+motoko pkg engines
 ```
 
 安装器会校验 SHA256、解包到 `~/.motoko/rootfs`、把启动器装到 `$PREFIX/bin/motoko`。
-
-## 日常使用
-
-```bash
-motoko                    # 进入发行版 shell
-motoko cmd check          # 逐项体检 178 项基准命令
-motoko cmd find compress  # 找命令
-motoko pkg install ffmpeg # 从 Ubuntu 仓库补装任意软件
-motoko doctor             # 排查 DNS / apt / 存储 / 架构
-```
-
-发行版内部就是普通 Ubuntu：
-
-```bash
-apt update && apt install neovim
-motoko pkg install build-essential   # 需要编译时再装工具链
-```
 
 ## 仓库结构
 
@@ -78,7 +75,7 @@ motoko-lts/
 
 ## bash 交互层
 
-三底座共用一套 Motoko bash 体验：历史去重与跨终端追加、失败命令在提示符显示 `[退出码]`、方向键前缀搜历史、彩色补全、`mkcd` / `extract` / `pkgof` 函数、`motoko` 子命令 Tab 补全、`command_not_found_handle` 安装建议；readline 配置放在 `/etc/motoko/inputrc`，不覆盖发行版自带文件。`motoko shell` 可逐项自检。细节见 `docs/bash-shell.md`。
+全系统共用一套 Motoko bash 体验：历史去重与跨终端追加、失败命令在提示符显示 `[退出码]`、方向键前缀搜历史、彩色补全、`mkcd` / `extract` / `pkgof` 函数、`motoko` 子命令 Tab 补全、`command_not_found_handle` 安装建议；readline 配置放在 `/etc/motoko/inputrc`，不覆盖发行版自带文件。`motoko shell` 可逐项自检。细节见 `docs/bash-shell.md`。
 
 ## 为什么不内置开发工具
 
@@ -136,10 +133,11 @@ FLAVOR=alpine ./build/build.sh all   # 11 MB / 63 包 / 230 命令
 4. `1.5`：默认 lean 档，34 MB / 188 包 / 571 命令，对齐 ubuntu-base 的体积量级；slim（65 MB）与 full 仍可选。
 6. `1.3`：整机快照 `motoko backup`（zstd 优先，缺 zstd 退回 xz）与 `motoko clean` 空间回收。
 7. `1.4`：`motoko restore` 校验并解包快照；doctor 改用真实开伪终端的 pty 探测。
-8. `2.0`：多发行版架构（Ubuntu / Debian / Alpine），各自原生 shell 与包管理。
+8. `2.0`：曾做多底座实验（Ubuntu / Debian / Alpine）；3.0 起收敛为单一 Motoko LTS。
 9. `2.1`：bash 交互层完善（inputrc、历史、失败状态提示符、`mkcd/extract/pkgof`、`motoko` 补全、`motoko shell` 深度自检）。
 10. `2.2`：`motoko extract` 正式子命令、`motoko pkg names` 包名索引、`pkg install` 动态包名 Tab 补全、提示符 git 分支段。
 11. `2.3`：包名索引随 `pkg update` / `pkg upgrade` 自动刷新，新增 `motoko pkg reindex`；索引查询固定 `LC_ALL=C`，规避 C.UTF-8 下大索引触发的 malloc 崩溃。
 12. `2.4`：后台作业计数段 `[&N]`、`histgrep` / `hg` 历史搜索、历史时间戳；shell 自检覆盖作业段。
 13. `2.5`：修复 Debian 底座 `/etc/apt/sources.list` 误写成 Ubuntu `noble` 套件的问题（此前 Debian 的 apt update 一直 404）；`pkg status` / `motoko shell` 新增「软件源套件 vs 发行版代号」一致性校验。
 14. `2.6`：`motoko pkg mirror list/test/use`，按 Release/APKINDEX 实测耗时选择镜像源，原子替换并留备份。
+15. `2.7`：`motoko pkg mirror auto [--update]`，全量测速后自动切换最快源，测速结果缓存到 `/var/cache/motoko/mirror-speed.txt`。

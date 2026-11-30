@@ -206,8 +206,18 @@ stage_image() {
   log "写入 Motoko 品牌 overlay"
   rm -f "$ROOTFS/usr/bin/which" "$ROOTFS/usr/bin/sponge"
   cp -a "$ROOT/overlay/." "$ROOTFS/"
+  if [ "$FLAVOR" = ubuntu ]; then
+    # 单发行版：/bin/sh 也指向 bash，全系统只有 bash 一个交互 shell
+    ln -sfn bash "$ROOTFS/usr/bin/sh"
+    ln -sfn bash "$ROOTFS/bin/sh"
+    # 自写包管理器需要可执行位
+    [ -f "$ROOTFS/usr/lib/motoko/pkg" ] && chmod 755 "$ROOTFS/usr/lib/motoko/pkg"
+    # 自写包管理器的包名索引（补全用）
+    mkdir -p "$ROOTFS/var/lib/motoko/pkg/index"
+    [ -f "$WORK/pkg-names.txt" ] && cp -f "$WORK/pkg-names.txt" "$ROOTFS/var/lib/motoko/pkg/index/names.txt"
+  fi
   cat > "$ROOTFS/etc/os-release" <<OSREL
-PRETTY_NAME="Motoko LTS ${VERSION} (${FLAVOR}, Android arm64)"
+PRETTY_NAME="Motoko LTS ${VERSION} (Android arm64)"
 NAME="Motoko LTS"
 VERSION_ID="${VERSION}"
 VERSION="${VERSION} (Android arm64)"

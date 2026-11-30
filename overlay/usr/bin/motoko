@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="2.6"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
+NAME="Motoko LTS"; VERSION="3.0"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="motoko"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH" PM="${MOTOKO_PM:-apt}"
@@ -151,7 +151,38 @@ __motoko_pkg_mirror() {
       echo
       printf '%-8s %-6s %-11s %s\n' "名称" "状态" "耗时" "速度"
       LC_ALL=C sort -n "$tmp" | while read -r t n c sp; do printf '%-8s %-6s %-11s %s\n' "$n" "$c" "${t}s" "$sp"; done
+      mkdir -p /var/cache/motoko 2>/dev/null
+      { printf '# %s 镜像测速（motoko pkg mirror test）\n' "$(date '+%F %T')"; LC_ALL=C sort -n "$tmp"; } \
+        > /var/cache/motoko/mirror-speed.txt 2>/dev/null || true
       rm -f "$tmp" ;;
+    auto)
+      local upd=0 rows tmp line n m s a code t sp best
+      [ "${1:-}" = "--update" ] && upd=1
+      tmp=$(mktemp -t motoko-mirror.XXXXXX) || return 1
+      rows=$(__motoko_mirror_rows)
+      while IFS='|' read -r n m s a; do
+        [ -n "$n" ] || continue
+        printf '测速 %-8s … ' "$n"
+        line=$(__motoko_mirror_test_url "$n" "$m" "$s" "$a")
+        code=${line%% *}; t=$(printf '%s' "$line" | awk '{print $2}'); sp=$(printf '%s' "$line" | awk '{print $3}')
+        printf '%s|%s|%s|%s|%s|%s|%s\n' "$t" "$n" "$code" "$sp" "$m" "$s" "$a" >> "$tmp"
+        printf '%s %ss\n' "$code" "$t"
+      done <<< "$rows"
+      mkdir -p /var/cache/motoko 2>/dev/null
+      { printf '# %s 镜像测速（motoko pkg mirror auto）\n' "$(date '+%F %T')"; LC_ALL=C sort -n -t'|' -k1,1 "$tmp"; } \
+        > /var/cache/motoko/mirror-speed.txt 2>/dev/null || true
+      best=$(awk -F'|' '$3=="200" || $3=="206"' "$tmp" | LC_ALL=C sort -n -t'|' -k1,1 | head -1)
+      rm -f "$tmp"
+      if [ -z "$best" ]; then echo "没有可用镜像（全部测速失败）" >&2; return 1; fi
+      IFS='|' read -r t n code sp m s a <<< "$best"
+      echo "最快镜像：$n（HTTP $code，${t}s）"
+      MOTOKO_MIRROR_QUIET=1 __motoko_pkg_mirror use "$n" || return 1
+      if [ "$upd" = 1 ]; then
+        echo "刷新软件源索引…"
+        if [ "$PM" = apk ]; then apk update && __motoko_reindex; else apt-get update && __motoko_reindex; fi || return 1
+      else
+        echo "下一步：motoko pkg update（或 motoko pkg mirror auto --update 一步到位）"
+      fi ;;
     use)
       local want="${1:-}" rows found="" n m s a target
       [ -n "$want" ] || { echo "用法：motoko pkg mirror use <名称|URL>" >&2; return 1; }
@@ -191,15 +222,15 @@ __motoko_pkg_mirror() {
         echo "已切换 apt 软件源：$n（备份 /etc/apt/sources.list.motoko.bak）"
       fi
       __motoko_sources_check 2>/dev/null || { echo "警告：切换后套件校验未通过" >&2; return 1; }
-      echo "下一步：motoko pkg update" ;;
+      [ "${MOTOKO_MIRROR_QUIET:-0}" = 1 ] || echo "下一步：motoko pkg update" ;;
     ""|show)
       if [ "$PM" = apk ]; then
         echo "${c_bold}Alpine 软件源${c_off}"; grep -hvE '^#|^$' /etc/apk/repositories 2>/dev/null
       else
         echo "${c_bold}apt 软件源${c_off}"; grep -hvE '^#|^$' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null
       fi
-      echo "候选：motoko pkg mirror list；测速：motoko pkg mirror test" ;;
-    *) echo "用法：motoko pkg mirror {show|list|test [名称…]|use <名称|URL>}" >&2; return 1 ;;
+      echo "候选：motoko pkg mirror list；测速：motoko pkg mirror test；自动选优：motoko pkg mirror auto [--update]" ;;
+    *) echo "用法：motoko pkg mirror {show|list|test [名称…]|use <名称|URL>|auto [--update]}" >&2; return 1 ;;
   esac
 }
 
@@ -222,6 +253,45 @@ __motoko_sources_check() {
   return "$rc"
 }
 
+
+# ---------- 统一包管理引擎 ----------
+cmd_pkg_engines() {
+  echo "${c_bold}包管理引擎${c_off}"
+  local e
+  for e in deb apk rpm pacman; do
+    case "$e" in
+      deb) if command -v dpkg >/dev/null 2>&1; then ok "deb  : dpkg + apt（主系统，/）"; else warn "deb  : 未安装"; fi ;;
+      apk) if [ -x /usr/lib/motoko/apk.static ]; then ok "apk  : $(/usr/bin/apk --version 2>/dev/null | head -1)（/opt/alpine 前缀）"; else warn "apk  : 未内置"; fi ;;
+      rpm) if command -v rpm >/dev/null 2>&1; then ok "rpm  : $(rpm --version 2>/dev/null | head -1)"; else warn "rpm  : 未安装（可 apt 装 rpm）"; fi ;;
+      pacman) if command -v pacman >/dev/null 2>&1; then ok "pacman: 已安装"; else warn "pacman: 未安装"; fi ;;
+    esac
+  done
+  echo "用法：motoko pkg [--engine apk] <命令>；默认引擎 deb（apt/dpkg）"
+}
+
+cmd_pkg_apk_engine() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    update)  apk update "$@" ;;
+    upgrade) apk update && apk upgrade "$@" ;;
+    install) apk add "$@" ;;
+    remove|purge) apk del "$@" ;;
+    search)  apk search "$@" ;;
+    info|show) apk info -a "$@" ;;
+    list)    apk list "$@" ;;
+    installed|list-installed) apk list -I 2>/dev/null | LC_ALL=C awk '{print $1}' | LC_ALL=C sed -E 's/-[0-9][^ ]*$//' | LC_ALL=C sort ;;
+    status)
+      echo "${c_bold}apk 引擎状态${c_off}"
+      echo "  前缀     : ${MOTOKO_APK_ROOT:-/opt/alpine}"
+      echo "  已装包   : $(apk list -I 2>/dev/null | LC_ALL=C grep -c '' || true)"
+      echo "  软件源   : $(LC_ALL=C grep -cvE '^#|^$' /opt/alpine/etc/apk/repositories 2>/dev/null || true) 条"
+      ;;
+    clean)   rm -rf /opt/alpine/var/cache/apk/* 2>/dev/null; echo "已清理 apk 缓存" ;;
+    ""|help) echo "用法：motoko pkg apk {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|status|clean|list}" ;;
+    *)       apk "$sub" "$@" ;;
+  esac
+}
+
 cmd_pkg_apk() {
   local sub="${1:-}"; shift || true
   case "$sub" in
@@ -241,6 +311,8 @@ cmd_pkg_apk() {
                 | sed -E 's/-[0-9][^ ]*$//' | grep -E "^${pfx:-.}" | sort -u | head -200
             fi ;;
     reindex) __motoko_reindex ;;
+    engines|backends) cmd_pkg_engines ;;
+    apk)     cmd_pkg_apk_engine "$@" ;;
     status)
       echo "${c_bold}包管理状态（apk / Alpine）${c_off}"
       echo "  已装包     : $(apk list -I 2>/dev/null | wc -l | tr -d ' ')"
@@ -251,12 +323,31 @@ cmd_pkg_apk() {
     clean)   rm -rf /var/cache/apk/*; echo "已清理 apk 缓存" ;;
     autoremove) echo "apk 无 autoremove；可用 motoko pkg list 查看后 apk del 手工移除" ;;
     mirror)  __motoko_pkg_mirror "$@" ;;
-    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|reindex|status|fix|clean|mirror|list}" ;;
+    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|list|names [前缀]|status|clean|mirror}" ;;
     *)       apk "$sub" "$@" ;;
   esac
 }
 
 cmd_pkg() {
+  if [ -x /usr/lib/motoko/pkg ] && [ "${MOTOKO_LEGACY_PKG:-0}" != 1 ]; then
+    case "${1:-}" in
+      mirror) shift; __motoko_pkg_mirror "$@" ;;
+      engines|backends) /usr/lib/motoko/pkg status ;;
+      apk) shift; /usr/lib/motoko/pkg "$@" ;;
+      *) /usr/lib/motoko/pkg "$@" ;;
+    esac
+    return 0
+  fi
+  local eng=""
+  if [ "${1:-}" = --engine ]; then eng="${2:-}"; shift 2 || true; fi
+  if [ -n "$eng" ]; then
+    case "$eng" in
+      apk) cmd_pkg_apk_engine "$@" ;;
+      deb|apt) ;;
+      *) echo "未知引擎：$eng（可用 deb / apk）" >&2; return 1 ;;
+    esac
+    [ "$eng" = apk ] && return 0
+  fi
   [ "$PM" = apk ] && { cmd_pkg_apk "$@"; return; }
   local sub="${1:-}"; shift || true
   case "$sub" in
@@ -297,7 +388,7 @@ cmd_pkg() {
     autoremove) apt-get autoremove -y "$@" ;;
     mirror)
       __motoko_pkg_mirror "$@" ;;
-    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|reindex|status|fix|clean|autoremove|mirror|list}" ;;
+    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|reindex|engines|apk|status|fix|clean|autoremove|mirror|list}" ;;
     *)       apt-get "$sub" "$@" ;;
   esac
 }
@@ -425,9 +516,9 @@ cmd_shell() {
   else bad "bash 缺失"; rc=1; fi
   echo "  登录 shell : $(getent passwd root 2>/dev/null | cut -d: -f7)"
   if [ "$PM" = apk ]; then
-    echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)（POSIX shell，busybox ash）"
+    echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)（POSIX 入口）"
   else
-    echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)（POSIX shell，dash）"
+    echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)（POSIX 入口）"
   fi
   if ls /usr/lib/*/libreadline.so.* /lib/*/libreadline.so.* /usr/lib/libreadline.so.* /lib/libreadline.so.* >/dev/null 2>&1; then
     ok "readline 已链接（行编辑/历史/补全可用）"
@@ -475,7 +566,7 @@ cmd_shell() {
     *) warn "后台作业计数段未生效（MOTOKO_PROMPT_JOBS）" ;;
   esac
   echo
-  [ "$rc" -eq 0 ] && echo "结论：shell 环境完整（bash + dash + readline + 补全）。" \
+  [ "$rc" -eq 0 ] && echo "结论：shell 环境完整（bash + readline + 补全）。" \
                   || echo "结论：有 $rc 类组件缺失。"
   [ "$rc" -eq 0 ]
 }
@@ -678,7 +769,7 @@ ${c_bold}$NAME $VERSION${c_off} — ${BASE} 用户态 · Android arm64 · 无 ro
   version   一行版本信息
   doctor    环境自检（架构/root/proc/DNS/apt/locale/存储）
   cmd       check（基准命令体检） | list（全部命令） | find <关键词>
-  pkg       update | upgrade | install <包> | remove <包> | search <词> | names [前缀]
+  pkg       update | upgrade | install <包> | remove <包> | search <词> | info <包> | list | names [前缀]
   backup    [目标路径] 整机快照（默认 zstd，缺 zstd 退回 xz）
   restore   <快照> [目标目录] 校验并解包快照到独立目录
   shell     检查 bash/dash/readline/补全与交互配置

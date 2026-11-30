@@ -65,6 +65,8 @@ motoko pkg mirror list          # 候选源
 motoko pkg mirror test          # 全部测速，按耗时排序
 motoko pkg mirror test tuna     # 只测指定源
 motoko pkg mirror use tuna      # 切到 TUNA，留 .motoko.bak
+motoko pkg mirror auto          # 全部测速，自动切到最快且 HTTP 200 的源
+motoko pkg mirror auto --update # 切换后直接刷新索引与包名表
 ```
 
 测速目标：apt 底座取 `dists/<VERSION_CODENAME>/Release`，Alpine 取 `v<3.20>/main/aarch64/APKINDEX.tar.gz`，超时 8 秒。切换只改 URL 段，套件/组件保持原样，写临时文件后原子替换。
