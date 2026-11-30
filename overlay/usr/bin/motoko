@@ -333,7 +333,8 @@ cmd_pkg() {
     case "${1:-}" in
       mirror) shift; __motoko_pkg_mirror "$@" ;;
       engines|backends) /usr/lib/motoko/pkg status ;;
-      apk) shift; /usr/lib/motoko/pkg "$@" ;;
+      apk) shift; MOTOKO_PKG_FORMAT=apk /usr/lib/motoko/pkg "$@" ;;
+      deb) shift; MOTOKO_PKG_FORMAT=deb /usr/lib/motoko/pkg "$@" ;;
       *) /usr/lib/motoko/pkg "$@" ;;
     esac
     return 0
@@ -520,7 +521,8 @@ cmd_shell() {
   else
     echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)（POSIX 入口）"
   fi
-  if ls /usr/lib/*/libreadline.so.* /lib/*/libreadline.so.* /usr/lib/libreadline.so.* /lib/libreadline.so.* >/dev/null 2>&1; then
+  if compgen -G "/usr/lib/*/libreadline.so.*" >/dev/null || compgen -G "/lib/*/libreadline.so.*" >/dev/null \
+     || compgen -G "/usr/lib/libreadline.so.*" >/dev/null || compgen -G "/lib/libreadline.so.*" >/dev/null; then
     ok "readline 已链接（行编辑/历史/补全可用）"
   else warn "readline 缺失，交互行编辑受限"; rc=1; fi
   if [ -f /usr/share/bash-completion/bash_completion ]; then

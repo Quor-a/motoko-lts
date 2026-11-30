@@ -24,6 +24,8 @@ if [ -z "$FLAGS" ]; then
   # Termux 的 proot 支持 --link2symlink（安卓文件系统不支持的硬链接场景需要）
   "$PROOT_BIN" --help 2>&1 | grep -q -- --link2symlink && FLAGS="$FLAGS --link2symlink"
   "$PROOT_BIN" --help 2>&1 | grep -q -- --kill-on-exit && FLAGS="$FLAGS --kill-on-exit"
+  # /proc /dev /sys 必须绑定，否则 ps/top/端口/设备节点都不可用
+  FLAGS="$FLAGS -b /dev -b /proc -b /sys"
 fi
 
 # Android 上 /etc/resolv.conf 往往是空的；优先用 Termux 自己的 DNS 配置

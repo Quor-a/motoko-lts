@@ -53,7 +53,7 @@ motoko pkg update                 # 抓取并解析 deb + apk 索引
 motoko pkg search zstd            # 两个格式一起搜
 motoko pkg info hello             # 版本、依赖、下载地址、大小
 motoko pkg install hello          # 自动装 deb 依赖后解包到 /
-motoko pkg install zstd           # 自动装 apk 依赖后解包到 /opt/alpine
+motoko pkg install apk:zstd       # 同名包冲突时指定 apk，装到 /opt/alpine
 motoko pkg upgrade                # 按已装清单对比索引升级
 motoko pkg list                   # 本管理器装过的包
 motoko pkg remove <包>            # 只删自己装过的包，不碰系统包

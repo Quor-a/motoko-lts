@@ -11,7 +11,8 @@
 # 数据库：/var/lib/motoko/pkg/{index,installed,files,cache}
 set -u
 
-ROOT="${MOTOKO_PKG_ROOT:-/}"
+ROOT="${MOTOKO_PKG_ROOT:-}"
+[ "$ROOT" = "/" ] && ROOT=""
 CONF="${MOTOKO_PKG_CONF:-$ROOT/etc/motoko/repos.conf}"
 DB="$ROOT/var/lib/motoko/pkg"
 IDX="$DB/index"
@@ -25,6 +26,7 @@ ALL="$IDX/all.tsv"
 NAMES="$IDX/names.txt"
 
 mkdir -p "$IDX" "$INST" "$FILES" "$CACHE"
+trap 'rm -f "$CACHE"/installing-* 2>/dev/null' EXIT
 
 err() { printf 'motoko pkg: %s\n' "$*" >&2; }
 need() { command -v "$1" >/dev/null 2>&1 || { err "缺少 $1"; exit 1; }; }
@@ -121,12 +123,14 @@ do_update() {
 }
 
 # ---------- 查询 ----------
-rec() { awk -F'\t' -v n="$1" '$1==n{print; exit}' "$ALL" 2>/dev/null; }
+rec() { awk -F'\t' -v n="$1" -v f="${MOTOKO_PKG_FORMAT:-}" '$1==n && (f=="" || $9==f){print; exit}' "$ALL" 2>/dev/null; }
 field() { printf '%s' "$1" | cut -f"$2"; }
 
-is_installed() {
-  [ -f "$INST/$1" ] && return 0
-  grep -qs "^Package: $1$" "$ROOT/var/lib/dpkg/status" 2>/dev/null && return 0
+is_installed() { # pkg [format]
+  local pkg="$1" fmt="${2:-}"
+  [ -f "$INST/$pkg" ] && return 0
+  [ "$fmt" = apk ] && return 1
+  grep -qs "^Package: $pkg$" "$ROOT/var/lib/dpkg/status" 2>/dev/null && return 0
   return 1
 }
 
@@ -137,8 +141,10 @@ do_search() {
 }
 
 do_info() {
-  local n="${1:-}" r
+  local n="${1:-}" r want=""
   [ -n "$n" ] || { err "用法：motoko pkg info <包名>"; return 1; }
+  case "$n" in apk:*) want=apk; n="${n#apk:}" ;; deb:*) want=deb; n="${n#deb:}" ;; esac
+  [ -n "$want" ] && MOTOKO_PKG_FORMAT="$want"
   r=$(rec "$n"); [ -n "$r" ] || { err "索引里没有 $n"; return 1; }
   echo "包名     : $(field "$r" 1)"
   echo "版本     : $(field "$r" 2)"
@@ -148,7 +154,7 @@ do_info() {
   echo "下载     : $(field "$r" 5)"
   echo "大小     : $(field "$r" 7) 字节"
   echo "来源     : $(field "$r" 8)"
-  echo "状态     : $(is_installed "$n" && echo 已装 || echo 未装)"
+  echo "状态     : $(is_installed "$n" "$(field "$r" 9)" && echo 已装 || echo 未装)"
 }
 
 # ---------- 依赖解析 ----------
@@ -207,10 +213,10 @@ extract_deb() { # file pkg version
   [ -n "$member" ] || member=$(ar_get "$f" data.tar.bz2 "$tmp/data" && echo data.tar.bz2)
   [ -n "$member" ] || member=$(ar_get "$f" data.tar.zst "$tmp/data" && echo data.tar.zst)
   [ -n "$member" ] || { err "无法在 .deb 中定位 data.tar"; rm -rf "$tmp"; return 1; }
-  tar -tf "$tmp/data" > "$tmp/files" 2>/dev/null || { err "data.tar 损坏"; rm -rf "$tmp"; return 1; }
-  tar -xf "$tmp/data" -C "$ROOT" --no-same-owner 2>/dev/null || { err "解包失败"; rm -rf "$tmp"; return 1; }
-  sed 's#^\./##' "$tmp/files" | grep -v '^$' > "$FILES/$pkg"
-  printf '%s\t%s\n' "$pkg" "$ver" > "$INST/$pkg"
+  tar -tf "$tmp/data" > "$tmp/files" 2>"$tmp/err" || { err "data.tar 损坏：$(head -2 "$tmp/err" | tr '\n' ' ')"; rm -rf "$tmp"; return 1; }
+  tar -xf "$tmp/data" -C "${ROOT:-/}" --no-same-owner 2>"$tmp/err" || { err "解包失败：$(head -2 "$tmp/err" | tr '\n' ' ')"; rm -rf "$tmp"; return 1; }
+  sed 's#^\./##' "$tmp/files" | grep -v '^$' | sed 's#^#/#' > "$FILES/$pkg"
+  printf '%s\t%s\tdeb\n' "$pkg" "$ver" > "$INST/$pkg"
   rm -rf "$tmp"
 }
 
@@ -227,8 +233,8 @@ extract_apk() { # file pkg version
     mkdir -p "$ROOT/lib"
     ln -sfn "/opt/alpine/lib/$(basename "$ld")" "$ROOT/lib/$(basename "$ld")"
   done
-  sed 's#^\./##' "$tmp.files" | grep -v '^$' > "$FILES/$pkg"
-  printf '%s\t%s\n' "$pkg" "$ver" > "$INST/$pkg"
+  sed 's#^\./##' "$tmp.files" | grep -v '^$' | sed "s#^#$APK_ROOT/#" > "$FILES/$pkg"
+  printf '%s\t%s\tapk\n' "$pkg" "$ver" > "$INST/$pkg"
   rm -f "$tmp.files"
 }
 
@@ -238,21 +244,26 @@ do_install() {
   [ -f "$CACHE/installing-$1" ] && return 0
   : > "$CACHE/installing-$1"
   for pkg in "$@"; do
+    case "$pkg" in
+      apk:*) MOTOKO_PKG_FORMAT=apk; pkg="${pkg#apk:}" ;;
+      deb:*) MOTOKO_PKG_FORMAT=deb; pkg="${pkg#deb:}" ;;
+      *) : ;;
+    esac
     r=$(rec "$pkg")
     if [ -z "$r" ]; then err "找不到包：$pkg（先 motoko pkg update）"; return 1; fi
-    if is_installed "$pkg"; then echo "$pkg 已安装，跳过"; continue; fi
     fmt=$(field "$r" 9)
+    if is_installed "$pkg" "$fmt"; then echo "$pkg 已安装，跳过"; continue; fi
     local d
     if [ "$fmt" = deb ]; then
       for d in $(deps_deb "$pkg"); do
-        is_installed "$d" && continue
+        is_installed "$d" deb && continue
         [ -n "$(rec "$d")" ] || { err "依赖缺少：$d（$pkg）"; return 1; }
         echo "  依赖 $d"
         do_install "$d" || return 1
       done
     else
       for d in $(deps_apk "$pkg"); do
-        is_installed "$d" && continue
+        is_installed "$d" apk && continue
         [ -n "$(rec "$d")" ] || continue
         echo "  依赖 $d"
         do_install "$d" || return 1
@@ -294,10 +305,14 @@ do_remove() {
 }
 
 do_upgrade() {
-  local f pkg iv nv nrec
+  local f pkg iv nv nrec ifmt
   for f in "$INST"/*; do
     [ -f "$f" ] || continue
-    pkg=$(basename "$f"); iv=$(cut -f2 "$f"); nrec=$(rec "$pkg")
+    pkg=$(basename "$f"); iv=$(cut -f2 "$f"); ifmt=$(cut -f3 "$f")
+    if [ -z "$ifmt" ] && [ -f "$FILES/$pkg" ]; then
+      case "$(head -1 "$FILES/$pkg")" in /opt/alpine/*) ifmt=apk ;; *) ifmt=deb ;; esac
+    fi
+    MOTOKO_PKG_FORMAT="${ifmt:-deb}"; nrec=$(rec "$pkg")
     [ -n "$nrec" ] || continue
     nv=$(field "$nrec" 2)
     [ "$iv" = "$nv" ] && continue
@@ -330,8 +345,18 @@ case "${1:-help}" in
   reindex) LC_ALL=C cut -f1 "$ALL" 2>/dev/null | LC_ALL=C sort -u > "$NAMES"; echo "包名索引已重建：$(LC_ALL=C grep -c '' "$NAMES" 2>/dev/null || echo 0) 个" ;;
   search) shift; do_search "$@" ;;
   info|show) shift; do_info "$@" ;;
-  install|add) shift; [ $# -gt 0 ] || { err "用法：motoko pkg install <包>…"; exit 1; }; do_install "$@" ;;
-  remove|del|purge) shift; [ $# -gt 0 ] || { err "用法：motoko pkg remove <包>…"; exit 1; }; do_remove "$@" ;;
+  install|add)
+    rm -f "$CACHE"/installing-* 2>/dev/null
+    shift; [ $# -gt 0 ] || { err "用法：motoko pkg install <包>…"; exit 1; }
+    case "${1:-}" in
+      apk:*) export MOTOKO_PKG_FORMAT=apk ;;
+      deb:*) export MOTOKO_PKG_FORMAT=deb ;;
+      *) : ;;
+    esac
+    do_install "$@" ;;
+  remove|del|purge) shift; [ $# -gt 0 ] || { err "用法：motoko pkg remove <包>…"; exit 1; }
+    args=(); for a in "$@"; do case "$a" in apk:*|deb:*) args+=("${a#*:}") ;; *) args+=("$a") ;; esac; done
+    do_remove "${args[@]}" ;;
   list|installed) do_list ;;
   status) do_status ;;
   clean) do_clean ;;

@@ -1,7 +1,7 @@
 cf6f70ac58df581548d0907b3e474bb2717c024e88f8872f857ac16704ae2d03  ./install.sh
-262ea9bb57c816480f8610c6fbc5ee3bac6c7bace8f2f479df1235cdfcfc9f15  ./motoko-lts-3.0-arm64.json
-babda5301d108af30514cafed9195627d6dbd2e942966ed8b4584d9699de6a8e  ./motoko-lts-3.0-arm64.tar.xz
-a9b5393c2fef4e2dc0a748ca7de1dce84d8f9a0270ad721b17a55614dead98f7  ./motoko-lts-3.0-arm64.tar.xz.sha256
-2135e1155dc6b65138496ac7c0900fccf834acce604f0da6882d483167173267  ./RELEASE.md
-eb7555e9ed4f9d33edbb8f31ac0e6766ca2f0be1b3f37d1f550942baf8f8c74b  ./SHA256SUMS
-0023bebe4c9dbfe964fe2287d80d682f13b507f814e538f340856839f63f3c34  ./termux-launcher.sh
+709c3839efa3af7edc6061bb1ee8b57e26401067ea7432f00ec87250c5af8e69  ./motoko-lts-3.0-arm64.json
+84b9fa9f2421985bcc6129eedac9db7dc561a5a6cbe02bd9e23a6f348ac1ab5b  ./motoko-lts-3.0-arm64.tar.xz
+cd0d83e6b7e28e38d792cb7eab8493f885b8be61066fec5b6bd815565f03a9fa  ./motoko-lts-3.0-arm64.tar.xz.sha256
+13680b17a82c7a9e4c1f3908d34bcf119e7f719edf87f2f3bd7d5addf934f0ad  ./RELEASE.md
+e90fabe90c940fc95cd17ca1b6c737c2e0cca23b04ee44256f36a0f44af17437  ./SHA256SUMS
+7eb58b33b8ddb0acc617715c79776c375573a1fd4500b7f2f6583feeca4bc5e7  ./termux-launcher.sh
