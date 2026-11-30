@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="2.5"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
+NAME="Motoko LTS"; VERSION="2.6"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH" PM="${MOTOKO_PM:-apt}"
@@ -71,6 +71,138 @@ __motoko_reindex() {
 
 
 # 校验软件源套件与当前发行版代号是否一致（防止镜像烧成别的发行版的源）
+
+# ---------- 软件源候选与切换 ----------
+__motoko_flavor() {
+  local id
+  id=$(. /etc/os-release 2>/dev/null; printf '%s' "${MOTOKO_FLAVOR:-${ID_LIKE:-${ID:-unknown}}}")
+  id=${id%% *}
+  case "$id" in ubuntu|debian|alpine) printf '%s' "$id" ;; *) printf 'unknown' ;; esac
+}
+
+# 输出：名称|apt 主源|apt 安全源|apk 基址
+__motoko_mirror_rows() {
+  case "$(__motoko_flavor)" in
+    ubuntu) cat <<'MIRRORS'
+ustc|https://mirrors.ustc.edu.cn/ubuntu-ports|https://mirrors.ustc.edu.cn/ubuntu-ports|
+tuna|https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|
+aliyun|https://mirrors.aliyun.com/ubuntu-ports|https://mirrors.aliyun.com/ubuntu-ports|
+huawei|https://repo.huaweicloud.com/ubuntu-ports|https://repo.huaweicloud.com/ubuntu-ports|
+official|http://ports.ubuntu.com/ubuntu-ports|http://ports.ubuntu.com/ubuntu-ports|
+MIRRORS
+      ;;
+    debian) cat <<'MIRRORS'
+ustc|https://mirrors.ustc.edu.cn/debian|https://mirrors.ustc.edu.cn/debian-security|
+tuna|https://mirrors.tuna.tsinghua.edu.cn/debian|https://mirrors.tuna.tsinghua.edu.cn/debian-security|
+aliyun|https://mirrors.aliyun.com/debian|https://mirrors.aliyun.com/debian-security|
+huawei|https://repo.huaweicloud.com/debian|https://repo.huaweicloud.com/debian-security|
+official|http://deb.debian.org/debian|http://deb.debian.org/debian-security|
+MIRRORS
+      ;;
+    alpine) cat <<'MIRRORS'
+tuna|https://mirrors.tuna.tsinghua.edu.cn/alpine||https://mirrors.tuna.tsinghua.edu.cn/alpine
+aliyun|https://mirrors.aliyun.com/alpine||https://mirrors.aliyun.com/alpine
+huawei|https://repo.huaweicloud.com/alpine||https://repo.huaweicloud.com/alpine
+official|https://dl-cdn.alpinelinux.org/alpine||https://dl-cdn.alpinelinux.org/alpine
+MIRRORS
+      ;;
+  esac
+}
+
+__motoko_mirror_test_url() {
+  local name="$1" main="$2" sec="$3" base="$4" ver tmp
+  case "$(__motoko_flavor)" in
+    alpine)
+      ver=$(cut -d. -f1-2 /etc/alpine-release 2>/dev/null)
+      tmp="$base/v${ver:-3.20}/main/aarch64/APKINDEX.tar.gz"
+      ;;
+    *)
+      ver=$(. /etc/os-release 2>/dev/null; printf '%s' "${VERSION_CODENAME:-}")
+      tmp="$main/dists/${ver:-stable}/Release"
+      ;;
+  esac
+  command -v curl >/dev/null 2>&1 || { echo "需要 curl（motoko pkg install curl）" >&2; return 1; }
+  LC_ALL=C curl -m 8 -o /dev/null -sS -w '%{http_code} %{time_total} %{speed_download}' "$tmp" 2>/dev/null \
+    || printf '000 9.999 0'
+}
+
+__motoko_pkg_mirror() {
+  local sub="${1:-show}"; shift || true
+  case "$sub" in
+    list)
+      printf '%-10s %s\n' "名称" "地址"
+      __motoko_mirror_rows | while IFS='|' read -r n m s a; do
+        [ -n "$n" ] || continue
+        case "$(__motoko_flavor)" in alpine) printf '%-10s %s\n' "$n" "$a" ;; *) printf '%-10s %s\n' "$n" "$m" ;; esac
+      done ;;
+    test)
+      local rows tmp line n m s a code t sp
+      tmp=$(mktemp -t motoko-mirror.XXXXXX) || return 1
+      rows=$(__motoko_mirror_rows)
+      while IFS='|' read -r n m s a; do
+        [ -n "$n" ] || continue
+        if [ $# -gt 0 ]; then printf '%s\n' "$*" | tr ' ' '\n' | grep -qx -- "$n" || continue; fi
+        printf '测试 %-8s … ' "$n"
+        line=$(__motoko_mirror_test_url "$n" "$m" "$s" "$a")
+        code=${line%% *}; t=$(printf '%s' "$line" | awk '{print $2}'); sp=$(printf '%s' "$line" | awk '{print $3}')
+        awk -v n="$n" -v t="$t" -v c="$code" -v s="$sp" 'BEGIN{printf "%s %s %s %.2f MB/s\n", t, n, c, s/1048576}' >> "$tmp"
+        printf '%s %ss\n' "$code" "$t"
+      done <<< "$rows"
+      echo
+      printf '%-8s %-6s %-11s %s\n' "名称" "状态" "耗时" "速度"
+      LC_ALL=C sort -n "$tmp" | while read -r t n c sp; do printf '%-8s %-6s %-11s %s\n' "$n" "$c" "${t}s" "$sp"; done
+      rm -f "$tmp" ;;
+    use)
+      local want="${1:-}" rows found="" n m s a target
+      [ -n "$want" ] || { echo "用法：motoko pkg mirror use <名称|URL>" >&2; return 1; }
+      rows=$(__motoko_mirror_rows)
+      while IFS='|' read -r n m s a; do
+        [ -n "$n" ] || continue
+        if [ "$n" = "$want" ] || [ "$m" = "$want" ] || [ "$a" = "$want" ]; then
+          found="$n|$m|$s|$a"; break
+        fi
+      done <<< "$rows"
+      if [ -z "$found" ]; then
+        case "$want" in
+          http://*|https://*) found="custom|$want|$want|$want" ;;
+          *) echo "未知镜像：$want（先 motoko pkg mirror list）" >&2; return 1 ;;
+        esac
+      fi
+      IFS='|' read -r n m s a <<< "$found"
+      if [ "$PM" = apk ]; then
+        cp -f /etc/apk/repositories /etc/apk/repositories.motoko.bak
+        awk -v b="$a" '/^https?:\/\//{ sub("^https?://[^/]+(/[^/]+)*/alpine", b); } { print }' \
+          /etc/apk/repositories.motoko.bak > /etc/apk/repositories
+        echo "已切换 Alpine 软件源：$n（备份 /etc/apk/repositories.motoko.bak）"
+      else
+        cp -f /etc/apt/sources.list /etc/apt/sources.list.motoko.bak
+        awk -v m="$m" -v s="$s" '
+          $1=="deb" {
+            out=$1; done=0
+            for (i=2; i<=NF; i++) {
+              if (!done && $i ~ /^https?:\/\//) { out=out " " (($i ~ /security/) ? s : m); done=1 }
+              else out=out " " $i
+            }
+            print out; next
+          }
+          { print }
+        ' /etc/apt/sources.list.motoko.bak > /etc/apt/sources.list.new
+        mv -f /etc/apt/sources.list.new /etc/apt/sources.list
+        echo "已切换 apt 软件源：$n（备份 /etc/apt/sources.list.motoko.bak）"
+      fi
+      __motoko_sources_check 2>/dev/null || { echo "警告：切换后套件校验未通过" >&2; return 1; }
+      echo "下一步：motoko pkg update" ;;
+    ""|show)
+      if [ "$PM" = apk ]; then
+        echo "${c_bold}Alpine 软件源${c_off}"; grep -hvE '^#|^$' /etc/apk/repositories 2>/dev/null
+      else
+        echo "${c_bold}apt 软件源${c_off}"; grep -hvE '^#|^$' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null
+      fi
+      echo "候选：motoko pkg mirror list；测速：motoko pkg mirror test" ;;
+    *) echo "用法：motoko pkg mirror {show|list|test [名称…]|use <名称|URL>}" >&2; return 1 ;;
+  esac
+}
+
 __motoko_sources_check() {
   [ "$PM" = apk ] && return 0
   local cn rc=0 line url suite
@@ -118,7 +250,7 @@ cmd_pkg_apk() {
     fix)     apk fix "$@" ;;
     clean)   rm -rf /var/cache/apk/*; echo "已清理 apk 缓存" ;;
     autoremove) echo "apk 无 autoremove；可用 motoko pkg list 查看后 apk del 手工移除" ;;
-    mirror)  echo "${c_bold}软件源${c_off}"; grep -hvE '^#|^$' /etc/apk/repositories 2>/dev/null ;;
+    mirror)  __motoko_pkg_mirror "$@" ;;
     ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|reindex|status|fix|clean|mirror|list}" ;;
     *)       apk "$sub" "$@" ;;
   esac
@@ -164,8 +296,7 @@ cmd_pkg() {
       echo "已清理 apt 缓存与索引" ;;
     autoremove) apt-get autoremove -y "$@" ;;
     mirror)
-      echo "${c_bold}软件源${c_off}"
-      grep -hvE '^#|^$' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null ;;
+      __motoko_pkg_mirror "$@" ;;
     ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|reindex|status|fix|clean|autoremove|mirror|list}" ;;
     *)       apt-get "$sub" "$@" ;;
   esac

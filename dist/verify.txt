@@ -1,31 +1,30 @@
-Motoko LTS 2.5 · Debian 软件源修复验证（2026-11-30，x86_64 宿主静态核对 + qemu 抽查）
+Motoko LTS 2.6 · 镜像源测速与切换验证（2026-11-30）
 
-【产物】dist/motoko-lts-2.5-<flavor>-arm64.tar.xz
+【产物】dist/motoko-lts-2.6-<flavor>-arm64.tar.xz
 
-1) 关键修复：Debian 底座软件源
-   - 2.4 及更早的 Debian 镜像把 /etc/apt/sources.list 硬编码成了 Ubuntu 的 noble 套件，
-     apt update 会全部 404；2.5 起改为
-       deb https://mirrors.ustc.edu.cn/debian bookworm main contrib
-       deb https://mirrors.ustc.edu.cn/debian bookworm-updates main contrib
-       deb https://mirrors.ustc.edu.cn/debian-security bookworm-security main contrib
-   - 构建脚本 build/bootstrap.sh 的 skeleton source 改为按 SUITE/UPD_SUITE/SEC_SUITE 生成，
-     Debian 不再继承 Ubuntu 的套件名。
-   - debian-archive-keyring 的 .asc 在精简镜像里会让 apt 退回 apt-key（无 gnupg 时失败），
-     postprocess 现在把 .asc 换成 /usr/share/keyrings 下同名二进制 .gpg。
-     Debian 镜像内现为 3 个 .gpg 密钥：stable / automatic / security-automatic。
+1) 2.6 新能力
+   - motoko pkg mirror list：Ubuntu/Debian 列 USTC / TUNA / 阿里云 / 华为云 / 官方；
+     Alpine 列 TUNA / 阿里云 / 华为云 / 官方（USTC alpine 路径 403，不收录）
+   - motoko pkg mirror test [名称…]：curl 实测
+       apt 底座：dists/<VERSION_CODENAME>/Release
+       Alpine：v<x.y>/main/aarch64/APKINDEX.tar.gz
+     输出 HTTP 状态、耗时、速度，按耗时升序
+   - motoko pkg mirror use <名称|URL>：只替换 URL 段，套件/组件保持不变；
+     写临时文件后原子替换，原文件备份为 *.motoko.bak；切换后自动跑套件一致性校验
+   - 子命令 Tab 补全：pkg mirror <Tab> → show/list/test/use
 
-2) 新增一致性校验
-   - motoko pkg status：比对 /etc/os-release 的 VERSION_CODENAME 与 apt 源套件，
-     不一致直接标红。
-   - motoko shell 自检同样包含这道检查。
-   - 允许 bookworm / bookworm-updates / bookworm-security / bookworm-backports。
+2) 实测（qemu-aarch64）
+   - Ubuntu 底座：mirror list 正确显示 5 个候选；use tuna 后 sources.list 三行
+     全部指向 mirrors.tuna.tsinghua.edu.cn/ubuntu-ports，套件仍为 noble*
+   - Debian 底座：use tuna 后指向 mirrors.tuna.tsinghua.edu.cn/debian 与
+     /debian-security，套件 bookworm / bookworm-updates / bookworm-security 不变
+   - Alpine 底座：mirror list 显示 4 个候选；use aliyun 后 repositories 变为
+     https://mirrors.aliyun.com/alpine/v3.20/{main,community}
+   - 三底座测试后均已还原为构建默认源（USTC apt / TUNA alpine）
 
-3) 累计能力（2.2–2.4）
-   - motoko pkg update/upgrade 自动刷新包名索引，pkg reindex 手工重建；防缩水保护
-   - motoko extract 全格式解包
-   - 动态包名 Tab 补全
-   - 提示符 git 分支 + 后台作业 [&N]
-   - histgrep / hg 历史搜索、历史时间戳
+3) 累计能力
+   2.2 extract / pkg names；2.3 索引自维护；2.4 作业段与 histgrep；
+   2.5 Debian 套件修复与源一致性校验；2.6 镜像源测速切换
 
 4) 体积 / 包 / 命令
    Ubuntu 24.04.5 LTS：36.7 MB · 190 包 · 574 命令
@@ -33,6 +32,6 @@ Motoko LTS 2.5 · Debian 软件源修复验证（2026-11-30，x86_64 宿主静�
    Alpine 3.20：8.7 MB · 63 包 · 230 命令
 
 【完整性】xz -t 通过；sha256sum -c 通过
-【测试限制】qemu-aarch64 模拟下 apt-get / gpgv 偶发 glibc double free（模拟器问题），
-           在线 apt update 全流程未在模拟器内跑完；套件与密钥已按镜像内容静态核对。
+【测试限制】qemu 下 curl/apt/gpgv 偶发 glibc double free，mirror test 的在线测速未在
+           模拟器内完成；list 与 use 的文件改写路径均已实测。
 【边界】不内置开发工具链；proot 无 systemd/内核模块

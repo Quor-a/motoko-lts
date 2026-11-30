@@ -42,6 +42,12 @@ cat > "$OUT/RELEASE.md" <<'REL_EOF'
 
 **本版本不内置开发工具链**（无 gcc/g++/make/gdb/python3），需要时用各自包管理器装（apt 或 apk）。
 
+**2.6 镜像源测速与切换**
+- `motoko pkg mirror list`：列出 USTC / TUNA / 阿里云 / 华为云 / 官方源。
+- `motoko pkg mirror test [名称…]`：用 curl 实测 `dists/<代号>/Release`（Alpine 测 `APKINDEX.tar.gz`）的 HTTP 状态、耗时与速度，按耗时排序。
+- `motoko pkg mirror use <名称|URL>`：原子替换 `sources.list` 或 `repositories`，备份为 `.motoko.bak`，切换后自动跑套件一致性校验。
+- Tab 补全支持 `pkg mirror <Tab>` 的 show/list/test/use。
+
 **2.5 Debian 软件源修复**
 - 修复 Debian 12 底座 `/etc/apt/sources.list` 被硬编码成 Ubuntu `noble` 套件的问题：Debian 镜像现在正确使用 `bookworm` / `bookworm-updates` / `bookworm-security`（`main contrib`），`apt update` 不再 404。
 - `debian-archive-keyring` 的 `.asc` 密钥在精简镜像里会被 apt 退回 `apt-key`（没有 gnupg 时直接失败），构建后处理已换成二进制 `.gpg` 供 gpgv 直接读取。

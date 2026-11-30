@@ -150,6 +150,8 @@ if ! shopt -oq posix; then
           COMPREPLY=( $(compgen -W "update upgrade install remove purge search info installed names reindex list status fix clean autoremove mirror" -- "$cur") )
         elif [ "$COMP_CWORD" -ge 3 ]; then
           case "${COMP_WORDS[2]}" in
+            mirror)
+              [ "$COMP_CWORD" -eq 3 ] && COMPREPLY=( $(compgen -W "show list test use" -- "$cur") ) ;;
             install|remove|purge|info|show|search|names)
               COMPREPLY=( $(compgen -W "$(motoko pkg names "$cur" 2>/dev/null)" -- "$cur") ) ;;
           esac

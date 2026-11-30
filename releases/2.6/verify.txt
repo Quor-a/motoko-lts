@@ -1,0 +1,37 @@
+Motoko LTS 2.6 · 镜像源测速与切换验证（2026-11-30）
+
+【产物】dist/motoko-lts-2.6-<flavor>-arm64.tar.xz
+
+1) 2.6 新能力
+   - motoko pkg mirror list：Ubuntu/Debian 列 USTC / TUNA / 阿里云 / 华为云 / 官方；
+     Alpine 列 TUNA / 阿里云 / 华为云 / 官方（USTC alpine 路径 403，不收录）
+   - motoko pkg mirror test [名称…]：curl 实测
+       apt 底座：dists/<VERSION_CODENAME>/Release
+       Alpine：v<x.y>/main/aarch64/APKINDEX.tar.gz
+     输出 HTTP 状态、耗时、速度，按耗时升序
+   - motoko pkg mirror use <名称|URL>：只替换 URL 段，套件/组件保持不变；
+     写临时文件后原子替换，原文件备份为 *.motoko.bak；切换后自动跑套件一致性校验
+   - 子命令 Tab 补全：pkg mirror <Tab> → show/list/test/use
+
+2) 实测（qemu-aarch64）
+   - Ubuntu 底座：mirror list 正确显示 5 个候选；use tuna 后 sources.list 三行
+     全部指向 mirrors.tuna.tsinghua.edu.cn/ubuntu-ports，套件仍为 noble*
+   - Debian 底座：use tuna 后指向 mirrors.tuna.tsinghua.edu.cn/debian 与
+     /debian-security，套件 bookworm / bookworm-updates / bookworm-security 不变
+   - Alpine 底座：mirror list 显示 4 个候选；use aliyun 后 repositories 变为
+     https://mirrors.aliyun.com/alpine/v3.20/{main,community}
+   - 三底座测试后均已还原为构建默认源（USTC apt / TUNA alpine）
+
+3) 累计能力
+   2.2 extract / pkg names；2.3 索引自维护；2.4 作业段与 histgrep；
+   2.5 Debian 套件修复与源一致性校验；2.6 镜像源测速切换
+
+4) 体积 / 包 / 命令
+   Ubuntu 24.04.5 LTS：36.7 MB · 190 包 · 574 命令
+   Debian 12 bookworm：39.9 MB · 195 包 · 592 命令
+   Alpine 3.20：8.7 MB · 63 包 · 230 命令
+
+【完整性】xz -t 通过；sha256sum -c 通过
+【测试限制】qemu 下 curl/apt/gpgv 偶发 glibc double free，mirror test 的在线测速未在
+           模拟器内完成；list 与 use 的文件改写路径均已实测。
+【边界】不内置开发工具链；proot 无 systemd/内核模块

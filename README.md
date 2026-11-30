@@ -142,3 +142,4 @@ FLAVOR=alpine ./build/build.sh all   # 11 MB / 63 包 / 230 命令
 11. `2.3`：包名索引随 `pkg update` / `pkg upgrade` 自动刷新，新增 `motoko pkg reindex`；索引查询固定 `LC_ALL=C`，规避 C.UTF-8 下大索引触发的 malloc 崩溃。
 12. `2.4`：后台作业计数段 `[&N]`、`histgrep` / `hg` 历史搜索、历史时间戳；shell 自检覆盖作业段。
 13. `2.5`：修复 Debian 底座 `/etc/apt/sources.list` 误写成 Ubuntu `noble` 套件的问题（此前 Debian 的 apt update 一直 404）；`pkg status` / `motoko shell` 新增「软件源套件 vs 发行版代号」一致性校验。
+14. `2.6`：`motoko pkg mirror list/test/use`，按 Release/APKINDEX 实测耗时选择镜像源，原子替换并留备份。
