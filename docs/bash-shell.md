@@ -20,6 +20,7 @@ Motoko 的 bash 不是“装个 bash 就结束”，而是在三个底座上统�
 - 默认 `root@motoko:/path$`，绿色用户、蓝色路径；窗口标题随目录更新。
 - 命令失败时在提示符前显示红色 `[退出码]`，例如 `root@motoko:~[1]$`。
 - `MOTOKO_PLAIN_PROMPT=1` 或 `TERM=dumb` 退回纯文本提示符。
+- 在 git 仓库内自动显示黄色 `(分支名)`；纯 bash 读 `.git/HEAD`（兼容 worktree 的 `.git` 文件），不依赖 git 二进制。`MOTOKO_PROMPT_GIT=0` 可关闭。
 - `PROMPT_COMMAND=__motoko_prompt_command`，不会污染非交互脚本。
 
 ## 别名与函数
@@ -31,11 +32,13 @@ Motoko 的 bash 不是“装个 bash 就结束”，而是在三个底座上统�
 - `mkcd <目录>`：建目录并进入。
 - `extract <压缩包>`：按扩展名分派 `tar.xz/tar.gz/tar.bz2/tar.zst/tar/zip/7z/gz/xz/bz2`，缺工具时给出对应安装命令。
 - `pkgof <命令>`：反查命令属于哪个包；apt 用 `dpkg -S`，Alpine 用 `apk info -W`。
+- `motoko extract <压缩包> [目录]`：与 `extract` 同语义的正式子命令，非交互脚本里也能用。
 
 ## 补全
 
 - 加载发行版自带的 `bash-completion`（Ubuntu/Debian 的 130+ 条规则；Alpine 的 bash-completion 包）。
-- 额外注册 `motoko` 子命令补全：`info/version/doctor/cmd/pkg/net/ps/port/backup/restore/clean/storage/shell/interp/help`，并补 `pkg` 动作、`net`/`ps`/`port` 子项。
+- 额外注册 `motoko` 子命令补全：`info/version/doctor/cmd/pkg/net/ps/port/extract/backup/restore/clean/storage/shell/interp/help`，并补 `pkg` 动作、`net`/`ps`/`port` 子项。
+- `motoko pkg install/remove/info/search/names` 的包名补全：apt 用 `apt-cache pkgnames`，Alpine 读构建期生成的 `/usr/lib/motoko/pkg-names.txt`（避免每次 Tab 扫描 apk 索引）。
 - inputrc：补全忽略大小写、`-`/`_` 等价、首次 Tab 列候选、再次 Tab 菜单选择、彩色候选与目录标记、括号粘贴。
 
 ## 命令未找到

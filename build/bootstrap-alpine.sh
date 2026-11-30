@@ -72,6 +72,16 @@ tar xz zstd grep sed findutils openssl ncurses-terminfo-base"
 run_guest /bin/sh -c "apk add --no-cache $PKGS" > "$WORK/apk-add.log" 2>&1 \
   || { tail -20 "$WORK/apk-add.log" >&2; die "apk add 失败"; }
 
+log "生成包名索引（供 motoko pkg names / Tab 补全）"
+mkdir -p "$ROOTFS/usr/lib/motoko"
+run_guest /bin/sh -c 'apk update >/dev/null 2>&1; apk list --available' \
+  > "$WORK/apk-available.txt" 2>/dev/null || true
+awk 'NF{print $1}' "$WORK/apk-available.txt" \
+  | sed -E 's/-[0-9][^ ]*$//' | sort -u \
+  > "$ROOTFS/usr/lib/motoko/pkg-names.txt"
+rm -rf "$ROOTFS/var/cache/apk"
+log "包名索引：$(wc -l < "$ROOTFS/usr/lib/motoko/pkg-names.txt" | tr -d ' ') 个候选"
+
 log "校验 shell 与包管理"
 run_guest /bin/sh -c 'echo "ash=$(/bin/busybox | head -1)"; bash --version | head -1; apk --version; ls -l /bin/sh'
 

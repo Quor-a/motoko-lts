@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="2.1"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
+NAME="Motoko LTS"; VERSION="2.2"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH" PM="${MOTOKO_PM:-apt}"
@@ -55,6 +55,13 @@ cmd_pkg_apk() {
     show|info) [ -n "${1:-}" ] || { echo "用法: motoko pkg info <包名>" >&2; return 1; }; apk info -a "$1" ;;
     list)    apk list "$@" ;;
     installed|list-installed) apk list -I 2>/dev/null | awk '{print $1}' | sed 's/-[0-9].*//' | sort ;;
+    names)  local pfx="${1:-}"
+            if [ -r /usr/lib/motoko/pkg-names.txt ]; then
+              LC_ALL=C grep -E "^${pfx:-.}" /usr/lib/motoko/pkg-names.txt | head -200
+            else
+              apk list --available 2>/dev/null | awk '{print $1}' \
+                | sed -E 's/-[0-9][^ ]*$//' | grep -E "^${pfx:-.}" | sort -u | head -200
+            fi ;;
     status)
       echo "${c_bold}包管理状态（apk / Alpine）${c_off}"
       echo "  已装包     : $(apk list -I 2>/dev/null | wc -l | tr -d ' ')"
@@ -65,7 +72,7 @@ cmd_pkg_apk() {
     clean)   rm -rf /var/cache/apk/*; echo "已清理 apk 缓存" ;;
     autoremove) echo "apk 无 autoremove；可用 motoko pkg list 查看后 apk del 手工移除" ;;
     mirror)  echo "${c_bold}软件源${c_off}"; grep -hvE '^#|^$' /etc/apk/repositories 2>/dev/null ;;
-    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|status|fix|clean|mirror|list}" ;;
+    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|status|fix|clean|mirror|list}" ;;
     *)       apk "$sub" "$@" ;;
   esac
 }
@@ -82,6 +89,12 @@ cmd_pkg() {
              apt-cache show "$1" 2>/dev/null | sed -n '1,40p' ;;
     installed|list-installed)
              dpkg-query -W -f '${binary:Package}\t${Version}\t${Installed-Size}KB\n' 2>/dev/null | sort ;;
+    names)   local pfx="${1:-}"
+             if [ -r /usr/lib/motoko/pkg-names.txt ]; then
+               LC_ALL=C grep -E "^${pfx:-.}" /usr/lib/motoko/pkg-names.txt | head -200
+             else
+               apt-cache pkgnames "$pfx" 2>/dev/null | sort | head -200
+             fi ;;
     status)
       echo "${c_bold}包管理状态${c_off}"
       local n
@@ -104,7 +117,7 @@ cmd_pkg() {
     mirror)
       echo "${c_bold}软件源${c_off}"
       grep -hvE '^#|^$' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null ;;
-    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|status|fix|clean|autoremove|mirror|list}" ;;
+    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|status|fix|clean|autoremove|mirror|list}" ;;
     *)       apt-get "$sub" "$@" ;;
   esac
 }
@@ -264,6 +277,9 @@ cmd_shell() {
   local fn; fn=$(bash -ic 'type -t mkcd; type -t extract; type -t pkgof' 2>/dev/null | grep -c function)
   [ "${fn:-0}" -ge 3 ] && ok "交互函数就绪：mkcd / extract / pkgof" || warn "交互函数不完整（$fn/3）"
   bash -ic 'complete -p motoko' >/dev/null 2>&1 && ok "motoko 子命令补全已注册" || warn "motoko 子命令补全未注册"
+  if [ -r /usr/lib/motoko/pkg-names.txt ]; then
+    ok "包名索引 $(wc -l < /usr/lib/motoko/pkg-names.txt | tr -d ' ') 条（pkg install Tab 补全）"
+  elif [ "$PM" = apk ]; then warn "包名索引缺失（重建镜像可生成）"; fi
   if [ "$(bash -ic 'printf "%s" "${PROMPT_COMMAND:-}"' 2>/dev/null)" = __motoko_prompt_command ] \
      && [ -n "$(bash -ic 'printf "%s" "${MOTOKO_PS1_BASE:-}"' 2>/dev/null)" ]; then
     ok "提示符：失败命令显示 [退出码]"
@@ -435,9 +451,36 @@ cmd_storage() {
   [ -d /sdcard ] && echo "/sdcard → $(readlink -f /sdcard 2>/dev/null)"
 }
 
+cmd_extract() {
+  local f="${1:-}" dest="${2:-}"
+  if [ -z "$f" ]; then
+    echo "用法: motoko extract <压缩包> [目标目录]" >&2
+    echo "支持: tar / tar.gz / tar.xz / tar.bz2 / tar.zst / zip / 7z / gz / xz / bz2" >&2
+    return 1
+  fi
+  [ -f "$f" ] || { echo "motoko extract: 不是文件：$f" >&2; return 1; }
+  local -a C=()
+  [ -n "$dest" ] && { mkdir -p -- "$dest" || return 1; C=(-C "$dest"); }
+  case "$f" in
+    *.tar.xz|*.txz)   tar -xJf "$f" "${C[@]}" ;;
+    *.tar.gz|*.tgz)   tar -xzf "$f" "${C[@]}" ;;
+    *.tar.bz2|*.tbz2) tar -xjf "$f" "${C[@]}" ;;
+    *.tar.zst|*.tzst) tar --zstd -xf "$f" "${C[@]}" ;;
+    *.tar)            tar -xf "$f" "${C[@]}" ;;
+    *.zip)            command -v unzip >/dev/null || { echo "需要 unzip：motoko pkg install unzip" >&2; return 1; }
+                      if [ -n "$dest" ]; then unzip -q "$f" -d "$dest"; else unzip -q "$f"; fi ;;
+    *.7z)             command -v 7z >/dev/null || { echo "需要 7z：motoko pkg install p7zip-full（Alpine 用 7zip）" >&2; return 1; }
+                      7z x -o"${dest:-.}" "$f" >/dev/null ;;
+    *.gz)             [ -n "$dest" ] && { gzip -dc "$f" > "$dest/$(basename "${f%.gz}")"; } || gunzip -k "$f" ;;
+    *.xz)             [ -n "$dest" ] && { xz -dc "$f" > "$dest/$(basename "${f%.xz}")"; } || unxz -k "$f" ;;
+    *.bz2)            [ -n "$dest" ] && { bzip2 -dc "$f" > "$dest/$(basename "${f%.bz2}")"; } || bunzip2 -k "$f" ;;
+    *) echo "motoko extract: 不认识的格式：$f" >&2; return 1 ;;
+  esac
+}
+
 cmd_help() {
   cat <<EOF
-${c_bold}$NAME $VERSION${c_off} — Ubuntu 24.04 LTS 用户态 · Android arm64 · 无 root
+${c_bold}$NAME $VERSION${c_off} — ${BASE} 用户态 · Android arm64 · 无 root
 
 用法: motoko <子命令> [参数]
 
@@ -445,7 +488,7 @@ ${c_bold}$NAME $VERSION${c_off} — Ubuntu 24.04 LTS 用户态 · Android arm64 
   version   一行版本信息
   doctor    环境自检（架构/root/proc/DNS/apt/locale/存储）
   cmd       check（基准命令体检） | list（全部命令） | find <关键词>
-  pkg       update | upgrade | install <包> | remove <包> | search <关键词>
+  pkg       update | upgrade | install <包> | remove <包> | search <词> | names [前缀]
   backup    [目标路径] 整机快照（默认 zstd，缺 zstd 退回 xz）
   restore   <快照> [目标目录] 校验并解包快照到独立目录
   shell     检查 bash/dash/readline/补全与交互配置
@@ -455,11 +498,13 @@ ${c_bold}$NAME $VERSION${c_off} — Ubuntu 24.04 LTS 用户态 · Android arm64 
   port      list|check <端口>
   clean     清理 apt 缓存与索引，回收空间
   storage   查看 /sdcard 等挂载点
+  extract   解包 tar/xz/gz/bz2/zst/zip/7z 到当前目录或指定目录
   help      本帮助
 
 示例:
   motoko cmd find compress      # 查找压缩相关命令
-  motoko pkg install ffmpeg     # 直接从 Ubuntu 仓库补装任意软件
+  motoko pkg install ffmpeg     # 从当前底座的仓库补装软件（apt 或 apk）
+  motoko extract app.tar.xz /tmp/app   # 解包到指定目录
   motoko doctor                 # 排查 apt / DNS / 存储问题
 EOF
 }
@@ -478,6 +523,7 @@ case "${1:-help}" in
   net)      shift; cmd_net "$@" ;;
   ps)       shift; cmd_ps "$@" ;;
   port)     shift; cmd_port "$@" ;;
+  extract)  shift; cmd_extract "$@" ;;
   clean)    cmd_clean ;;
   storage)  cmd_storage ;;
   help|-h|--help) cmd_help ;;

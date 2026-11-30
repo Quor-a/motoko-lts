@@ -136,6 +136,10 @@ APT_OPTS=(
 log "拉取 $SUITE / $UPD_SUITE / $SEC_SUITE 索引（$FLAVOR）"
 apt-get "${APT_OPTS[@]}" update -qq || die "apt update 失败"
 
+log "生成包名索引（供 motoko pkg names / Tab 补全）"
+apt-cache "${APT_OPTS[@]}" pkgnames 2>/dev/null | sort -u > "$WORK/pkg-names.txt" || true
+log "包名索引：$(wc -l < "$WORK/pkg-names.txt" | tr -d ' ') 个候选"
+
 log "解析并下载 $(echo "$pkgs" | wc -w) 个种子包的依赖闭包"
 # 清空上一个配置档留下的 deb，避免把 full 档的包混进 slim 产物
 rm -rf "$BOOT/var/cache/apt/archives"

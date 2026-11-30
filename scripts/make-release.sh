@@ -36,11 +36,17 @@ cat > "$OUT/RELEASE.md" <<'REL_EOF'
 
 | 资产 | 底座 | shell | 包管理 | 压缩体积 |
 |---|---|---|---|---|
-| `motoko-lts-@VER@-ubuntu-arm64.tar.xz` | Ubuntu 24.04.5 LTS (noble) | bash 5.2 + dash（/bin/sh） | apt / dpkg | ~35 MB |
-| `motoko-lts-@VER@-debian-arm64.tar.xz` | Debian 12 (bookworm) | bash 5.2 + dash（/bin/sh） | apt / dpkg | ~38 MB |
-| `motoko-lts-@VER@-alpine-arm64.tar.xz` | Alpine 3.20 | bash 5.2（apk 原生包）+ busybox ash（/bin/sh） | apk | ~11 MB |
+| `motoko-lts-@VER@-ubuntu-arm64.tar.xz` | Ubuntu 24.04.5 LTS (noble) | bash 5.2 + dash（/bin/sh） | apt / dpkg | 36.7 MB |
+| `motoko-lts-@VER@-debian-arm64.tar.xz` | Debian 12 (bookworm) | bash 5.2 + dash（/bin/sh） | apt / dpkg | 39.9 MB |
+| `motoko-lts-@VER@-alpine-arm64.tar.xz` | Alpine 3.20 | bash 5.2（apk 原生包）+ busybox ash（/bin/sh） | apk | 8.7 MB |
 
 **本版本不内置开发工具链**（无 gcc/g++/make/gdb/python3），需要时用各自包管理器装（apt 或 apk）。
+
+**2.2 包名补全与 extract**
+- 新增 `motoko extract <压缩包> [目录]`：tar/tar.gz/tar.xz/tar.bz2/tar.zst/zip/7z/gz/xz/bz2，非交互脚本可用。
+- 新增 `motoko pkg names [前缀]`：apt 用 `apt-cache pkgnames`；Alpine 读构建期生成的 `/usr/lib/motoko/pkg-names.txt`（约 2 万条，Tab 补全不再扫描 apk 索引）。
+- bash 补全：`pkg install/remove/info/search/names` 支持动态包名补全。
+- 提示符新增 git 分支段（纯 bash 读 `.git/HEAD`，不依赖 git 二进制），`MOTOKO_PROMPT_GIT=0` 可关。
 
 **2.1 bash 交互层完善**
 - `/etc/motoko/inputrc`：补全忽略大小写、连字符等价、候选彩色标记、菜单补全；方向键改为按前缀搜索历史，Ctrl+左右按词跳转；关闭响铃、开启括号粘贴。

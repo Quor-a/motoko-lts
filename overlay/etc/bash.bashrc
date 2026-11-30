@@ -23,12 +23,33 @@ else
   MOTOKO_TITLE=1
 fi
 
+# 读取当前目录所在 git 仓库的分支（不依赖 git 二进制：直接读 .git/HEAD）
+__motoko_git_branch() {
+  local d="$PWD" g="" head
+  while [ -n "$d" ]; do
+    if [ -d "$d/.git" ]; then g="$d/.git"; break; fi
+    if [ -f "$d/.git" ]; then
+      head=$(sed -n 's/^gitdir: *//p' "$d/.git" 2>/dev/null) && [ -n "$head" ] && { g="$head"; break; }
+    fi
+    [ "$d" = "/" ] && break
+    d="${d%/*}"; [ -z "$d" ] && d="/"
+  done
+  [ -n "$g" ] || return 0
+  head=$(cat "$g/HEAD" 2>/dev/null) || return 0
+  case "$head" in
+    "ref: refs/heads/"*) printf '%s' "${head#ref: refs/heads/}" ;;
+    *) printf '%s' "${head:0:7}" ;;
+  esac
+}
+
 __motoko_prompt_command() {
-  local st=$?
+  local st=$? gb="" seg=""
+  if [ "${MOTOKO_PROMPT_GIT:-1}" = 1 ]; then gb=$(__motoko_git_branch); fi
+  [ -n "$gb" ] && seg="\[\e[1;33m\](${gb})\[\e[0m\]"
   if [ "$st" -ne 0 ]; then
-    PS1="${MOTOKO_PS1_BASE}\[\e[1;31m\][${st}]\[\e[0m\] \$ "
+    PS1="${MOTOKO_PS1_BASE}${seg}\[\e[1;31m\][${st}]\[\e[0m\] \$ "
   else
-    PS1="${MOTOKO_PS1_BASE}\$ "
+    PS1="${MOTOKO_PS1_BASE}${seg}\$ "
   fi
   [ "$MOTOKO_TITLE" = 1 ] && printf '\033]0;%s@motoko: %s\007' "${USER:-user}" "$PWD" 2>/dev/null
   return 0
@@ -104,7 +125,7 @@ if ! shopt -oq posix; then
   _motoko_complete() {
     local cur
     cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="info version doctor cmd pkg net ps port backup restore clean storage shell interp help"
+    local subs="info version doctor cmd pkg net ps port extract backup restore clean storage shell interp help"
     if [ "$COMP_CWORD" -eq 1 ]; then
       COMPREPLY=( $(compgen -W "$subs" -- "$cur") )
       return 0
@@ -112,7 +133,12 @@ if ! shopt -oq posix; then
     case "${COMP_WORDS[1]}" in
       pkg)
         if [ "$COMP_CWORD" -eq 2 ]; then
-          COMPREPLY=( $(compgen -W "update upgrade install remove purge search info installed list status fix clean autoremove mirror" -- "$cur") )
+          COMPREPLY=( $(compgen -W "update upgrade install remove purge search info installed names list status fix clean autoremove mirror" -- "$cur") )
+        elif [ "$COMP_CWORD" -ge 3 ]; then
+          case "${COMP_WORDS[2]}" in
+            install|remove|purge|info|show|search|names)
+              COMPREPLY=( $(compgen -W "$(motoko pkg names "$cur" 2>/dev/null)" -- "$cur") ) ;;
+          esac
         fi ;;
       cmd)
         if [ "$COMP_CWORD" -eq 2 ]; then

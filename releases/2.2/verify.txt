@@ -1,0 +1,28 @@
+Motoko LTS 2.2 · 包名补全 / extract / git 提示符验证（2026-11-30，x86_64 宿主 qemu-aarch64 + proot）
+
+【产物】dist/motoko-lts-2.2-<flavor>-arm64.tar.xz
+
+1) 新增能力实测
+   - motoko extract app.tar.xz /tmp/e：Ubuntu、Debian、Alpine 均解出 a.txt（内容 hello）
+   - motoko pkg names <前缀>：
+       Ubuntu 读 /usr/lib/motoko/pkg-names.txt（94,889 条），nginx 前缀返回 5 条
+       Debian 读索引（63,197 条），bzip 前缀返回 bzip2/bzip3/bzip2-doc
+       Alpine 读索引（23,994 条），zst 前缀 0.7s 内返回 zstd/zstd-dev/...
+   - 索引为构建期生成：apt 底座用 apt-cache pkgnames；Alpine 用 apk list --available
+     （生成前临时 apk update，生成后清 /var/cache/apk，镜像不背索引缓存）
+   - 提示符 git 分支：纯 bash 读 .git/HEAD，worktree 的 .git 文件也支持；
+     实测 feat/bash-2.2 注入 PS1，非仓库目录自动消失；MOTOKO_PROMPT_GIT=0 可关
+   - Tab 补全：pkg install/remove/info/search/names 走动态包名；motoko 子命令含 extract
+
+2) 体积 / 包 / 命令
+   Ubuntu 24.04.5 LTS：36.7 MB · 190 包 · 574 命令
+   Debian 12 bookworm：39.9 MB · 195 包 · 592 命令
+   Alpine 3.20：8.7 MB · 63 包 · 230 命令（去掉 apk 索引缓存后比 2.1 小约 2 MB）
+
+3) 底座原生性
+   Ubuntu/Debian：bash 5.2 + dash(/bin/sh)，apt/dpkg
+   Alpine：bash 5.2.26(musl) + busybox ash(/bin/sh)，apk 2.14.4
+
+【完整性】xz -t 通过；sha256sum -c 通过
+【边界】不内置开发工具链；proot 无 systemd/内核模块
+        qemu 模拟下重复嵌套 bash 偶发 malloc 告警，直接执行与真机不受影响

@@ -230,6 +230,12 @@ MOTD
   chmod 755 "$ROOTFS/usr/bin/motoko"
   rm -f "$ROOTFS/usr/bin/qemu-aarch64-static"
 
+  if [ -s "$WORK/pkg-names.txt" ]; then
+    mkdir -p "$ROOTFS/usr/lib/motoko"
+    cp -f "$WORK/pkg-names.txt" "$ROOTFS/usr/lib/motoko/pkg-names.txt"
+    log "包名索引：$(wc -l < "$ROOTFS/usr/lib/motoko/pkg-names.txt" | tr -d ' ') 个候选"
+  fi
+
   log "生成命令清单与包清单"
   find "$ROOTFS/usr/bin" "$ROOTFS/usr/sbin" -maxdepth 1 \( -type f -o -type l \) -printf '%f\n' 2>/dev/null \
     | sort -u > "$ROOTFS/usr/lib/motoko/command-manifest.txt"

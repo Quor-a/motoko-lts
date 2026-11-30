@@ -137,4 +137,5 @@ FLAVOR=alpine ./build/build.sh all   # 11 MB / 63 包 / 230 命令
 6. `1.3`：整机快照 `motoko backup`（zstd 优先，缺 zstd 退回 xz）与 `motoko clean` 空间回收。
 7. `1.4`：`motoko restore` 校验并解包快照；doctor 改用真实开伪终端的 pty 探测。
 8. `2.0`：多发行版架构（Ubuntu / Debian / Alpine），各自原生 shell 与包管理。
-9. `2.1`：bash 交互层完善（inputrc、历史、失败状态提示符、`mkcd/extract/pkgof`、`motoko` 补全、`motoko shell` 深度自检）；下一步 armhf/riscv64 变体与可写持久层。
+9. `2.1`：bash 交互层完善（inputrc、历史、失败状态提示符、`mkcd/extract/pkgof`、`motoko` 补全、`motoko shell` 深度自检）。
+10. `2.2`：`motoko extract` 正式子命令、`motoko pkg names` 包名索引、`pkg install` 动态包名 Tab 补全、提示符 git 分支段。
