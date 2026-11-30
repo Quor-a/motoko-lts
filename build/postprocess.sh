@@ -45,6 +45,18 @@ for d in bin sbin; do
   rm -rf "$R/$d"; ln -sfn "usr/$d" "$R/$d"
 done
 
+
+# 6) apt 归档密钥：Debian 12 的 debian-archive-keyring 装的是 .asc，
+#    精简镜像没有 gnupg/gpg，apt 会退回 apt-key 而失败；换成同目录下的二进制 .gpg
+if [ -d "$R/etc/apt/trusted.gpg.d" ]; then
+  for a in "$R"/etc/apt/trusted.gpg.d/*.asc; do
+    [ -e "$a" ] || continue
+    b="$(basename "$a" .asc)"
+    if [ -f "$R/usr/share/keyrings/$b.gpg" ]; then
+      rm -f "$a"; cp "$R/usr/share/keyrings/$b.gpg" "$R/etc/apt/trusted.gpg.d/$b.gpg"
+    fi
+  done
+fi
 # 5) man-db 缓存目录（mandb 索引留到设备首启再建，不影响 man 单页查询）
 mkdir -p "$R/var/cache/man/local" "$R/var/cache/man/fsstnd"
 

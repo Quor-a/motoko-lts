@@ -42,6 +42,11 @@ cat > "$OUT/RELEASE.md" <<'REL_EOF'
 
 **本版本不内置开发工具链**（无 gcc/g++/make/gdb/python3），需要时用各自包管理器装（apt 或 apk）。
 
+**2.5 Debian 软件源修复**
+- 修复 Debian 12 底座 `/etc/apt/sources.list` 被硬编码成 Ubuntu `noble` 套件的问题：Debian 镜像现在正确使用 `bookworm` / `bookworm-updates` / `bookworm-security`（`main contrib`），`apt update` 不再 404。
+- `debian-archive-keyring` 的 `.asc` 密钥在精简镜像里会被 apt 退回 `apt-key`（没有 gnupg 时直接失败），构建后处理已换成二进制 `.gpg` 供 gpgv 直接读取。
+- `motoko pkg status` 与 `motoko shell` 新增软件源套件/发行版代号一致性校验，装错源会直接报红。
+
 **2.4 作业控制与历史体验**
 - 提示符新增后台作业计数段 `[&N]`（纯 bash 内建统计，`MOTOKO_PROMPT_JOBS=0` 可关）。
 - 新增 `histgrep <关键词>` 与别名 `hg`，不依赖 fzf；历史默认带 `%F %T` 时间戳。

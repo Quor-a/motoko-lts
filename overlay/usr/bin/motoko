@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="2.4"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
+NAME="Motoko LTS"; VERSION="2.5"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH" PM="${MOTOKO_PM:-apt}"
@@ -67,6 +67,27 @@ __motoko_reindex() {
     echo "包名索引刷新失败（新索引 ${n:-0} 条，旧索引 ${old:-0} 条），保留旧索引" >&2
     return 1
   fi
+}
+
+
+# 校验软件源套件与当前发行版代号是否一致（防止镜像烧成别的发行版的源）
+__motoko_sources_check() {
+  [ "$PM" = apk ] && return 0
+  local cn rc=0 line url suite
+  cn=$(. /etc/os-release 2>/dev/null; printf '%s' "${VERSION_CODENAME:-}")
+  [ -n "$cn" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in deb\ *) ;; *) continue ;; esac
+    set -- $line; shift
+    while [ $# -gt 0 ]; do case "$1" in \[*) shift ;; *) break ;; esac; done
+    url="${1:-}"; suite="${2:-}"
+    [ -n "$suite" ] || continue
+    case "$suite" in
+      "$cn"|"$cn"-updates|"$cn"-security|"$cn"-backports) ;;
+      *) printf '软件源套件不匹配：%s（当前 %s）\n' "$suite" "$cn" >&2; rc=1 ;;
+    esac
+  done < <(cat /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null)
+  return "$rc"
 }
 
 cmd_pkg_apk() {
@@ -132,6 +153,7 @@ cmd_pkg() {
       local cache; cache=$(du -sk /var/cache/apt/archives /var/lib/apt/lists 2>/dev/null | awk '{s+=$1} END{print s+0}')
       echo "  缓存占用   : $((cache/1024)) MiB（motoko pkg clean 可清理）"
       echo "  软件源     : $(grep -hE '^deb ' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null | wc -l | tr -d ' ') 条"
+      if __motoko_sources_check 2>/dev/null; then ok "软件源套件与发行版代号一致"; else bad "软件源套件与发行版代号不一致（检查 /etc/apt/sources.list）"; fi
       [ "$(dpkg --audit 2>&1 | wc -l)" -eq 0 ]
       ;;
     fix)
@@ -286,6 +308,11 @@ cmd_shell() {
   ncomp=$(bash -ic 'complete -p' 2>/dev/null | wc -l | tr -d ' ')
   echo "  补全规则   : ${ncomp:-0} 条（bash -ic 'complete -p'）"
   [ "${ncomp:-0}" -gt 0 ] && ok "补全规则已加载" || warn "未加载补全规则（检查 /etc/bash.bashrc）"
+  if [ "$PM" = apk ] || __motoko_sources_check 2>/dev/null; then
+    ok "软件源套件与发行版代号一致"
+  else
+    bad "软件源套件与发行版代号不一致（apt 会 404）"; rc=1
+  fi
   for f in /etc/profile /etc/bash.bashrc /etc/profile.d/00-motoko.sh; do
     [ -r "$f" ] && echo "  配置       : $f" || { warn "缺少 $f"; rc=1; }
   done

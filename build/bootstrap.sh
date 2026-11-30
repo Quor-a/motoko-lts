@@ -228,9 +228,9 @@ EOF
 
 # apt 源：与构建时一致，装好后可直接 apt update / install
 cat > "$skel/etc/apt/sources.list" <<EOF
-deb $MIRROR noble main restricted universe multiverse
-deb $MIRROR noble-updates main restricted universe multiverse
-deb $MIRROR noble-security main restricted universe multiverse
+deb $MIRROR $SUITE $COMPONENTS
+deb $MIRROR $UPD_SUITE $COMPONENTS
+deb $SEC_MIRROR $SEC_SUITE $COMPONENTS
 EOF
 
 # dpkg 架构声明（等价 dpkg --add-architecture arm64 的落盘结果）

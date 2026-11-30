@@ -1,0 +1,13 @@
+cf6f70ac58df581548d0907b3e474bb2717c024e88f8872f857ac16704ae2d03  ./install.sh
+de686053035e9d8f6643721e4bcb96b69942c96a1a553f87a27cf9f6e316624a  ./motoko-lts-2.5-alpine-arm64.json
+4180ec0da577470e64569cc80707682189d8d9b7b79d52c7e16b1dff9c20be1a  ./motoko-lts-2.5-alpine-arm64.tar.xz
+67a176b557513eff448a6d6222f51de9a362800101de92f1f1de519d0cc6a2f1  ./motoko-lts-2.5-alpine-arm64.tar.xz.sha256
+c78ce85bee59384e12ce386850aff25e3701ae73312d2f18ef3fb35ce4d528bf  ./motoko-lts-2.5-debian-arm64.json
+e4dca274ebd37ebfdd778d44ba5f14b50005880e496fe9c9c1b3414b7391a972  ./motoko-lts-2.5-debian-arm64.tar.xz
+33739f7049e4ca2fa6a5b1739724f8f35608e666fcb33bd86f271298b8c4e9ae  ./motoko-lts-2.5-debian-arm64.tar.xz.sha256
+5a699a88c55753ca3e7c9d4cb4843709969b3483b6b9bde89ba5cfec6be10b0d  ./motoko-lts-2.5-ubuntu-arm64.json
+eff3d646b3eb7c915cba07e5881f6fed5cb676c8be46b01c9d516f1bb24f9a28  ./motoko-lts-2.5-ubuntu-arm64.tar.xz
+d682228c38074e3a9caef2434d34c264d07153740e2148c095235cd8ca948de4  ./motoko-lts-2.5-ubuntu-arm64.tar.xz.sha256
+b6af8fcb472e57483abc5281ef6f97263d471e6ffd81246d77796c096b5c97f8  ./RELEASE.md
+0023bebe4c9dbfe964fe2287d80d682f13b507f814e538f340856839f63f3c34  ./termux-launcher.sh
+b33b45812a78fb3ac0a0e85e293012e07f4767e0dda6420e5fe21bab65300c32  ./verify.txt

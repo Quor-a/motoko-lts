@@ -58,6 +58,10 @@ motoko shell
 - Ubuntu/Debian：`/bin/sh` 仍是 dash；bash 来自各自仓库；`bind -f` 与 bash-completion 路径一致。
 - Alpine：`/bin/sh` 是 busybox ash；bash 是 Alpine 的 musl 包（5.2.26），bash-completion 来自 Alpine 仓库；函数与别名同样生效。
 
+## 软件源一致性
+
+`motoko pkg status` 和 `motoko shell` 会读取 `/etc/os-release` 的 `VERSION_CODENAME`，逐行比对 apt 源的套件（允许 `-updates` / `-security` / `-backports`）。Debian 底座曾把套件写成 Ubuntu 的 `noble`，导致 `apt update` 全部 404，2.5 已修复并在自检里加了这道闸。
+
 ## 作业与历史
 
 提示符在 `jobs -rp` 非空时追加青色 `[&N]`（`MOTOKO_PROMPT_JOBS=0` 关闭），只看运行中的作业，不打扰已停止的。历史默认带 `%F %T` 时间戳，`histgrep <词>` 或 `hg <词>` 直接在当前会话历史里做大小写不敏感搜索；`j` 是 `jobs -l` 的别名。
