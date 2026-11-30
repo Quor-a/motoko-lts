@@ -133,7 +133,7 @@ if ! shopt -oq posix; then
     case "${COMP_WORDS[1]}" in
       pkg)
         if [ "$COMP_CWORD" -eq 2 ]; then
-          COMPREPLY=( $(compgen -W "update upgrade install remove purge search info installed names list status fix clean autoremove mirror" -- "$cur") )
+          COMPREPLY=( $(compgen -W "update upgrade install remove purge search info installed names reindex list status fix clean autoremove mirror" -- "$cur") )
         elif [ "$COMP_CWORD" -ge 3 ]; then
           case "${COMP_WORDS[2]}" in
             install|remove|purge|info|show|search|names)

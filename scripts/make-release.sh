@@ -37,10 +37,15 @@ cat > "$OUT/RELEASE.md" <<'REL_EOF'
 | 资产 | 底座 | shell | 包管理 | 压缩体积 |
 |---|---|---|---|---|
 | `motoko-lts-@VER@-ubuntu-arm64.tar.xz` | Ubuntu 24.04.5 LTS (noble) | bash 5.2 + dash（/bin/sh） | apt / dpkg | 36.7 MB |
-| `motoko-lts-@VER@-debian-arm64.tar.xz` | Debian 12 (bookworm) | bash 5.2 + dash（/bin/sh） | apt / dpkg | 39.9 MB |
+| `motoko-lts-@VER@-debian-arm64.tar.xz` | Debian 12 (bookworm) | bash 5.2 + dash（/bin/sh） | apt / dpkg | 40.0 MB |
 | `motoko-lts-@VER@-alpine-arm64.tar.xz` | Alpine 3.20 | bash 5.2（apk 原生包）+ busybox ash（/bin/sh） | apk | 8.7 MB |
 
 **本版本不内置开发工具链**（无 gcc/g++/make/gdb/python3），需要时用各自包管理器装（apt 或 apk）。
+
+**2.3 索引自维护**
+- `motoko pkg update` / `upgrade` 在软件源刷新后自动重建 `/usr/lib/motoko/pkg-names.txt`，补全不会停留在旧包名。
+- 新增 `motoko pkg reindex` 手工重建索引；失败保留旧索引，不影响包管理。
+- 索引查询与重建统一 `LC_ALL=C`（纯 ASCII 包名），规避 C.UTF-8 下大索引触发的 glibc malloc 崩溃。
 
 **2.2 包名补全与 extract**
 - 新增 `motoko extract <压缩包> [目录]`：tar/tar.gz/tar.xz/tar.bz2/tar.zst/zip/7z/gz/xz/bz2，非交互脚本可用。

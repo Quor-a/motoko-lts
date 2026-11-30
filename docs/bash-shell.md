@@ -57,3 +57,7 @@ motoko shell
 
 - Ubuntu/Debian：`/bin/sh` 仍是 dash；bash 来自各自仓库；`bind -f` 与 bash-completion 路径一致。
 - Alpine：`/bin/sh` 是 busybox ash；bash 是 Alpine 的 musl 包（5.2.26），bash-completion 来自 Alpine 仓库；函数与别名同样生效。
+
+## 包名索引的维护
+
+`/usr/lib/motoko/pkg-names.txt` 是构建期快照，`motoko pkg update` / `upgrade` 会自动重建它（apt 用 `apt-cache pkgnames`，Alpine 用 `apk list --available`），也可以单独跑 `motoko pkg reindex`。重建走临时文件后原子替换，失败时旧索引保持可用。查询与重建都固定 `LC_ALL=C`，因为索引是纯 ASCII，而 `C.UTF-8` 在部分 rootfs 上读取大文件会触发 glibc 的 double free。

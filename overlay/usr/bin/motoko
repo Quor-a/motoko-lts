@@ -7,7 +7,7 @@ CONF=/etc/motoko/motoko.conf
 ESSENTIALS=/usr/lib/motoko/command-essentials.txt
 MANIFEST=/usr/lib/motoko/command-manifest.txt
 
-NAME="Motoko LTS"; VERSION="2.2"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
+NAME="Motoko LTS"; VERSION="2.3"; BASE="Ubuntu 24.04.5 LTS (noble)"; ARCH="arm64"; PM="apt"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF" && NAME="$MOTOKO_NAME" VERSION="$MOTOKO_VERSION" \
   BASE="$MOTOKO_BASE_NAME $MOTOKO_BASE_VERSION LTS ($MOTOKO_BASE_CODENAME)" ARCH="$MOTOKO_ARCH" PM="${MOTOKO_PM:-apt}"
@@ -44,11 +44,36 @@ cmd_info() {
 
 cmd_version() { echo "$NAME $VERSION ($ARCH, base $BASE)"; }
 
+
+__motoko_reindex() {
+  local out=/usr/lib/motoko/pkg-names.txt
+  local tmp="$out.tmp.$$" n=0 old=0
+  mkdir -p /usr/lib/motoko || return 1
+  [ -r "$out" ] && old=$(LC_ALL=C grep -c '' "$out" 2>/dev/null || true)
+  if [ "$PM" = apk ]; then
+    apk update >/dev/null 2>&1
+    apk list --available 2>/dev/null | LC_ALL=C awk '{print $1}' \
+      | LC_ALL=C sed -E 's/-[0-9][^ ]*$//' | LC_ALL=C sort -u > "$tmp"
+  else
+    apt-get update >/dev/null 2>&1
+    LC_ALL=C apt-cache pkgnames 2>/dev/null | LC_ALL=C sort -u > "$tmp"
+  fi
+  n=$(LC_ALL=C grep -c '' "$tmp" 2>/dev/null || true)
+  if [ "${n:-0}" -gt 0 ] && { [ "${old:-0}" -eq 0 ] || [ $((n * 2)) -ge "${old:-0}" ]; }; then
+    mv -f "$tmp" "$out"; chmod 644 "$out"
+    echo "包名索引已刷新：$n 条"
+  else
+    rm -f "$tmp"
+    echo "包名索引刷新失败（新索引 ${n:-0} 条，旧索引 ${old:-0} 条），保留旧索引" >&2
+    return 1
+  fi
+}
+
 cmd_pkg_apk() {
   local sub="${1:-}"; shift || true
   case "$sub" in
-    update)  apk update "$@" ;;
-    upgrade) apk update && apk upgrade -U "$@" ;;
+    update)  apk update "$@" && __motoko_reindex ;;
+    upgrade) apk update && __motoko_reindex && apk upgrade -U "$@" ;;
     install) apk add "$@" ;;
     remove|purge) apk del "$@" ;;
     search)  apk search "$@" ;;
@@ -62,6 +87,7 @@ cmd_pkg_apk() {
               apk list --available 2>/dev/null | awk '{print $1}' \
                 | sed -E 's/-[0-9][^ ]*$//' | grep -E "^${pfx:-.}" | sort -u | head -200
             fi ;;
+    reindex) __motoko_reindex ;;
     status)
       echo "${c_bold}包管理状态（apk / Alpine）${c_off}"
       echo "  已装包     : $(apk list -I 2>/dev/null | wc -l | tr -d ' ')"
@@ -72,7 +98,7 @@ cmd_pkg_apk() {
     clean)   rm -rf /var/cache/apk/*; echo "已清理 apk 缓存" ;;
     autoremove) echo "apk 无 autoremove；可用 motoko pkg list 查看后 apk del 手工移除" ;;
     mirror)  echo "${c_bold}软件源${c_off}"; grep -hvE '^#|^$' /etc/apk/repositories 2>/dev/null ;;
-    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|status|fix|clean|mirror|list}" ;;
+    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|reindex|status|fix|clean|mirror|list}" ;;
     *)       apk "$sub" "$@" ;;
   esac
 }
@@ -81,8 +107,8 @@ cmd_pkg() {
   [ "$PM" = apk ] && { cmd_pkg_apk "$@"; return; }
   local sub="${1:-}"; shift || true
   case "$sub" in
-    update)  apt-get update "$@" ;;
-    upgrade) apt-get update && apt-get full-upgrade -y ;;
+    update)  apt-get update "$@" && __motoko_reindex ;;
+    upgrade) apt-get update && __motoko_reindex && apt-get full-upgrade -y ;;
     install|remove|purge|search|show|list)
              apt-get "$sub" "$@" ;;
     info)    [ -n "${1:-}" ] || { echo "用法: motoko pkg info <包名>" >&2; return 1; }
@@ -95,6 +121,7 @@ cmd_pkg() {
              else
                apt-cache pkgnames "$pfx" 2>/dev/null | sort | head -200
              fi ;;
+    reindex) __motoko_reindex ;;
     status)
       echo "${c_bold}包管理状态${c_off}"
       local n
@@ -117,7 +144,7 @@ cmd_pkg() {
     mirror)
       echo "${c_bold}软件源${c_off}"
       grep -hvE '^#|^$' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null ;;
-    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|status|fix|clean|autoremove|mirror|list}" ;;
+    ""|help) echo "用法: motoko pkg {update|upgrade|install <包>…|remove <包>…|search <词>|info <包>|installed|names [前缀]|reindex|status|fix|clean|autoremove|mirror|list}" ;;
     *)       apt-get "$sub" "$@" ;;
   esac
 }

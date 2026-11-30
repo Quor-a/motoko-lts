@@ -1,0 +1,13 @@
+{
+  "name": "Motoko LTS",
+  "version": "2.3",
+  "arch": "arm64",
+  "base": "Ubuntu 12 LTS (noble)",
+  "format": "motoko-lts-2.3-debian-arm64.tar.xz (proot 可直接运行，无需 root)",
+  "file": "motoko-lts-2.3-debian-arm64.tar.xz",
+  "bytes": 39966956,
+  "sha256": "7415a348549879bf0057dd257fbe96755f2a53d489a4673e63f2dc80d3c0cf07",
+  "commands": 592,
+  "packages": 195,
+  "built_at": "2026-11-30T02:34:05Z"
+}
