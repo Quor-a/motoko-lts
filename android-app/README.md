@@ -47,6 +47,19 @@ ANDROID_SDK_ROOT=$HOME/android-sdk JAVA_HOME=/path/to/jdk17 ./build-apk.sh
 
 产物：`build/motoko-lts-app-debug.apk`。
 
+当前版本：versionCode 4，versionName 3.0.1。
+
+## 模拟器实测（2026-11-30）
+
+在 x86_64 Android 10（API 28）软件模拟器上安装并启动，修复了两个问题：
+
+1. `classes.dex` 原来打进 `dex/classes.dex`，Android 只认 APK 根目录的 `classes.dex`，会报 `INSTALL_FAILED_INVALID_APK: code is missing`；已改为根目录。
+2. 升级安装时 `proot/` 已存在就不会覆盖，导致旧 PRoot 被继续使用；现在按 `PROOT_VERSION` 清理重装。
+
+已通过：APK 安装、Activity 启动、首次解包、命令控制台点击、`/sdcard` 权限流程。
+
+模拟器是 x86_64，无法执行 APK 里的 arm64 PRoot；PRoot 5.1.107 的 x86_64 分支在 Android 模拟器上执行非 bionic 子进程会触发 `IS_IN_SYSENTER` 断言。因此 arm64 真机上的 PRoot 执行仍需真机验收。
+
 ## 当前能力与限制
 
 - 已实现：首次解包、PRoot 启动、命令执行、输出滚动、外置存储 `/sdcard` 绑定。

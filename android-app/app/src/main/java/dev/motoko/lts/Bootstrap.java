@@ -14,6 +14,7 @@ import java.util.zip.GZIPInputStream;
 public final class Bootstrap {
     private static final String TAG = "MotokoBootstrap";
     public static final String ROOTFS_VERSION = "3.0";
+    private static final String PROOT_VERSION = "3.0";
 
     public final File base, rootfs, prootDir, tmp;
     private final Context ctx;
@@ -59,6 +60,12 @@ public final class Bootstrap {
 
     private void installProot(Progress p) throws IOException {
         p.onStep("安装 proot 运行层…");
+        File stamp = new File(prootDir, ".version");
+        String have = stamp.isFile() ? readText(stamp).trim() : "";
+        if (!PROOT_VERSION.equals(have)) {
+            // APK upgrades may ship a different proot; never keep the old binary.
+            deleteTree(prootDir);
+        }
         prootDir.mkdirs();
         new File(prootDir, "lib").mkdirs();
         copyAsset("proot/proot", new File(prootDir, "proot"), 0700);
@@ -67,6 +74,7 @@ public final class Bootstrap {
         copyAsset("proot/lib/libandroid-shmem.so", new File(prootDir, "lib/libandroid-shmem.so"), 0700);
         chmod(new File(prootDir, "proot"), 0700);
         chmod(new File(prootDir, "loader"), 0700);
+        writeText(stamp, PROOT_VERSION);
     }
 
     private void copyAsset(String name, File out, int mode) throws IOException {
@@ -82,6 +90,14 @@ public final class Bootstrap {
 
     private static void chmod(File f, int mode) {
         try { Os.chmod(f.getAbsolutePath(), mode); } catch (Exception ignored) {}
+    }
+
+    private static String readText(File f) throws IOException {
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] b = new byte[(int) Math.min(f.length(), 4096)];
+            int n = in.read(b);
+            return n <= 0 ? "" : new String(b, 0, n, "UTF-8");
+        }
     }
 
     private static void writeText(File f, String s) throws IOException {

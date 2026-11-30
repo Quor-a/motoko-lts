@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 SDK="${ANDROID_SDK_ROOT:-/home/user/android-sdk}"
 BT="$SDK/build-tools/34.0.0"
 AJ="$SDK/platforms/android-34/android.jar"
-JAVA_HOME="${JAVA_HOME:-/tmp/jdk-17.0.12+7}"
+JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}"
 OUT="$ROOT/build"
 APK="$OUT/motoko-lts-app-debug.apk"
 
@@ -25,7 +25,7 @@ mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res"
   $(find "$OUT/classes" -name '*.class') "$ROOT/libs/xz-1.9.jar"
 
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
-(cd "$OUT" && zip -q unsigned.apk dex/classes.dex)
+(cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex)
 
 KS="$ROOT/debug.keystore"
 if [ ! -f "$KS" ]; then
