@@ -2498,6 +2498,7 @@ static void load(const char *path, int argc, char **argv) {
         snprintf(c->cwd, sizeof(c->cwd), "%s", cwd && cwd[0] == '/' ? cwd : "/");
     }
     t->pid = 1; t->ppid = 0; t->state = 0;
+    c->umask = 022;
     c->pid = 1; c->ppid = 0;
     int rc = space_load(c, path, argc, argv, environ);
     if (rc != 0) { fprintf(stderr, "mk: cannot load %s (%d)\n", path, rc); _exit(127); }

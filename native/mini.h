@@ -35,6 +35,7 @@ typedef struct {
     int of;
     int exit_code;
     int pid, ppid;
+    int umask;
     uint64_t img_entry, img_base, img_ibase;
     int img_fix_pending;
 } cpu;

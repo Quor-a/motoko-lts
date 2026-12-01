@@ -12,6 +12,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/sysmacros.h>
+#include <sys/types.h>
 #include <sys/time.h>
 #include <sys/utsname.h>
 #include <sys/sysmacros.h>
@@ -209,6 +211,7 @@ static int do_openat(cpu *c, int dirfd, const char *guest,
      * forwarded. The directory check is done with fstat below. */
     int want_dir = (flags & 0x10000) != 0;
     int hflags = flags & ~0x10000 & ~0x8000;
+    if (flags & O_CREAT) mode &= ~(mode_t)c->umask;
     const char *dev = dev_lookup(norm);
     if (getenv("MK_OPEN_DEBUG")) fprintf(stderr, "  norm=%s dev=%s err=%d\n", norm, dev ? dev : "-", e);
     if (dev) {
@@ -1253,6 +1256,89 @@ static int mk_syscall_inner(cpu *c) {
                     if ((uint64_t)n < len) break;
                 }
                 set_reg(c, 0, total);
+                return 0;
+            }
+            if (nr == 235) { /* utimes(path, timeval[2]) */
+                uint64_t pathva = reg(c, 7), tva = reg(c, 6);
+                char name[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (guest_path_at(c, AT_FDCWD, name, host, sizeof(host)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENOENT); return 0;
+                }
+                int e = secure_host_path(c, host, 1, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                struct timeval tv[2];
+                struct timeval *tvp = NULL;
+                if (tva) {
+                    uint8_t *p = guest_ptr(c, tva, 32);
+                    if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                    memcpy(tv, p, 32);
+                    tvp = tv;
+                }
+                int r = utimes(real, tvp);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 261) { /* futimesat */
+                int dirfd = (int)reg(c, 7);
+                uint64_t pathva = reg(c, 6), tva = reg(c, 2);
+                char name[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (guest_path_at(c, dirfd, name, host, sizeof(host)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENOENT); return 0;
+                }
+                int e = secure_host_path(c, host, 1, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                struct timeval tv[2];
+                struct timeval *tvp = NULL;
+                if (tva) {
+                    uint8_t *p = guest_ptr(c, tva, 32);
+                    if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                    memcpy(tv, p, 32);
+                    tvp = tv;
+                }
+                int r = utimes(real, tvp);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 280) { /* utimensat */
+                int dirfd = (int)reg(c, 7);
+                uint64_t pathva = reg(c, 6), tva = reg(c, 2);
+                int uflags = (int)reg(c, 10);
+                char name[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (guest_path_at(c, dirfd, name, host, sizeof(host)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENOENT); return 0;
+                }
+                int e = secure_host_path(c, host, (uflags & AT_SYMLINK_NOFOLLOW) ? 0 : 1,
+                                         real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                struct timespec ts[2];
+                struct timespec *tsp = NULL;
+                if (tva) {
+                    uint8_t *p = guest_ptr(c, tva, 32);
+                    if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                    int64_t v[4];
+                    memcpy(v, p, 32);
+                    ts[0].tv_sec = (time_t)v[0]; ts[0].tv_nsec = (long)v[1];
+                    ts[1].tv_sec = (time_t)v[2]; ts[1].tv_nsec = (long)v[3];
+                    tsp = ts;
+                }
+                int r = utimensat(AT_FDCWD, real, tsp, 0);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 95) { /* umask: per-task, defaults to 022 */
+                uint64_t m = reg(c, 7);
+                int old = c->umask;
+                c->umask = (int)(m & 0777);
+                set_reg(c, 0, (uint64_t)old);
                 return 0;
             }
             if (nr == 16) { set_reg(c, 0, (uint64_t)-ENOTTY); return 0; } /* ioctl */
