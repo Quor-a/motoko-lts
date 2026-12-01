@@ -213,14 +213,18 @@ static int load_elf(a64cpu *c, const char *path) {
     c->heap = mmap(NULL, c->heap_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (c->heap == MAP_FAILED) c->heap = NULL;
     c->stack_base = 0x00007fffff000000ULL;
-    c->sp = c->stack_base + STACK_SIZE - 64;
+    c->sp = c->stack_base + STACK_SIZE - 128;
     memset(c->stack, 0, STACK_SIZE);
     /* Linux-shaped initial stack: argc=1, argv[0]=NULL, argv[1]=NULL, envp[0]=NULL. */
-    uint64_t *st = (uint64_t *)(c->stack + STACK_SIZE - 64);
-    st[0] = 1;
-    st[1] = 0;
-    st[2] = 0;
-    st[3] = 0;
+    uint64_t *st = (uint64_t *)(c->stack + STACK_SIZE - 128);
+    st[0] = 1;      /* argc */
+    st[1] = 0;      /* argv[0] */
+    st[2] = 0;      /* argv[1] */
+    st[3] = 0;      /* envp[0] */
+    st[4] = 6;      /* AT_PAGESZ */
+    st[5] = 4096;
+    st[6] = 0;      /* AT_NULL */
+    st[7] = 0;
     return 0;
 }
 
@@ -643,6 +647,26 @@ static int step(a64cpu *c) {
         c->x[rd] = r;
         return 0;
     }
+    if ((insn & 0x7ffffc00U) == 0x5ac00000U) { /* rbit */
+        int sf = (insn >> 31) & 1;
+        int rn = (insn >> 5) & 31, rd = insn & 31;
+        uint64_t a = c->x[rn], r = 0;
+        int n = sf ? 64 : 32;
+        for (int i = 0; i < n; i++) if (a & (1ULL << i)) r |= 1ULL << (n - 1 - i);
+        c->x[rd] = r;
+        return 0;
+    }
+    if ((insn & 0x7ffffc00U) == 0x5ac01000U) { /* clz */
+        int sf = (insn >> 31) & 1;
+        int rn = (insn >> 5) & 31, rd = insn & 31;
+        uint64_t a = c->x[rn];
+        int n = sf ? 64 : 32;
+        int z = 0;
+        if (!sf) a &= 0xffffffffULL;
+        while (z < n && ((a >> (n - 1 - z)) & 1) == 0) z++;
+        c->x[rd] = (uint64_t)z;
+        return 0;
+    }
     if ((insn & 0x7fe00000U) == 0x1ac00000U) { /* lslv/lsrv/asrv/rorv */
         int sf = (insn >> 31) & 1;
         int op = (insn >> 10) & 3;
@@ -664,6 +688,7 @@ static int step(a64cpu *c) {
         int sf = (insn >> 31) & 1;
         int opc = (insn >> 29) & 3;
         int shift = (insn >> 22) & 3;
+        int inv = (insn >> 21) & 1;
         int amount = (insn >> 10) & 0x3f;
         if (!sf) amount &= 31;
         int rn = (insn >> 5) & 31, rd = insn & 31, rm = (insn >> 16) & 31;
@@ -674,6 +699,8 @@ static int step(a64cpu *c) {
         else if (shift == 1) b >>= amount;
         else if (shift == 2) b = (uint64_t)((int64_t)b >> amount);
         else b = ror64(b, amount);
+        if (inv) b = ~b;
+        if (!sf) b &= 0xffffffffULL;
         uint64_t r = (opc == 0) ? (a & b) : (opc == 1) ? (a | b) : (a ^ b);
         if (!sf) r &= 0xffffffffULL;
         if (opc == 3) {
