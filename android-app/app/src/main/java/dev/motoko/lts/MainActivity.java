@@ -498,7 +498,7 @@ public class MainActivity extends Activity {
     private void boot() {
         boolean first = !bs.isReady();
         String arch = System.getProperty("os.arch");
-        appendLine(green("MoAgent 5.5.1"));
+        appendLine(green("MoAgent 5.5.2"));
         appendLine(dim("terminal agent · Motoko LTS 1.0 · " + arch + " · proot"));
         appendLine(dim("vm: 输入 vm 启动真实 Linux 内核 · vm x86_64 切换目标"));
         appendLine("");

@@ -17,6 +17,7 @@ public final class Bootstrap {
     public static final String ROOTFS_VERSION = "5.7";
     private static final String PROOT_VERSION = "5.0";
     private static final String VM_VERSION = "1";
+    private static final String TMUX_VERSION = "3.4-1build1";
 
     public final File base, rootfs, prootDir, tmp, data, security, selinuxfs;
     public final File vmDir, qemuDir;
@@ -54,6 +55,7 @@ public final class Bootstrap {
         if (isReady()) {
             ensureRuntimeDirs();
             installOverlay();
+            installTmux();
             installShims();
             repairShellAndEnvironment();
             rebrandRootfs();
@@ -77,6 +79,7 @@ public final class Bootstrap {
         new File(rootfs, "tmp").mkdirs();
         ensureRuntimeDirs();
         installOverlay();
+        installTmux();
         writeText(marker, ROOTFS_VERSION);
         installShims();
         repairShellAndEnvironment();
@@ -230,10 +233,38 @@ public final class Bootstrap {
      * receive the /data + SELinux layer without deleting user files.
      */
     private void installOverlay() throws IOException {
-        copyAssetTree("motoko-overlay", rootfs, "");
+        copyAssetTree("motoko-overlay", rootfs, "", true);
+    }
+
+    /**
+     * tmux is a larger per-ABI bundle (binary + glibc libraries). Install it
+     * once and reuse it across launches; do not rewrite 6 MB every boot.
+     */
+    private void installTmux() {
+        String abi = isArm() ? "arm64" : "x86_64";
+        File parent = new File(rootfs, "opt/motoko/tmux");
+        File target = new File(parent, abi);
+        File binary = new File(target, "usr/bin/tmux");
+        File marker = new File(base, "tmux.version");
+        try {
+            String have = marker.isFile() ? readText(marker).trim() : "";
+            if (binary.isFile() && TMUX_VERSION.equals(have)) return;
+            deleteTree(target);
+            copyAssetTree("motoko-overlay/opt/motoko/tmux/" + abi, parent, abi);
+            writeText(marker, TMUX_VERSION);
+            Log.i(TAG, "tmux bundle installed for " + abi);
+        } catch (Exception e) {
+            // A missing tmux bundle must not prevent the terminal from starting.
+            Log.w(TAG, "tmux bundle not installed: " + e.getMessage());
+        }
     }
 
     private void copyAssetTree(String assetPath, File outRoot, String rel) throws IOException {
+        copyAssetTree(assetPath, outRoot, rel, false);
+    }
+
+    private void copyAssetTree(String assetPath, File outRoot, String rel, boolean skipTmux) throws IOException {
+        if (skipTmux && rel.startsWith("opt/motoko/tmux")) return;
         AssetManager am = ctx.getAssets();
         String[] kids = am.list(assetPath);
         if (kids == null || kids.length == 0) {
@@ -243,7 +274,7 @@ public final class Bootstrap {
             if (rel.equals("etc/selinux/config") && out.isFile()) return;
             copyAssetForce(assetPath, out, 0644);
             boolean exec = rel.startsWith("usr/bin/") || rel.startsWith("usr/local/bin/")
-                    || rel.startsWith("bin/")
+                    || rel.startsWith("bin/") || rel.startsWith("opt/motoko/tmux/")
                     || (rel.startsWith("usr/lib/motoko/security/") && rel.endsWith(".sh"));
             chmod(out, exec ? 0755 : 0644);
             return;
@@ -251,16 +282,17 @@ public final class Bootstrap {
         for (String kid : kids) {
             String childAsset = assetPath + "/" + kid;
             String childRel = rel.length() == 0 ? kid : rel + "/" + kid;
+            if (skipTmux && childRel.startsWith("opt/motoko/tmux")) continue;
             File child = new File(outRoot, childRel);
             if (am.list(childAsset).length > 0) {
                 child.mkdirs();
-                copyAssetTree(childAsset, outRoot, childRel);
+                copyAssetTree(childAsset, outRoot, childRel, skipTmux);
             } else {
                 child.getParentFile().mkdirs();
                 if (childRel.equals("etc/selinux/config") && child.isFile()) continue;
                 copyAssetForce(childAsset, child, 0644);
                 boolean exec = childRel.startsWith("usr/bin/") || childRel.startsWith("usr/local/bin/")
-                        || childRel.startsWith("bin/")
+                        || childRel.startsWith("bin/") || childRel.startsWith("opt/motoko/tmux/")
                         || (childRel.startsWith("usr/lib/motoko/security/") && childRel.endsWith(".sh"));
                 chmod(child, exec ? 0755 : 0644);
             }
