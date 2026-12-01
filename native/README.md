@@ -4,30 +4,62 @@ This directory is the build-host lab for the staged runtime described in
 `docs/native-runtime-roadmap.md`. It is not installed in the APK and it does not
 replace proot.
 
-`mini` is a deliberately narrow x86_64 interpreter. It loads one static ELF
-`PT_LOAD`, decodes only the instructions used by `tests/hello.S`, and implements
-`write` and `exit` in Motoko's own syscall entry. The guest never executes a host
-syscall and is never `execve`d.
+`mini` is a deliberately narrow x86_64 interpreter. It loads static `ET_EXEC`
+`PT_LOAD` segments, builds a Linux-shaped initial stack, and sends every guest
+`syscall` into Motoko's own syscall entry. The guest is never `execve`d and
+never executes a host syscall directly.
+
+## Milestones
+
+N1 — hand-written static hello:
 
 ```bash
 make
 make run
+# native hello from Motoko interpreter
+# mini: guest exited 0
 ```
 
-Expected:
+N1.5 — initial stack, argv and static musl hello:
 
-```text
-native hello from Motoko interpreter
-mini: guest exited 0
+```bash
+make
+./mini tests/argv.elf                 # exit 1 (argc only)
+./mini tests/argv.elf a b c           # exit 4
+./mini tests/argv_str.elf hello       # prints hello, exit 2
+
+# requires an x86_64 musl toolchain; the ELF is a local test artifact
+musl-gcc -static -O2 -o tests/hello_musl.elf tests/hello_musl.c
+./mini tests/hello_musl.elf
+# musl hello from Motoko interpreter
+# mini: guest exited 0
 ```
 
-Current limits, on purpose:
+The initial stack is 1 MiB. It contains `argc`, `argv`, a NULL-terminated
+`envp`, and an auxv with `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`,
+`AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN` and `AT_PLATFORM`. The `argv`
+pointer is on the guest stack, not in a host-side C array.
 
-- x86_64 host only; no aarch64 backend yet.
-- no libc, no stack initialization, no `mmap`/`brk`/file syscalls.
-- guest image is mapped RWX; W^X and soft-MMU come later.
-- the `write` handler uses the host for output; that is the syscall layer's
-  implementation, not guest code calling the host.
+The current syscall entry implements the calls a static musl startup and
+`puts` need: `read`, `write`, `writev`, `ioctl`, `mprotect`, `brk`,
+`arch_prctl` (`ARCH_SET_FS` / `ARCH_GET_FS`), `set_tid_address`,
+`set_robust_list`, `futex`, `rseq` and `exit`/`exit_group`. `futex` is a
+single-threaded stub: it does not block and it clears a waiting lock so the
+prototype can make progress; it is not a real futex implementation.
 
-The next gate is a Linux-shaped initial stack plus a static musl `hello`, then a
-path-scoped `openat`/`read`.
+## Current limits, on purpose
+
+- x86_64 host and x86_64 guest only; there is no aarch64 backend yet.
+- the instruction decoder is still sparse. It covers the instructions reached
+  by the current tests, not a full x86_64 ISA.
+- the guest image is still mapped RWX. W^X, a soft-MMU and per-guest VMA
+  permissions come with N2/N5.
+- no `openat`/`read` path resolution, no fd table and no real process model.
+- no Android integration. `mini` has only run on the build host; there is no
+  device or emulator result to report, and none should be claimed.
+- the host `write`/`read` implementations stand in for the syscall layer; guest
+  code still cannot call the host kernel itself.
+
+The next gate is N2: a path-scoped `openat`/`read`/`close` table and a
+root-directory mapping, then a static `cat`, `ls` or `echo` that never sees
+Android's real `/data`.

@@ -65,7 +65,28 @@ cd native && make run
 # mini: guest exited 0
 ```
 
-这还不是 libc 可用的运行时：没有初始栈、没有 `brk`/`mmap`/`openat`，映像仍是 RWX。下一道验收是给 guest 构造 Linux 初始栈，跑静态 musl `hello`，再跑只读 `openat`/`read`；`mmtrace` 用来确认 guest 的 syscall 没有绕过 Motoko 入口。
+这还不是 libc 可用的运行时：映像仍是 RWX，没有 `openat`/`read` 的路径层，也没有进程模型。`mmtrace` 用来确认 guest 的 syscall 没有绕过 Motoko 入口。
+
+### N1.5：Linux 初始栈与静态 musl hello（本轮）
+
+已在构建机 x86_64 上补齐第一层 libc 入口：
+
+- 1 MiB guest 栈；`argc`、`argv`、NULL 结尾的 `envp`、auxv（`AT_PHDR`/`AT_PHENT`/`AT_PHNUM`/`AT_PAGESZ`/`AT_BASE`/`AT_ENTRY`/`AT_RANDOM`/`AT_EXECFN`/`AT_PLATFORM`）。
+- 16 MiB 固定 `brk` 区间；`arch_prctl` 的 `ARCH_SET_FS`/`ARCH_GET_FS`；`set_tid_address`、`set_robust_list`、`mprotect`、`rseq`。
+- 单线程 `futex` 桩：不阻塞，清理等待锁；只保证当前单线程原型能继续走，不是真正 futex。
+- `writev`、`read`、`ioctl` 基础入口；`puts` 的 stdio 路径已经能落到 Motoko 的 syscall 入口。
+
+验收结果（全部是构建机结果，不是 Android 真机）：
+
+```text
+./mini tests/hello.elf              native hello from Motoko interpreter, exit 0
+./mini tests/argv.elf               exit 1
+./mini tests/argv.elf a b c         exit 4
+./mini tests/argv_str.elf hello     prints hello, exit 2
+./mini tests/hello_musl.elf         musl hello from Motoko interpreter, exit 0
+```
+
+边界：解释器仍是稀疏 x86_64 解码器，guest 映像仍 RWX，`futex` 不是并发实现，`openat` 还没有路径解析。下一道验收是 N2 的最小 fd 表与 rootfs 路径映射。
 
 ### N2：最小用户态内核
 
@@ -111,4 +132,4 @@ cd native && make run
 
 ## 5. 下一步
 
-先写 N1 的 `native/` 最小目录和第一条指令解码器，目标只跑手写 `_start` 的 hello；不同时接 Android。等它在构建机 x86_64 上稳定，再把同一套 syscall 接口接到 aarch64 qemu。
+N1/N1.5 的构建机 x86_64 验收已经完成。下一步做 N2 的最小 fd 表、`openat`/`read`/`close` 和 rootfs 根目录映射，先让静态 `cat`/`ls` 在 Motoko 自己的路径层里跑通；不同时接 Android。等路径层稳定，再把同一套 syscall 接口接到 aarch64 qemu。

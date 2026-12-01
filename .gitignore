@@ -17,3 +17,6 @@ releases/*/*.tar.zst
 # 原生运行时构建产物
 /native/mini
 /native/tests/hello.elf
+
+# 原生运行时测试 ELF
+/native/tests/*.elf
