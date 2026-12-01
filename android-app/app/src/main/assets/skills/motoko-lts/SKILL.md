@@ -70,7 +70,7 @@ AI 调用的 `terminal_exec` 不是持久 SSH 会话，而是“一次调用 = �
 - `C.UTF-8` 由随 APK 打包的 `/usr/lib/locale/locale-archive` 提供（glibc 2.39 可直接读取，构建机 proot 已验证）；`/usr/local/bin/locale` 是精简的查询辅助脚本（`locale`、`locale -a`），不是完整 localedef 数据库。
 - `/usr/local/bin/uptime` 在 Android 拒绝 `sysinfo()` 时回退读 `/proc/uptime`；`/usr/local/bin/systemctl` 会明确报“Motoko 没有 systemd”，不会伪装成 `0 failed services`。诊断脚本不要假定 systemd。
 
-`tmux 3.4` 已随 APK 按 ABI 打包在 `/opt/motoko/tmux/arm64` 或 `x86_64`，依赖 `libevent_core`、`libsystemd`、`libtinfo`、`libutempter` 一并带在 bundle 内；`/usr/local/bin/tmux` 用 rootfs 自带的 glibc loader 启动它，不需要额外 deb 安装。若 bundle 缺失才回退 `/opt/compat/deb/root/usr/bin/tmux`。tmux 需要真实 PTY，`terminal_exec` 这类非交互调用不适合直接跑全屏会话；在终端页使用。
+`tmux 3.4` 已随 APK 按 ABI 打包在 `/opt/motoko/tmux/arm64` 或 `x86_64`，依赖 `libevent_core`、`libsystemd`、`libtinfo`、`libutempter`、`libgcrypt`、`libgpg-error`、`liblz4`、`liblzma`、`libzstd` 一并带在 bundle 内；`/usr/local/bin/tmux` 用 rootfs 自带的 glibc loader 启动它，不需要额外 deb 安装。若 bundle 缺失才回退 `/opt/compat/deb/root/usr/bin/tmux`。tmux 需要真实 PTY，`terminal_exec` 这类非交互调用不适合直接跑全屏会话；在终端页使用。注意：当前终端页每条命令起一次 proot，tmux server 的生命周期只覆盖同一次 proot 调用；跨两条命令 `list-sessions` 会报无 server，持久 tmux 需要后续的常驻 shell/proot 层。
 
 ### 2.1 在终端里使用 Shizuku（`rish`）
 
