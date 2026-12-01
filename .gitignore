@@ -10,3 +10,6 @@ dist/*.tar.zst
 # Release 资产（走 GitHub Releases，不入 git）
 releases/*/*.tar.xz
 releases/*/*.tar.zst
+
+# 本地诊断工具二进制（源码在 kernel/mmtrace.c）
+/kernel/mmtrace

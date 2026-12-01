@@ -1,0 +1,113 @@
+# Motoko 原生用户态运行时路线
+
+> 参考对象：`mthli/appine` 公开源码，提交 `095afd47195c6bd0a39473e7b3b29a2aca471e72`。
+> Appine 使用 AGPL-3.0-or-later；这里只记录架构判断和 Motoko 自己的实现路线，不复制其代码、数据结构或文件名。
+> 当前产品仍以 proot 为可用路径；原生运行时在 `kernel/` 下并行孵化，未通过验收前不替换 APK 的启动链路。
+
+## 1. Appine 真正做了什么
+
+Appine 不是“更快的 proot”，也不是 QEMU。它把 Linux 用户态放在 Android 应用进程内：
+
+- **单进程**：所有 guest 进程共享一个 Android 进程，避开 phantom process killer。
+- **同 ISA 执行**：ARM64 guest 由 ARM64 解释器 + 同 ISA DBT 执行，不 exec guest ELF，绕开 Android 的 W^X 和 Play 的“下载可执行代码”限制。
+- **用户态内核**：syscall、进程/线程、信号、凭据、VFS、PTY、socket 都由 Rust 层实现；guest 的 `svc` 不直接落到 Android 内核。
+- **soft-MMU**：VMA、页表、COW、TLB 都是软件结构，guest 虚拟地址不等于宿主地址。
+- **终端**：libghostty-vt 只负责 VT 解析和渲染，PTY/line discipline 在用户态内核里。
+
+Motoko 已有的 `mmk` 只完成了其中第一步：解析 ELF、`mmap` 映像、重定位、构造初始栈，然后 `jmp` 到 entry。**guest 的 syscall 仍然直接打到 Android 内核**，所以它不是用户态内核，不能做路径/uid 隔离，也不能解决 W^X 或 Play 限制。这个边界必须继续写清楚，不能因为“能跑 hello”就叫它 Appine 级运行时。
+
+## 2. 现有基线
+
+已确认可用：
+
+- `mmk` 跑静态 `ET_EXEC` 和 static-pie `ET_DYN`；带 `PT_INTERP` 的 ELF 明确拒绝。
+- x86_64 宿主和 aarch64 qemu 下的静态 hello 已跑通。
+- Android x86_64 模拟器里 `motoko kernel test` 已跑通；arm64 真机尚未验证。
+
+新增的开发工具 `kernel/mmtrace.c` 只用于构建机：它 fork 后让子进程 `PTRACE_TRACEME`，再 exec `mmk`，逐条打印 syscall 进入/返回。它不是运行时组件，也不安装进 rootfs。
+
+对 `hello-static` 的实测 syscall 集合：
+
+```text
+1 write, 9 mmap, 10 mprotect, 12 brk, 17 pread64, 63 uname,
+89 readlink, 102 getuid, 104 getgid, 107 geteuid, 108 getegid,
+158 arch_prctl, 218 set_tid_address, 231 exit_group, 257 openat,
+262 newfstatat, 273 set_robust_list, 302 prlimit64, 318 getrandom,
+334 rseq
+```
+
+这组数字就是 N1 的第一张验收表。注意其中一部分来自宿主 glibc 启动 `mmk`，不是 guest 自己发的；正式实现时要把 mmk 自身的启动 syscall 与 guest 的 syscall 分开统计。
+
+## 3. 分阶段目标
+
+### N0：基线与诊断（本轮）
+
+- 记录 `mmk` 能跑什么、不能跑什么。
+- 增加 `mmtrace`，把 guest 真实 syscall 序列抓出来。
+- 不改变 APK 行为，不把诊断工具包装成“内核”。
+
+验收：`mmtrace ./hello-static` 能稳定输出 syscall 序列，`hello-static` 的退出码和输出不变。
+
+### N1：Tier 0 解释器 + syscall 陷阱
+
+目标不是先做完整内核，而是先让 **一条 guest 指令流完全由 Motoko 执行**：
+
+- 取指、解码、执行最小整数指令集（mov/add/sub/cmp/b.cond/ldr/str/adr/svc/ret）。
+- 遇到 `svc`/`syscall` 不直接交给宿主，而是进入 Motoko 的 syscall 入口。
+- 先只实现 `write`、`exit`、`exit_group`、`mmap`、`munmap`、`mprotect`、`brk`。
+- 第一个 guest 是手写 `_start` 的 hello，不依赖 libc；第二个才是静态 musl hello。
+
+验收：
+
+```text
+./motoko-native ./hello-static
+MoKernel cell ok
+```
+
+并且 `mmtrace` 看到的是 Motoko 自己的 syscall 入口，而不是 guest 直接打宿主。
+
+### N2：最小用户态内核
+
+- fd 表、`openat`/`read`/`write`/`close`、`newfstatat` 的最小路径解析。
+- 根目录映射到 Motoko rootfs，guest 看到的 `/` 不是 Android `/`。
+- `brk`/`mmap` 的 VMA 记录；先不做 COW。
+- `uname`、`getuid`、`geteuid` 等身份 syscall 返回 Motoko 自己的值。
+
+验收：静态 `cat`、`ls`、`echo` 能跑；路径不会泄漏到 Android 的真实 `/data`。
+
+### N3：进程、线程、信号、PTY
+
+- fork/clone、等待、退出状态、信号队列。
+- 线程和 futex 的最小实现。
+- PTY master/slave、termios、前台进程组；终端页不再“每条命令起一次 proot”。
+- 这一步才解决 tmux server 跨命令存活的问题。
+
+验收：交互 shell 能在同一个常驻运行时里连续执行命令，`tmux` server 在两条命令之间仍存在。
+
+### N4：VFS 与持久化
+
+- inode 表、目录项、权限位、符号链接、硬链接策略。
+- 不要求先上 SQLite；Motoko 可以先用自己的包存储格式，后续再替换。
+- `/proc`、`/dev`、`/sys` 只提供 guest 真正需要的只读视图，不伪装完整内核。
+
+验收：包管理、`/workspace`、`/data` 在原生运行时下仍然工作。
+
+### N5：DBT 与 Android 集成
+
+- 同 ISA 翻译块、W^X code cache、代码失效。
+- aarch64 与 x86_64 两套后端；aarch64 是 Android 主目标，x86_64 用于构建机回归。
+- Kotlin 外壳只通过 JNI 调运行时，不把路径/权限逻辑散在 Activity 里。
+
+验收：静态 Go/Node 级程序行为正确；再谈性能倍数。没有真机数据前不写“接近原生”。
+
+## 4. 本阶段不做的事
+
+- 不复制 Appine 的源码、模块名、结构体或测试。
+- 不把 `mmk` 直接执行说成“用户态内核”。
+- 不先做 ptrace syscall broker 当最终产品；ptrace 只用于诊断，性能和 Android 权限都不可靠。
+- 不在 N1 就追求 JIT；先把解释器和 syscall 边界跑通。
+- 不删除 proot。原生运行时通过验收前，APK 仍以 proot 启动。
+
+## 5. 下一步
+
+先写 N1 的 `native/` 最小目录和第一条指令解码器，目标只跑手写 `_start` 的 hello；不同时接 Android。等它在构建机 x86_64 上稳定，再把同一套 syscall 接口接到 aarch64 qemu。

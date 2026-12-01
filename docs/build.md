@@ -69,6 +69,17 @@ $CC -O2 -static -no-pie -o hello-arm64-exec hello_static.c
 
 arm64 的 `mmk` 固定在高地址（0x100000000），避免和测试/业务 ET_EXEC（通常 0x400000）冲突。
 
+## MoKernel syscall trace (development only)
+
+`mmtrace` runs `mmk <guest>` under ptrace on the build host and logs every syscall
+entry/exit. It is not installed in the rootfs and is not a runtime component.
+
+```bash
+cd kernel
+gcc -O2 -static -o mmtrace mmtrace.c
+./mmtrace ./hello-static
+```
+
 ## glibc 兼容树
 
 ```text
