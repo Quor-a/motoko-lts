@@ -37,6 +37,22 @@ motoko help kernel
 motoko help shell
 ```
 
+## 2.1 完成判定（避免刷屏和死循环）
+
+- `find`、`ls`、`search` 只是定位，不是任务完成。
+- 找到候选文件后，下一条工具调用必须是安装、读取、运行或验证；不要换关键词继续搜同一目录。
+- 本地 `.deb` 集合一次安装，不要逐个文件反复试：
+
+```sh
+motoko compat deb install /root/debs   # 目录下所有 .deb 一次装完
+motoko compat deb list
+motoko compat deb run python3.12 --version
+```
+
+- 安装后必须验证：`motoko compat deb list` / `info`，或直接运行目标命令。
+- 如果连续两轮只得到相同目录列表或相同输出，停止搜索；报告缺少的依赖，或执行下一步真实操作。
+- 工具已经给出答案时立即结束本轮，不要为了“更完整”继续调用。
+
 ## 3. 原生包（.mpk）
 
 ```sh
@@ -53,7 +69,9 @@ motoko pkg remove demo
 deb（Ubuntu/Debian 兼容域，挂到 `/opt/compat/deb/root`）：
 
 ```sh
-motoko compat deb install /root/demo.deb
+motoko compat deb install /root/demo.deb          # 单包
+motoko compat deb install /root/a.deb /root/b.deb  # 多包，一次调用
+motoko compat deb install /root/debs               # 整个目录，一次装完
 motoko compat deb list
 motoko compat deb info demo
 motoko compat deb run demo
@@ -82,6 +100,8 @@ motoko compat glibc run /root/hello
 - 原生包优先 `motoko pkg`；`.deb`/`.apk` 只在兼容域安装，不改变 `/etc/os-release`、`msh`、`motoko pkg`。
 - 兼容层不联网。`apt`/`dpkg`/`apk` 只处理本地文件；需要下载时用 `curl` 先取到 `/root`。
 - 装完必须用对应 `list`/`info` 验证；失败时读完整错误，不要编造成功。
+- 多包依赖同一目录时，先批量装库包再装主包；批量安装会继续尝试后续文件并汇总成功/失败，不会在第一个失败处停住。
+- 架构要匹配：arm64 设备只装 `arm64`/`all`，x86_64 设备只装 `amd64`/`all`。
 
 ## 5. 多命令兼容入口
 

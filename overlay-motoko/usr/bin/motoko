@@ -320,16 +320,25 @@ motoko_compat_deb_install() {
   [ -f "$src" ] || { bad "找不到 .deb：$src"; return 1; }
   tmp=$(mktemp -d) || return 1
   ar_extract "$src" "$tmp" || { rm -rf "$tmp"; bad "不是有效的 .deb（ar 容器解析失败）"; return 1; }
-  data=$(ls "$tmp"/data.tar.* 2>/dev/null | head -1)
-  ctl=$(ls "$tmp"/control.tar.* 2>/dev/null | head -1)
-  [ -n "$data" ] || { rm -rf "$tmp"; bad ".deb 缺少 data.tar"; return 1; }
+  # Do not use ls/stat here: on some proot kernels statx returns ENOENT for
+  # files just written, while open/read still works. Try known ar member names.
+  ctl=""
+  mkdir -p "$tmp/control"
+  for n in control.tar control.tar.gz control.tar.xz control.tar.zst control.tar.bz2; do
+    if extract_tar "$tmp/$n" "$tmp/control" 2>/dev/null; then ctl="$tmp/$n"; break; fi
+  done
   if [ -n "$ctl" ]; then
-    mkdir -p "$tmp/control"; extract_tar "$ctl" "$tmp/control" 2>/dev/null || true
     pkg=$(sed -n 's/^Package: *//p' "$tmp/control/control" 2>/dev/null | head -1)
     ver=$(sed -n 's/^Version: *//p' "$tmp/control/control" 2>/dev/null | head -1)
     arch=$(sed -n 's/^Architecture: *//p' "$tmp/control/control" 2>/dev/null | head -1)
     depends=$(sed -n 's/^Depends: *//p' "$tmp/control/control" 2>/dev/null | head -1)
   fi
+  data=""
+  mkdir -p "$root"
+  for n in data.tar data.tar.gz data.tar.xz data.tar.zst data.tar.bz2; do
+    if extract_tar "$tmp/$n" "$root" 2>/dev/null; then data="$tmp/$n"; break; fi
+  done
+  [ -n "$data" ] || { rm -rf "$tmp"; bad ".deb 缺少可解包的 data.tar"; return 1; }
   case "$arch" in
     amd64|x86_64) want=x86_64 ;;
     arm64|aarch64) want=aarch64 ;;
@@ -453,7 +462,7 @@ cmd_compat() {
       echo "  Alpine          : apk 文件安装域 $COMPAT/apk/root"
       echo "  glibc 运行库    : $(glibc_root)（$(glibc_arch)）"
       echo "  规则            : 兼容层只加载外部格式，不改变 /etc/os-release、msh、motoko pkg"
-      echo "  命令            : motoko compat deb install <file.deb>"
+      echo "  命令            : motoko compat deb install <file.deb|目录>"
       echo "                    motoko compat deb run <命令> [参数]"
       echo "                    motoko compat glibc run <二进制> [参数]"
       echo "                    motoko compat glibc status|selftest"
@@ -462,7 +471,22 @@ cmd_compat() {
     deb)
       shift
       case "${1:-}" in
-        install) shift; [ $# -gt 0 ] || { echo "用法：motoko compat deb install <.deb>"; return 1; }; local f; for f in "$@"; do motoko_compat_deb_install "$f" || return 1; done ;;
+        install)
+          shift
+          [ $# -gt 0 ] || { echo "用法：motoko compat deb install <.deb|目录> [...]"; return 1; }
+          local f d okn=0 failn=0
+          for f in "$@"; do
+            if [ -d "$f" ]; then
+              for d in "$f"/*.deb "$f"/*.DEB; do
+                [ -e "$d" ] || continue
+                if motoko_compat_deb_install "$d"; then okn=$((okn+1)); else failn=$((failn+1)); fi
+              done
+            else
+              if motoko_compat_deb_install "$f"; then okn=$((okn+1)); else failn=$((failn+1)); fi
+            fi
+          done
+          echo "deb 批量安装：成功 $okn，失败 $failn"
+          [ "$failn" -eq 0 ] || return 1 ;;
         run|exec) shift; motoko_compat_deb_run "$@" ;;
         info|status) shift; motoko_compat_deb_info "$@" ;;
         remove|uninstall|purge) shift; motoko_compat_deb_remove "$@" ;;
@@ -547,7 +571,7 @@ HELP
 motoko compat — 外部格式兼容层（不改变 Motoko 系统身份）
   motoko compat status                         查看兼容层与路径
   motoko compat path [deb|apk|glibc|all]       输出兼容 PATH
-  motoko compat deb install <file.deb>         安装 deb 到 /opt/compat/deb/root
+  motoko compat deb install <file.deb|目录>    安装 deb（支持多文件/目录）到 /opt/compat/deb/root
   motoko compat deb list                       列出 deb
   motoko compat deb info <包>                  查看 deb
   motoko compat deb remove <包>                移除 deb

@@ -78,7 +78,9 @@ public class ChatActivity extends Activity {
     private volatile boolean stopped;
     private int step;
     private String lastToolSignature = "";
+    private String lastToolDigest = "";
     private int repeatedRounds;
+    private int stagnantRounds;
     private int failedRounds;
     private boolean nudged;
     private String actionHint;
@@ -403,7 +405,9 @@ public class ChatActivity extends Activity {
         stopped = false;
         step = 0;
         lastToolSignature = "";
+        lastToolDigest = "";
         repeatedRounds = 0;
+        stagnantRounds = 0;
         failedRounds = 0;
         nudged = false;
         actionHint = null;
@@ -551,6 +555,7 @@ public class ChatActivity extends Activity {
         else { lastToolSignature = signature; repeatedRounds = 0; }
         new Thread(() -> {
             boolean anyToolOk = false;
+            StringBuilder resultDigest = new StringBuilder();
             for (AiClient.ToolCall call : calls) {
                 if (stopped) break;
                 String id = call.id == null || call.id.length() == 0
@@ -571,11 +576,15 @@ public class ChatActivity extends Activity {
                 if (r.ok) anyToolOk = true;
                 if (r.file != null) tm.attachments.add(r.file);
                 if (body.length() == 0 && r.file != null) tm.content = "已生成附件：" + r.file.name;
+                resultDigest.append(call.name).append('\n').append(tm.content).append('\n');
                 final ChatMessage update = tm;
                 runOnUiThread(() -> { updateToolCard(update); scrollBottom(); });
                 save();
             }
             if (anyToolOk) failedRounds = 0; else failedRounds++;
+            String digest = Integer.toHexString(resultDigest.toString().hashCode());
+            if (digest.equals(lastToolDigest)) stagnantRounds++;
+            else { lastToolDigest = digest; stagnantRounds = 0; }
             if (!stopped) {
                 actionHint = null;
                 step++;
@@ -589,6 +598,12 @@ public class ChatActivity extends Activity {
                     halt(Lang.zh(this)
                             ? "连续 3 轮工具全部失败，已停止。请检查命令、路径或权限后重试。"
                             : "Three consecutive tool rounds failed; stopped. Check the command, path or permission.");
+                    return;
+                }
+                if (stagnantRounds >= 3) {
+                    halt(Lang.zh(this)
+                            ? "连续 3 轮工具输出没有变化，已停止。搜索结果不是完成，下一步应安装/运行/验证，而不是继续搜索。"
+                            : "Tool output did not change for 3 rounds; stopped. Search results are not completion; install/run/verify instead of searching again.");
                     return;
                 }
                 runOnUiThread(() -> {
@@ -684,6 +699,12 @@ public class ChatActivity extends Activity {
             arr.put(hint);
         }
 
+        ChatMessage latestUser = null;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            ChatMessage m = messages.get(i);
+            if (m != null && "user".equals(m.role)
+                    && (m.toolName == null || m.toolName.length() == 0)) { latestUser = m; break; }
+        }
         List<ChatMessage> keep = new ArrayList<>();
         int used = 0;
         for (int i = messages.size() - 1; i >= 0; i--) {
@@ -694,6 +715,9 @@ public class ChatActivity extends Activity {
             used += len;
             keep.add(0, m);
         }
+        // Long tool loops can push the original request out of the 60k window.
+        // Keep the latest user turn pinned so the model never loses the goal.
+        if (latestUser != null && !keep.contains(latestUser)) keep.add(0, latestUser);
         for (ChatMessage m : keep) {
             try {
                 // The live streaming bubble is already in `messages` with empty content.
