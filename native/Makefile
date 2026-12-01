@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra
 MUSL_CC ?= musl-gcc
 
-all: mini tests/hello.elf tests/argv.elf tests/argv_str.elf tests/hostcall.elf
+all: mini tests/hello.elf tests/argv.elf tests/argv_str.elf tests/hostcall.elf tests/alu.elf
 
 mini: mini.c mini.h ../kernel/mk/kernel.c ../kernel/host/host.c ../kernel/host/host.h
 	$(CC) $(CFLAGS) -o $@ mini.c ../kernel/mk/kernel.c ../kernel/host/host.c
@@ -28,6 +28,15 @@ tests/argv_str.elf: tests/argv_str.S
 
 tests/hostcall.elf: tests/hostcall.S
 	$(CC) -nostdlib -static -no-pie -o $@ $<
+
+tests/alu.elf: tests/alu.S
+	$(CC) -nostdlib -static -no-pie -o $@ $<
+
+alu: mini tests/alu.elf
+	./mini tests/alu.elf
+
+busybox-smoke: mini
+	sh tests/busybox-smoke.sh
 
 # Optional: needs an x86_64 musl-gcc on PATH.
 tests/readpath.elf: tests/readpath.c

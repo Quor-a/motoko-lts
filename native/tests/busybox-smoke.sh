@@ -1,0 +1,26 @@
+#!/bin/sh
+# End-to-end BusyBox checks for the current x86_64 interpreter + mk kernel.
+set -eu
+ROOT=${MOTOKO_GUEST_ROOT:-/tmp/rfs-full}
+MINI=${MINI:-./native/mini}
+DYNAMIC=${DYNAMIC_BUSYBOX:-$ROOT/bin/busybox}
+STATIC=${STATIC_BUSYBOX:-$ROOT/bin/busybox-static}
+OUT=${TMPDIR:-/tmp}/motoko-busybox-smoke.out
+ERR=${TMPDIR:-/tmp}/motoko-busybox-smoke.err
+[ -x "$MINI" ] && [ -x "$DYNAMIC" ] && [ -x "$STATIC" ] || {
+    echo "busybox smoke: missing mini, dynamic busybox, or static busybox" >&2
+    exit 2
+}
+
+MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$STATIC" echo hello >"$OUT" 2>"$ERR"
+grep -qx hello "$OUT"
+MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$STATIC" cat /hello.txt >"$OUT" 2>"$ERR"
+grep -qx 'hello from mk vfs' "$OUT"
+MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$DYNAMIC" cat /hello.txt >"$OUT" 2>"$ERR"
+grep -qx 'hello from mk vfs' "$OUT"
+MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$STATIC" ls / >"$OUT" 2>"$ERR"
+grep -qx bin "$OUT"
+grep -qx etc "$OUT"
+grep -qx hello.txt "$OUT"
+
+echo "busybox-smoke: ok (static echo/cat/ls; dynamic cat)"

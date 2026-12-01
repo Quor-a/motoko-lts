@@ -210,48 +210,66 @@ static operand decode_modrm_imm(cpu *c, int rex, int imm_bytes) {
     return o;
 }
 
-static void alu64(cpu *c, int op, int rmreg, uint64_t v) {
-    uint64_t a = reg(c, rmreg);
+static void alu64(cpu *c, int op, int rmreg, uint64_t v, int wide) {
+    uint64_t mask = wide ? UINT64_MAX : UINT32_MAX;
+    uint64_t a = reg(c, rmreg) & mask;
+    v &= mask;
     switch (op) {
-    case 0: a += v; c->zf = (a == 0); break;
-    case 1: a |= v; c->zf = (a == 0); break;
-    case 2: a += v + c->cf; c->zf = (a == 0); break;
-    case 3: a -= v + c->cf; c->zf = (a == 0); break;
-    case 4: a &= v; c->zf = (a == 0); break;
-    case 6: a ^= v; c->zf = (a == 0); break;
+    case 0: a = (a + v) & mask; c->zf = (a == 0); break;
+    case 1: a = (a | v) & mask; c->zf = (a == 0); break;
+    case 2: a = (a + v + c->cf) & mask; c->zf = (a == 0); break;
+    case 3: a = (a - v - c->cf) & mask; c->zf = (a == 0); break;
+    case 4: a = (a & v) & mask; c->zf = (a == 0); break;
+    case 6: a = (a ^ v) & mask; c->zf = (a == 0); break;
     case 5: {
         uint64_t old = a;
         c->cf = (old < v);
-        a -= v;
+        a = (a - v) & mask;
         c->zf = (a == 0);
-        c->sf = ((int8_t)a < 0);
-        c->of = (((old ^ v) & (old ^ a)) >> 63) & 1;
+        c->sf = wide ? ((int64_t)a < 0) : ((int32_t)a < 0);
+        c->of = (((old ^ v) & (old ^ a)) >> (wide ? 63 : 31)) & 1;
         break;
     }
     case 7: {
-        uint64_t r = a - v;
+        uint64_t r = (a - v) & mask;
         c->zf = (r == 0);
         c->cf = (a < v);
-        c->sf = ((int64_t)r < 0);
-        c->of = (((a ^ v) & (a ^ r)) >> 63) & 1;
+        c->sf = wide ? ((int64_t)r < 0) : ((int32_t)r < 0);
+        c->of = (((a ^ v) & (a ^ r)) >> (wide ? 63 : 31)) & 1;
         return;
     }
     default: fprintf(stderr, "alu op=%d\n", op); die("unsupported ALU op");
     }
+    c->sf = wide ? ((int64_t)a < 0) : ((int32_t)a < 0);
+    c->of = 0;
     set_reg(c, rmreg, a);
 }
 
-static void alu8_mem(cpu *c, int op, operand *o, uint8_t v) {
+static uint8_t read_byte_reg(cpu *c, int n, int rex) {
+    if (!rex && n >= 4 && n < 8) return (uint8_t)(reg(c, n - 4) >> 8);
+    return (uint8_t)reg(c, n);
+}
+
+static void write_byte_reg(cpu *c, int n, int rex, uint8_t v) {
+    if (!rex && n >= 4 && n < 8) {
+        int r = n - 4;
+        set_reg(c, r, (reg(c, r) & ~0xff00ULL) | ((uint64_t)v << 8));
+    } else {
+        set_reg8(c, n, v);
+    }
+}
+
+static void alu8_mem(cpu *c, int op, operand *o, uint8_t v, int rex) {
     if (o->is_reg) {
-        uint8_t a = (uint8_t)reg(c, o->rm);
+        uint8_t a = read_byte_reg(c, o->rm, rex);
         switch (op) {
-        case 0: a += v; set_reg(c, o->rm, a); break;
-        case 1: a |= v; set_reg(c, o->rm, a); break;
-        case 2: a += v + c->cf; set_reg(c, o->rm, a); break;
-        case 3: a -= v + c->cf; set_reg(c, o->rm, a); break;
-        case 4: a &= v; set_reg(c, o->rm, a); c->zf = (a == 0); break;
-        case 5: c->cf = (a < v); a -= v; set_reg(c, o->rm, a); c->zf = (a == 0); break;
-        case 6: a ^= v; set_reg(c, o->rm, a); c->zf = (a == 0); break;
+        case 0: a += v; write_byte_reg(c, o->rm, rex, a); break;
+        case 1: a |= v; write_byte_reg(c, o->rm, rex, a); break;
+        case 2: a += v + c->cf; write_byte_reg(c, o->rm, rex, a); break;
+        case 3: a -= v + c->cf; write_byte_reg(c, o->rm, rex, a); break;
+        case 4: a &= v; write_byte_reg(c, o->rm, rex, a); c->zf = (a == 0); break;
+        case 5: c->cf = (a < v); a -= v; write_byte_reg(c, o->rm, rex, a); c->zf = (a == 0); break;
+        case 6: a ^= v; write_byte_reg(c, o->rm, rex, a); c->zf = (a == 0); break;
         case 7: {
             uint8_t r = a - v;
             c->zf = (r == 0);
@@ -285,32 +303,130 @@ static void alu8_mem(cpu *c, int op, operand *o, uint8_t v) {
     *p = a;
 }
 
-static void alu_mem(cpu *c, int op, operand *o, uint64_t v) {
+static void alu_mem(cpu *c, int op, operand *o, uint64_t v, int wide) {
     if (o->is_reg) {
-        alu64(c, op, o->rm, v);
+        alu64(c, op, o->rm, v, wide);
         return;
     }
-    uint64_t a = read64(c, o->addr);
+    uint64_t mask = wide ? UINT64_MAX : UINT32_MAX;
+    uint64_t a = wide ? read64(c, o->addr) : read32(c, o->addr);
+    v &= mask;
     switch (op) {
-    case 0: a += v; c->zf = (a == 0); break;
-    case 1: a |= v; c->zf = (a == 0); break;
-    case 2: a += v + c->cf; c->zf = (a == 0); break;
-    case 3: a -= v + c->cf; c->zf = (a == 0); break;
-    case 4: a &= v; c->zf = (a == 0); break;
+    case 0: a = (a + v) & mask; c->zf = (a == 0); break;
+    case 1: a = (a | v) & mask; c->zf = (a == 0); break;
+    case 2: a = (a + v + c->cf) & mask; c->zf = (a == 0); break;
+    case 3: a = (a - v - c->cf) & mask; c->zf = (a == 0); break;
+    case 4: a = (a & v) & mask; c->zf = (a == 0); break;
     case 5: {
         uint64_t old = a;
         c->cf = (old < v);
-        a -= v;
+        a = (a - v) & mask;
         c->zf = (a == 0);
-        c->sf = ((int64_t)a < 0);
-        c->of = (((old ^ v) & (old ^ a)) >> 63) & 1;
+        c->sf = wide ? ((int64_t)a < 0) : ((int32_t)a < 0);
+        c->of = (((old ^ v) & (old ^ a)) >> (wide ? 63 : 31)) & 1;
         break;
     }
-    case 6: a ^= v; c->zf = (a == 0); break;
-    case 7: c->zf = (a == v); c->cf = (a < v); return;
+    case 6: a = (a ^ v) & mask; c->zf = (a == 0); break;
+    case 7: {
+        uint64_t r = (a - v) & mask;
+        c->zf = (r == 0);
+        c->cf = (a < v);
+        c->sf = wide ? ((int64_t)r < 0) : ((int32_t)r < 0);
+        c->of = (((a ^ v) & (a ^ r)) >> (wide ? 63 : 31)) & 1;
+        return;
+    }
     default: fprintf(stderr, "alu op=%d\n", op); die("unsupported ALU op");
     }
-    write64(c, o->addr, a);
+    c->sf = wide ? ((int64_t)a < 0) : ((int32_t)a < 0);
+    c->of = 0;
+    if (wide) write64(c, o->addr, a); else write32(c, o->addr, (uint32_t)a);
+}
+
+static uint64_t alu_result(cpu *c, int operation, uint64_t a, uint64_t b, int bits) {
+    uint64_t mask = bits == 64 ? UINT64_MAX : ((1ULL << bits) - 1);
+    unsigned sign = bits - 1;
+    uint64_t r = 0, carry = c->cf ? 1 : 0;
+    a &= mask;
+    b &= mask;
+    switch (operation) {
+    case 0: case 2: { /* add / adc */
+        __uint128_t sum = (__uint128_t)a + b + (operation == 2 ? carry : 0);
+        r = (uint64_t)sum & mask;
+        c->cf = bits == 64 ? (sum >> 64) != 0 : (sum >> bits) != 0;
+        c->of = ((~(a ^ b) & (a ^ r)) >> sign) & 1;
+        break;
+    }
+    case 3: case 5: case 7: { /* sbb / sub / cmp */
+        uint64_t sub = b + (operation == 3 ? carry : 0);
+        r = (a - sub) & mask;
+        c->cf = a < b || (operation == 3 && carry && a == b);
+        c->of = (((a ^ b) & (a ^ r)) >> sign) & 1;
+        break;
+    }
+    case 1: r = a | b; c->cf = c->of = 0; break;
+    case 4: r = a & b; c->cf = c->of = 0; break;
+    case 6: r = a ^ b; c->cf = c->of = 0; break;
+    default: die("invalid ALU operation");
+    }
+    c->zf = r == 0;
+    c->sf = (r >> sign) & 1;
+    return r;
+}
+
+static uint64_t read_int_operand(cpu *c, operand *o, int bits) {
+    if (o->is_reg) {
+        uint64_t v = reg(c, o->rm);
+        return bits == 64 ? v : (uint32_t)v;
+    }
+    return bits == 64 ? read64(c, o->addr) : read32(c, o->addr);
+}
+
+static void write_int_operand(cpu *c, operand *o, int bits, uint64_t v) {
+    if (o->is_reg) set_reg(c, o->rm, bits == 64 ? v : (uint32_t)v);
+    else if (bits == 64) write64(c, o->addr, v);
+    else write32(c, o->addr, (uint32_t)v);
+}
+
+static void exec_alu_modrm(cpu *c, int rex, int operation, int reg_dest) {
+    operand o = decode_modrm(c, rex);
+    int bits = (rex & 8) ? 64 : 32;
+    uint64_t a = reg_dest ? reg(c, o.reg) : read_int_operand(c, &o, bits);
+    uint64_t b = reg_dest ? read_int_operand(c, &o, bits) : reg(c, o.reg);
+    uint64_t r = alu_result(c, operation, a, b, bits);
+    if (operation == 7) return;
+    if (reg_dest) set_reg(c, o.reg, bits == 64 ? r : (uint32_t)r);
+    else write_int_operand(c, &o, bits, r);
+}
+
+static void exec_alu8_modrm(cpu *c, int rex, int operation, int reg_dest) {
+    operand o = decode_modrm(c, rex);
+    uint8_t mem = 0;
+    if (!o.is_reg && reg_dest) mem = read8(c, o.addr);
+    uint8_t a = reg_dest ? read_byte_reg(c, o.reg, rex)
+                         : (o.is_reg ? read_byte_reg(c, o.rm, rex) : read8(c, o.addr));
+    uint8_t b = reg_dest ? (o.is_reg ? read_byte_reg(c, o.rm, rex) : mem)
+                         : read_byte_reg(c, o.reg, rex);
+    uint8_t r = (uint8_t)alu_result(c, operation, a, b, 8);
+    if (operation == 7) return;
+    if (reg_dest) write_byte_reg(c, o.reg, rex, r);
+    else if (o.is_reg) write_byte_reg(c, o.rm, rex, r);
+    else write8(c, o.addr, r);
+}
+
+static void exec_alu_accumulator(cpu *c, int rex, int operation, int byte) {
+    int bits = byte ? 8 : ((rex & 8) ? 64 : 32);
+    uint64_t imm;
+    if (byte) imm = fetch8(c, c->rip++);
+    else {
+        imm = fetch32(c, c->rip);
+        c->rip += 4;
+        if (bits == 64) imm = (uint64_t)(int64_t)(int32_t)imm;
+    }
+    uint64_t a = byte ? (uint8_t)reg(c, 0) : (bits == 64 ? reg(c, 0) : (uint32_t)reg(c, 0));
+    uint64_t r = alu_result(c, operation, a, imm, bits);
+    if (operation == 7) return;
+    if (byte) set_reg8(c, 0, (uint8_t)r);
+    else set_reg(c, 0, bits == 64 ? r : (uint32_t)r);
 }
 
 static void push(cpu *c, uint64_t v) {
@@ -329,19 +445,90 @@ static uint64_t pop(cpu *c) {
 static uint64_t g_entry, g_base, g_ibase;
 static int g_entry_fix;
 
+typedef struct {
+    uint64_t symtab, strtab, rela, relasz, jmprel, pltrelsz;
+} dyninfo;
+
+static uint64_t image_pointer(uint64_t base, uint64_t value) {
+    return value < base ? base + value : value;
+}
+
+static dyninfo dynamic_info(cpu *c, uint64_t base) {
+    dyninfo d = {0};
+    uint64_t phoff = read64(c, base + 32);
+    uint16_t phentsize = read16(c, base + 54);
+    uint16_t phnum = read16(c, base + 56);
+    uint64_t dynamic = 0;
+    for (uint16_t i = 0; i < phnum; i++) {
+        uint64_t ph = base + phoff + (uint64_t)i * phentsize;
+        if (read32(c, ph) == PT_DYNAMIC) dynamic = base + read64(c, ph + 16);
+    }
+    if (!dynamic) return d;
+    for (unsigned i = 0; i < 256; i++) {
+        uint64_t tag = read64(c, dynamic + i * 16);
+        uint64_t val = read64(c, dynamic + i * 16 + 8);
+        if (tag == DT_NULL) break;
+        switch (tag) {
+        case DT_SYMTAB: d.symtab = image_pointer(base, val); break;
+        case DT_STRTAB: d.strtab = image_pointer(base, val); break;
+        case DT_RELA: d.rela = image_pointer(base, val); break;
+        case DT_RELASZ: d.relasz = val; break;
+        case DT_JMPREL: d.jmprel = image_pointer(base, val); break;
+        case DT_PLTRELSZ: d.pltrelsz = val; break;
+        }
+    }
+    return d;
+}
+
+static void relocation_name(cpu *c, dyninfo *d, uint64_t sym_index,
+                            char *name, size_t cap) {
+    uint64_t sym = d->symtab + sym_index * 24;
+    uint32_t off = read32(c, sym);
+    size_t n = 0;
+    while (n + 1 < cap) {
+        char ch = (char)read8(c, d->strtab + off + n);
+        name[n++] = ch;
+        if (!ch) return;
+    }
+    name[n] = 0;
+}
+
+/* Resolve musl GOT references to objects copy-relocated into the main PIE.
+ * This is symbol-driven and contains no applet-specific addresses. */
+static void interpose_copy_relocations(cpu *c, uint64_t app, uint64_t interp) {
+    dyninfo a = dynamic_info(c, app), d = dynamic_info(c, interp);
+    if (!a.symtab || !a.strtab || a.strtab <= a.symtab ||
+        !d.symtab || !d.strtab) return;
+    uint64_t app_count = (a.strtab - a.symtab) / 24;
+    if (app_count > 65536) return;
+    for (int table = 0; table < 2; table++) {
+        uint64_t at = table ? d.jmprel : d.rela;
+        uint64_t size = table ? d.pltrelsz : d.relasz;
+        for (uint64_t off = 0; off + 24 <= size; off += 24) {
+            uint64_t r_offset = read64(c, at + off);
+            uint64_t r_info = read64(c, at + off + 8);
+            if ((uint32_t)r_info != R_X86_64_GLOB_DAT) continue;
+            char name[128];
+            relocation_name(c, &d, r_info >> 32, name, sizeof(name));
+            for (uint64_t i = 0; i < app_count; i++) {
+                uint64_t asym = a.symtab + i * 24;
+                if (read32(c, asym) == 0 || read16(c, asym + 6) == SHN_UNDEF ||
+                    (read8(c, asym + 4) & 0xf) != STT_OBJECT) continue;
+                char candidate[128];
+                relocation_name(c, &a, i, candidate, sizeof(candidate));
+                if (strcmp(name, candidate) != 0) continue;
+                write64(c, image_pointer(interp, r_offset),
+                        app + read64(c, asym + 8));
+                break;
+            }
+        }
+    }
+}
+
 static int step(cpu *c) {
     if (!g_entry_fix && g_entry && c->rip == g_entry) {
-        if (getenv("MOTOKO_INTERPOSE_OPTIND")) {
-            uint64_t *got = (uint64_t *)guest_ptr(c, g_ibase + 0x9efb0, 8);
-            uint64_t *gotarg = (uint64_t *)guest_ptr(c, g_ibase + 0x9ef88, 8);
-            if (got) *got = g_base + 0xc6068;
-            if (gotarg) *gotarg = g_base + 0xc6040;
-        }
+        if (g_ibase) interpose_copy_relocations(c, g_base, g_ibase);
         g_entry_fix = 1;
-    }
-    if (getenv("MOTOKO_SKIP_GETOPT_ERR") && c->rip == 0x40093523) {
-        c->r[13] = 0;
-        c->rip = 0x40093535;
     }
     uint8_t op = fetch8(c, c->rip++);
     if (getenv("MINI_TRACE_ALL"))
@@ -632,6 +819,24 @@ static int step(cpu *c) {
         }
         if (a == 0xc3) { c->rip = pop(c); return 0; }
         if (a == 0x90) return 0;
+        if (a == 0xa4) { /* rep movsb */
+            while (reg(c, 1)) {
+                write8(c, reg(c, 7), read8(c, reg(c, 6)));
+                set_reg(c, 7, reg(c, 7) + 1);
+                set_reg(c, 6, reg(c, 6) + 1);
+                set_reg(c, 1, reg(c, 1) - 1);
+            }
+            return 0;
+        }
+        if (a == 0xa5) { /* rep movsd */
+            while (reg(c, 1)) {
+                write32(c, reg(c, 7), read32(c, reg(c, 6)));
+                set_reg(c, 7, reg(c, 7) + 4);
+                set_reg(c, 6, reg(c, 6) + 4);
+                set_reg(c, 1, reg(c, 1) - 1);
+            }
+            return 0;
+        }
         if (a == 0xaa) { /* rep stosb */
             while (reg(c, 1)) {
                 write8(c, reg(c, 7), (uint8_t)reg(c, 0));
@@ -675,12 +880,26 @@ static int step(cpu *c) {
         die("unsupported f3 prefix");
     }
 
+    /* The complete ModRM and accumulator ALU families share width semantics. */
+    if (op <= 0x3b && ((op & 7) == 1 || (op & 7) == 3)) {
+        exec_alu_modrm(c, rex, op >> 3, (op & 2) != 0);
+        return 0;
+    }
+    if (op <= 0x3a && ((op & 7) == 0 || (op & 7) == 2)) {
+        exec_alu8_modrm(c, rex, op >> 3, (op & 2) != 0);
+        return 0;
+    }
+    if (op <= 0x3d && ((op & 7) == 4 || (op & 7) == 5)) {
+        exec_alu_accumulator(c, rex, op >> 3, (op & 7) == 4);
+        return 0;
+    }
+
     if (op >= 0xb0 && op <= 0xb7) { /* mov r8, imm8 (incl. high-byte forms) */
         uint8_t imm = fetch8(c, c->rip++);
         int r = op & 7;
         if (!rex && r >= 4) {
             uint64_t x = reg(c, r - 4);
-            set_reg(c, r - 4, (x & ~0xff0000ULL) | ((uint64_t)imm << 16));
+            set_reg(c, r - 4, (x & ~0xff00ULL) | ((uint64_t)imm << 8));
         } else {
             r |= (rex & 1) ? 8 : 0;
             set_reg8(c, r, imm);
@@ -834,7 +1053,7 @@ static int step(cpu *c) {
             imm = (uint64_t)(int64_t)(int32_t)fetch32(c, c->rip);
             c->rip += 4;
         }
-        alu_mem(c, o.reg, &o, imm);
+        alu_mem(c, o.reg, &o, imm, rex & 8);
         return 0;
     }
 
@@ -918,7 +1137,7 @@ static int step(cpu *c) {
         uint64_t v = (rex & 8) ? (uint64_t)(int64_t)(int32_t)imm : (uint64_t)imm;
         int aop = (op == 0x05) ? 0 : (op == 0x0d) ? 1 : (op == 0x15) ? 2 :
                   (op == 0x1d) ? 3 : (op == 0x2d) ? 5 : (op == 0x35) ? 6 : 7;
-        alu64(c, aop, 0, v);
+        alu64(c, aop, 0, v, rex & 8);
         return 0;
     }
     if (op == 0x25) { /* and eax/rax, imm32 */
@@ -965,6 +1184,18 @@ static int step(cpu *c) {
         if (o.is_reg) set_reg(c, o.rm, v); else write64(c, o.addr, v);
         c->zf = (v == 0);
         c->sf = ((int64_t)v < 0);
+        return 0;
+    }
+
+    if (op == 0xfe) { /* inc/dec r/m8; CF is preserved */
+        operand o = decode_modrm(c, rex);
+        if (o.reg > 1) die("unsupported FE group");
+        uint8_t a = o.is_reg ? read_byte_reg(c, o.rm, rex) : read8(c, o.addr);
+        int saved_cf = c->cf;
+        uint8_t r = (uint8_t)alu_result(c, o.reg == 0 ? 0 : 5, a, 1, 8);
+        c->cf = saved_cf;
+        if (o.is_reg) write_byte_reg(c, o.rm, rex, r);
+        else write8(c, o.addr, r);
         return 0;
     }
 
@@ -1104,7 +1335,7 @@ static int step(cpu *c) {
     if (op == 0x80) { /* group 1, byte immediate */
         operand o = decode_modrm_imm(c, rex, 1);
         uint8_t imm = fetch8(c, c->rip++);
-        alu8_mem(c, o.reg, &o, imm);
+        alu8_mem(c, o.reg, &o, imm, rex);
         return 0;
     }
 
@@ -1459,6 +1690,23 @@ static int step(cpu *c) {
             return 0;
         }
         if (op2 == 0x05) return mk_syscall(c);
+        if (op2 == 0xbc || op2 == 0xbd) { /* bsf / bsr */
+            operand o = decode_modrm(c, rex);
+            int bits = (rex & 8) ? 64 : 32;
+            uint64_t v = read_int_operand(c, &o, bits);
+            c->zf = (v == 0);
+            if (v) {
+                unsigned index = 0;
+                if (op2 == 0xbc) {
+                    while (((v >> index) & 1) == 0) index++;
+                } else {
+                    index = bits - 1;
+                    while (((v >> index) & 1) == 0) index--;
+                }
+                set_reg(c, o.reg, index);
+            }
+            return 0;
+        }
         if (op2 == 0xa3 || op2 == 0xb3 || op2 == 0xab || op2 == 0xbb) { /* bt/btr/bts/btc */
             operand o = decode_modrm(c, rex);
             uint64_t v = o.is_reg ? reg(c, o.rm) : read64(c, o.addr);

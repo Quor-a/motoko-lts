@@ -419,18 +419,22 @@ most SIMD are not complete.
 
 ## Dynamic PIE loader, working branch
 
-`wip/dynamic-loader` adds `PT_INTERP` / `ET_DYN` loading to the x86_64 engine.
-It maps `/lib/ld-musl-x86_64.so.1` at `0x70000000`, passes `AT_BASE`,
-`AT_PHDR`, `AT_ENTRY` and `AT_PHNUM`, and runs the interpreter entry. With the
-decoder fixes in `353d0e7`, the rootfs `busybox` reaches its applet dispatcher:
+The loader now resolves musl GOT references to copy-relocated objects from the
+main PIE by reading ELF dynamic/symbol tables; it does not patch applet addresses.
+The integer ALU decoder also applies operand width uniformly, including 32-bit
+flags and the legacy AH/CH/DH/BH register encoding. These were required for both
+musl startup and correct pathname pointers.
 
-    MOTOKO_GUEST_ROOT=/tmp/rfs-full ./native/mini /tmp/rfs-full/bin/busybox echo hello
-    hello
+Verified on the build host with `/tmp/rfs-full`:
 
-`echo`, `true` and `false` work. `cat` / `id` currently reach the applet but
-fail before `open` with `applet: (null)`; that is an argv/getopt issue in the
-dynamic startup path, not a syscall result. This branch is not merged to
-`main` and is not in the APK.
+    ./native/mini native/tests/alu.elf
+    sh native/tests/dynamic-smoke.sh
+    sh native/tests/busybox-smoke.sh
+
+The passing set is dynamic BusyBox `cat`, `true`, `false`, and static BusyBox
+`echo`, `cat`, `ls /`; all check output and exit status. Dynamic `echo` and `ls`
+are not yet correct, and neither dynamic nor static `id`/`sh -c` is a supported
+path yet. This branch is not merged to `main` and is not in the APK.
 
 ## Current limits, on purpose
 
