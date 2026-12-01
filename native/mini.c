@@ -346,6 +346,7 @@ static int step(cpu *c) {
 
     if (op == 0x66) { /* common 16-bit operand forms */
         uint8_t p = fetch8(c, c->rip++);
+        while (p == 0x66) p = fetch8(c, c->rip++); /* repeated operand-size prefix */
         if ((p & 0xf0) == 0x40) {
             rex = p;
             p = fetch8(c, c->rip++);
@@ -392,6 +393,24 @@ static int step(cpu *c) {
             }
             if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | a;
             else write16(c, o.addr, a);
+            return 0;
+        }
+        if (p == 0xf7) { /* group 3, 16-bit */
+            operand o = decode_modrm(c, rex);
+            uint16_t v = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
+            if (o.reg == 0 || o.reg == 1) {
+                uint16_t imm = read16(c, c->rip); c->rip += 2;
+                uint16_t r = v & imm;
+                c->zf = (r == 0); c->sf = ((int16_t)r < 0); c->cf = c->of = 0;
+            } else if (o.reg == 2) {
+                v = (uint16_t)~v;
+                if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | v; else write16(c, o.addr, v);
+            } else if (o.reg == 3) {
+                uint16_t r = (uint16_t)(0 - v);
+                c->zf = (r == 0); c->sf = ((int16_t)r < 0); c->cf = (v != 0);
+                v = r;
+                if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | v; else write16(c, o.addr, v);
+            } else die("unsupported 66 f7 group");
             return 0;
         }
         if (p == 0xc7) { /* mov r/m16, imm16 */
@@ -463,6 +482,24 @@ static int step(cpu *c) {
             if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | v;
             else write16(c, o.addr, v);
             return 0;
+        }
+        if (p == 0x2e || p == 0x3e || p == 0x26 || p == 0x36) { /* segment override + 0f 1f nop */
+            uint8_t q = fetch8(c, c->rip++);
+            if (q == 0x0f) {
+                uint8_t m = fetch8(c, c->rip++);
+                if (m == 0x1f) {
+                    uint8_t mm = fetch8(c, c->rip++);
+                    if ((mm & 0xc0) != 0xc0) {
+                        if ((mm & 0x07) == 4) fetch8(c, c->rip++);
+                        int mod = (mm >> 6) & 3;
+                        if (mod == 1) c->rip++;
+                        if (mod == 2) c->rip += 4;
+                    }
+                    return 0;
+                }
+                die("unsupported 66 segment 0f opcode");
+            }
+            die("unsupported 66 segment opcode");
         }
         if (p == 0x0f) { /* 66 0f SSE / multi-byte nop */
             uint8_t q = fetch8(c, c->rip++);
