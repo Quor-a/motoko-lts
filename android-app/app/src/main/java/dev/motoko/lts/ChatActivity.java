@@ -90,6 +90,8 @@ public class ChatActivity extends Activity {
     private Runnable toolTicker;
     private volatile long toolStartAt;
     private volatile String toolLabelName = "";
+    private Runnable requestWatchdog;
+    private volatile long requestStartedAt;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -388,6 +390,7 @@ public class ChatActivity extends Activity {
             if (client != null) client.cancel();
             ToolRegistry.cancelActive();
             ui.post(this::stopToolTicker);
+            stopRequestWatchdog();
             if (streaming != null) {
                 String c = streaming.content == null ? "" : streaming.content;
                 streaming.content = c + (Lang.zh(this) ? "\n\n**已停止**" : "\n\n**Stopped**");
@@ -438,6 +441,7 @@ public class ChatActivity extends Activity {
     private void runRequest(boolean synthesis) {
         if (stopped) { finishTurn(); return; }
         final int seq = ++runSeq;
+        startRequestWatchdog();
         setStatus(Lang.zh(this) ? (synthesis ? "整理结果…" : "执行中 · " + step + " 步")
                 : (synthesis ? "SUMMARIZING…" : "RUNNING · step " + step));
         new Thread(() -> {
@@ -562,6 +566,7 @@ public class ChatActivity extends Activity {
         if (client != null) client.cancel();
         ToolRegistry.cancelActive();
         ui.post(this::stopToolTicker);
+        ui.post(this::stopRequestWatchdog);
         if (streaming != null) {
             String c = streaming.content == null ? "" : streaming.content;
             streaming.content = c + "\n\n**已停止**\n" + reason;
@@ -617,23 +622,36 @@ public class ChatActivity extends Activity {
             if (!stopped) {
                 actionHint = null;
                 step++;
+                if (step >= 80) {
+                    halt(Lang.zh(this) ? "本轮已执行 80 步，停止以避免无限循环。" : "80 steps reached; stopped.");
+                    return;
+                }
+                if (repeatedRounds >= 8) {
+                    halt(Lang.zh(this) ? "连续 8 轮请求了完全相同的工具和参数，已停止。" : "Same tool call repeated 8 rounds; stopped.");
+                    return;
+                }
+                if (failedRounds >= 8) {
+                    halt(Lang.zh(this) ? "连续 8 轮工具全部失败，已停止。" : "8 tool rounds failed; stopped.");
+                    return;
+                }
+                if (stagnantRounds >= 8) {
+                    halt(Lang.zh(this) ? "连续 8 轮工具输出没有变化，已停止。" : "Tool output unchanged for 8 rounds; stopped.");
+                    return;
+                }
+                // Match Zorv's loop policy: 3 repeats is a warning, not a stop.
+                // Stopping at 3 made the agent abandon legitimate multi-step work.
                 if (repeatedRounds >= 3) {
-                    halt(Lang.zh(this)
-                            ? "连续 3 轮请求了完全相同的工具和参数，已停止以避免死循环。"
-                            : "The same tool call repeated for 3 rounds; stopped to avoid a loop.");
-                    return;
-                }
-                if (failedRounds >= 3) {
-                    halt(Lang.zh(this)
-                            ? "连续 3 轮工具全部失败，已停止。请检查命令、路径或权限后重试。"
-                            : "Three consecutive tool rounds failed; stopped. Check the command, path or permission.");
-                    return;
-                }
-                if (stagnantRounds >= 3) {
-                    halt(Lang.zh(this)
-                            ? "连续 3 轮工具输出没有变化，已停止。搜索结果不是完成，下一步应安装/运行/验证，而不是继续搜索。"
-                            : "Tool output did not change for 3 rounds; stopped. Search results are not completion; install/run/verify instead of searching again.");
-                    return;
+                    actionHint = Lang.zh(this)
+                            ? "检测到同一工具/同一参数连续重复。不要再次原样调用；基于已有结果换一种命令或换一种方法，否则直接收尾回答。"
+                            : "The same tool/args are repeating. Do not call it unchanged again; change approach or conclude from existing results.";
+                } else if (failedRounds >= 3) {
+                    actionHint = Lang.zh(this)
+                            ? "工具连续失败。先读错误信息，换路径/命令或降低范围，不要原样重试。"
+                            : "Tools keep failing. Read the error, change path/command/scope; do not retry unchanged.";
+                } else if (stagnantRounds >= 3) {
+                    actionHint = Lang.zh(this)
+                            ? "工具输出连续不变。搜索结果不是完成；现在应进入安装、运行、验证，或直接给出已确认的结论。"
+                            : "Tool output is unchanged. Search is not completion; install/run/verify or conclude from confirmed results.";
                 }
                 runOnUiThread(() -> {
                     if (stopped) { finishTurn(); return; }
@@ -651,11 +669,44 @@ public class ChatActivity extends Activity {
         }, "moagent-tools").start();
     }
 
+    private void startRequestWatchdog() {
+        requestStartedAt = System.currentTimeMillis();
+        if (requestWatchdog != null) ui.removeCallbacks(requestWatchdog);
+        requestWatchdog = () -> {
+            if (!busy) { requestWatchdog = null; return; }
+            long sec = Math.max(0, (System.currentTimeMillis() - requestStartedAt) / 1000);
+            // A tool has its own 180s/200s deadline; only police the model request
+            // when no tool is active. This prevents a dead HTTP read from leaving
+            // the UI on “执行中…” forever without falsely killing a long tool.
+            if (toolStartAt <= 0 && sec >= 150) {
+                requestWatchdog = null;
+                fail(Lang.zh(this)
+                        ? "模型请求超过 150 秒没有返回，已中止本轮。请检查网络或模型服务后重试。"
+                        : "No model response for 150s; this turn was aborted. Check network/model service.");
+                return;
+            }
+            ui.postDelayed(requestWatchdog, 1000);
+        };
+        ui.postDelayed(requestWatchdog, 1000);
+    }
+
+    private void stopRequestWatchdog() {
+        if (requestWatchdog != null) ui.removeCallbacks(requestWatchdog);
+        requestWatchdog = null;
+    }
+
     private void startToolTicker() {
         if (toolTicker != null || !busy) return;
         toolTicker = () -> {
             if (!busy || toolStartAt <= 0) { toolTicker = null; return; }
             long sec = Math.max(0, (System.currentTimeMillis() - toolStartAt) / 1000);
+            if (sec >= 200) {
+                ToolRegistry.cancelActive();
+                fail(Lang.zh(this)
+                        ? "工具执行超过 200 秒，已强制终止。请改用更小的命令或分步执行。"
+                        : "Tool exceeded 200s and was terminated. Use a smaller command or split it.");
+                return;
+            }
             String name = toolLabelName == null || toolLabelName.length() == 0 ? "工具" : toolLabelName;
             setStatus(Lang.zh(this)
                     ? "执行中 · " + step + " 步 · " + name + " " + sec + "s"
@@ -674,6 +725,7 @@ public class ChatActivity extends Activity {
     private void finishTurn() {
         if (!busy && streaming == null && streamingView == null) return;
         stopToolTicker();
+        stopRequestWatchdog();
         busy = false;
         if (streaming != null && streamingView != null) {
             String c = streaming.content == null ? "" : streaming.content;
@@ -694,6 +746,7 @@ public class ChatActivity extends Activity {
         if (client != null) client.cancel();
         ToolRegistry.cancelActive();
         stopToolTicker();
+        ui.post(this::stopRequestWatchdog);
         busy = false;
         if (streaming == null) {
             streaming = new ChatMessage("assistant", "");
