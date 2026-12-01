@@ -59,7 +59,13 @@ getrandom`。`stat`/`newfstatat`/`statx`/`mmap`/`brk` 仍留在 AArch64 自己�
 `mini.c` 的 CLI `main` 现在用 `MOTOKO_ENGINE_ONLY` 条件编译；`a64mk` 用它
 复用 x86_64 的 guest 访存和 VMA 定义，同时只保留 `a64mini.c` 的 `main`。
 A64 的静态 musl `a64_musl_cat.elf` 也能通过同一条 `openat/read/write` 路径
-读到 rootfs；A64 原生仍能输出 `a64mini: guest exited 0`。
+读到 rootfs；`a64cwd` 还覆盖了 `chdir -> getcwd -> 相对 openat`，输出
+`/dir1` 和 `nested`。A64 原生仍能输出 `a64mini: guest exited 0`：
+
+```bash
+make -C native a64mk a64cwd A64_ASM_CC=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/a64mk native/tests/a64_cwd.elf
+```
 
 
 This directory is the build-host lab for the staged runtime described in

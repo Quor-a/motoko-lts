@@ -325,20 +325,9 @@ static void mk_sync_in(a64cpu *c, uint64_t nr) {
 
 static int mk_call(a64cpu *c, uint64_t nr) {
     mk_init(c);
-    if (getenv("A64MK_DEBUG"))
-        fprintf(stderr, "a64mk: in nr=%llu x0=%llx x1=%llx x2=%llx x3=%llx\n",
-                (unsigned long long)nr, (unsigned long long)c->x[0],
-                (unsigned long long)c->x[1], (unsigned long long)c->x[2],
-                (unsigned long long)c->x[3]);
     mk_sync_in(c, mk_nr(nr));
     int r = mk_syscall(&c->mk);
     c->x[0] = c->mk.r[0];
-    if (getenv("A64MK_DEBUG"))
-        fprintf(stderr, "a64mk: nr=%llu -> %llu args=%llx,%llx,%llx,%llx ret=%lld\n",
-                (unsigned long long)nr, (unsigned long long)mk_nr(nr),
-                (unsigned long long)c->x[0], (unsigned long long)c->x[1],
-                (unsigned long long)c->x[2], (unsigned long long)c->x[3],
-                (long long)(int64_t)c->mk.r[0]);
     if (nr == 93 || nr == 94) {
         c->exit_code = (int)c->mk.exit_code;
         c->exited = 1;
