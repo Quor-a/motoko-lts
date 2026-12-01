@@ -33,8 +33,33 @@ make -C native a64hostcall A64_ASM_CC=$ANDROID_NDK/toolchains/llvm/prebuilt/linu
 ```
 
 构建机结果：`a64_hostcall.elf` 输出 `info`、`clock`、`random(16)`；
-`android` 在没有 provider 时返回 `-ENOSYS`，退出 0。它仍不是 APK 运行时，
-AArch64 engine 也还没有接到完整的 `kernel/mk` VFS 语义。
+`android` 在没有 provider 时返回 `-ENOSYS`，退出 0。
+
+## N3.4：AArch64 通用 syscall 接进 `kernel/mk`
+
+新增 `a64mk` 目标，把 `a64mini.c` 的 AArch64 engine 和 `mini.c` 的 x86_64
+engine 链接到同一份 `kernel/mk/kernel.c`。`mk` 只拥有 syscall/VFS/fd 表，
+CPU 状态由发起调用的 engine 填进临时的 `cpu`：
+
+```bash
+make -C native a64mk
+mkdir -p /tmp/motoko-guest-root
+printf 'hello from guest rootfs\n' > /tmp/motoko-guest-root/hello.txt
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/a64mk native/tests/a64_cat.elf
+# hello from guest rootfs
+```
+
+桥接只覆盖两边 ABI 布局一致的调用：`read/write/openat/close/chdir/fchdir/
+getcwd/mkdirat/unlinkat/renameat/faccessat/getdents64/lseek/fcntl/dup/dup3/
+pipe2/exit/exit_group/clock_gettime/uname/gettimeofday/getpid/getppid/gettid/
+getrandom`。`stat`/`newfstatat`/`statx`/`mmap`/`brk` 仍留在 AArch64 自己的
+路径：AArch64 的 `struct stat`、VMA 状态和 x86_64 不同，必须做显式布局转换，
+不能把指针直接塞给 `mk` 假装同构。
+
+`mini.c` 的 CLI `main` 现在用 `MOTOKO_ENGINE_ONLY` 条件编译；`a64mk` 用它
+复用 x86_64 的 guest 访存和 VMA 定义，同时只保留 `a64mini.c` 的 `main`。
+A64 的静态 musl `a64_musl_cat.elf` 也能通过同一条 `openat/read/write` 路径
+读到 rootfs；A64 原生仍能输出 `a64mini: guest exited 0`。
 
 
 This directory is the build-host lab for the staged runtime described in

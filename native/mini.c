@@ -1500,6 +1500,7 @@ static void load(const char *path, int argc, char **argv) {
     _exit(c.exit_code);
 }
 
+#ifndef MOTOKO_ENGINE_ONLY
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: mini <static-x86_64-elf> [args...]\n");
@@ -1508,3 +1509,4 @@ int main(int argc, char **argv) {
     load(argv[1], argc - 1, argv + 1);
     return 127;
 }
+#endif

@@ -58,3 +58,12 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/mini native/tests/symlink.elf
 - 解释器是稀疏 x86_64；AArch64 另有 `native/a64mini.c`，尚未共用这套
   kernel 接口。
 - 不是安全沙箱；不要对外宣称隔离 uid 或隔离宿主。
+
+## AArch64 engine shares this syscall entry
+
+`native/a64mk` links `a64mini.c`, `mini.c` (engine-only) and this kernel. The
+AArch64 engine fills a temporary `cpu` and calls `mk_syscall` for syscalls whose
+ABI layouts match (`read/write/openat/close/chdir/getcwd/...`). Calls with
+architecture-specific layouts (`stat`, `statx`, `mmap`, `brk`) stay on their
+engine path until explicit translation exists. This is a second consumer of the
+same VFS/syscall entry, not a second kernel.

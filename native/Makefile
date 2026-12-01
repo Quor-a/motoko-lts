@@ -10,6 +10,9 @@ mini: mini.c mini.h ../kernel/mk/kernel.c ../kernel/host/host.c ../kernel/host/h
 a64mini: a64mini.c ../kernel/host/host.c ../kernel/host/host.h
 	$(CC) $(CFLAGS) -o $@ a64mini.c ../kernel/host/host.c
 
+a64mk: a64mini.c mini.c mini.h ../kernel/mk/kernel.c ../kernel/host/host.c ../kernel/host/host.h
+	$(CC) $(CFLAGS) -DMOTOKO_ENGINE_ONLY -DMOTOKO_MK_BRIDGE -o $@ a64mini.c mini.c ../kernel/mk/kernel.c ../kernel/host/host.c
+
 # Optional: static AArch64 musl toolchain used only for build-host tests.
 A64_MUSL_CC ?= /tmp/musl-a64/bin/musl-gcc
 A64_ASM_CC ?= aarch64-linux-gnu-gcc
@@ -190,4 +193,4 @@ a64deny: a64mini tests/a64_deny.elf
 clean:
 	rm -f mini a64mini tests/*.elf
 
-.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statfs sharedmap mremap statx pipe fsops linkops a64hello a64cat a64ops a64deny a64musl a64muslcat a64hostcall clean
+.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statfs sharedmap mremap statx pipe fsops linkops a64hello a64cat a64ops a64deny a64musl a64muslcat a64hostcall a64mk clean

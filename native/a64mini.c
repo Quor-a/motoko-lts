@@ -21,6 +21,9 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#ifdef MOTOKO_MK_BRIDGE
+#include "mini.h"
+#endif
 #include "../kernel/host/host.h"
 
 #define IMAGE_LIMIT (64ULL << 20)
@@ -43,6 +46,10 @@ typedef struct {
     uint64_t stack_base;
     int exited;
     int exit_code;
+#ifdef MOTOKO_MK_BRIDGE
+    cpu mk;
+    int bridge_ready;
+#endif
 } a64cpu;
 
 static void die(const char *msg) {
@@ -50,7 +57,7 @@ static void die(const char *msg) {
     exit(2);
 }
 
-static uint8_t *guest_ptr(a64cpu *c, uint64_t va, uint64_t len) {
+static uint8_t *a64_guest_ptr(a64cpu *c, uint64_t va, uint64_t len) {
     if (va >= c->image_base && va + len >= va && va + len <= c->image_base + c->image_size)
         return c->image + (va - c->image_base);
     if (c->heap && va >= c->heap_base && va + len >= va && va + len <= c->heap_base + c->heap_size)
@@ -64,31 +71,31 @@ static uint8_t *guest_ptr(a64cpu *c, uint64_t va, uint64_t len) {
     return NULL;
 }
 
-static uint32_t fetch32(a64cpu *c, uint64_t va) {
-    uint8_t *p = guest_ptr(c, va, 4);
+static uint32_t a64_fetch32(a64cpu *c, uint64_t va) {
+    uint8_t *p = a64_guest_ptr(c, va, 4);
     if (!p) die("fetch outside guest image");
     uint32_t v;
     memcpy(&v, p, 4);
     return v;
 }
 
-static uint64_t fetch64(a64cpu *c, uint64_t va) {
-    uint8_t *p = guest_ptr(c, va, 8);
+static uint64_t a64_fetch64(a64cpu *c, uint64_t va) {
+    uint8_t *p = a64_guest_ptr(c, va, 8);
     if (!p) die("load outside guest image");
     uint64_t v;
     memcpy(&v, p, 8);
     return v;
 }
 
-static void store64(a64cpu *c, uint64_t va, uint64_t v) {
-    uint8_t *p = guest_ptr(c, va, 8);
+static void a64_store64(a64cpu *c, uint64_t va, uint64_t v) {
+    uint8_t *p = a64_guest_ptr(c, va, 8);
     if (!p) die("store outside guest image");
     memcpy(p, &v, 8);
 }
 
-static int guest_str(a64cpu *c, uint64_t va, char *out, size_t cap) {
+static int a64_guest_str(a64cpu *c, uint64_t va, char *out, size_t cap) {
     for (size_t i = 0; i < cap; i++) {
-        uint8_t *p = guest_ptr(c, va + i, 1);
+        uint8_t *p = a64_guest_ptr(c, va + i, 1);
         if (!p) return -1;
         out[i] = (char)*p;
         if (!out[i]) return 0;
@@ -231,32 +238,133 @@ static int load_elf(a64cpu *c, const char *path) {
 }
 
 static int guest_write(a64cpu *c, int fd, uint64_t va, uint64_t len) {
-    uint8_t *p = guest_ptr(c, va, len);
+    uint8_t *p = a64_guest_ptr(c, va, len);
     if (!p) return -EFAULT;
     ssize_t n = write(fd, p, (size_t)len);
     return n < 0 ? -errno : (int)n;
 }
 
 static int guest_read(a64cpu *c, int fd, uint64_t va, uint64_t len) {
-    uint8_t *p = guest_ptr(c, va, len);
+    uint8_t *p = a64_guest_ptr(c, va, len);
     if (!p) return -EFAULT;
     ssize_t n = read(fd, p, (size_t)len);
     return n < 0 ? -errno : (int)n;
 }
 
+#ifdef MOTOKO_MK_BRIDGE
+/* Map an AArch64 generic syscall to the x86_64 number used by mk.
+ * Only calls whose data layout is identical are bridged.  struct stat,
+ * statx, mmap and brk stay on the AArch64 path until their layouts are
+ * translated explicitly. */
+static uint64_t mk_nr(uint64_t nr) {
+    switch (nr) {
+    case 63: return 0;    /* read */
+    case 64: return 1;    /* write */
+    case 56: return 257;  /* openat */
+    case 57: return 3;    /* close */
+    case 49: return 80;   /* chdir */
+    case 50: return 81;   /* fchdir */
+    case 17: return 79;   /* getcwd */
+    case 34: return 258;  /* mkdirat */
+    case 35: return 263;  /* unlinkat */
+    case 38: return 264;  /* renameat */
+    case 48: return 269;  /* faccessat */
+    case 61: return 217;  /* getdents64 */
+    case 62: return 8;    /* lseek */
+    case 25: return 72;   /* fcntl */
+    case 23: return 32;   /* dup */
+    case 24: return 292;  /* dup3 */
+    case 59: return 293;  /* pipe2 */
+    case 93: return 60;   /* exit */
+    case 94: return 231;  /* exit_group */
+    case 113: return 228; /* clock_gettime */
+    case 160: return 63;  /* uname */
+    case 169: return 96;  /* gettimeofday */
+    case 172: return 39;  /* getpid */
+    case 173: return 110; /* getppid */
+    case 178: return 186; /* gettid */
+    case 278: return 318; /* getrandom */
+    default: return UINT64_MAX;
+    }
+}
+
+static void mk_init(a64cpu *c) {
+    if (c->bridge_ready) return;
+    memset(&c->mk, 0, sizeof(c->mk));
+    for (int i = 0; i < 16; i++) c->mk.fds[i] = -1;
+    c->mk.fds[0] = 0; c->mk.fds[1] = 1; c->mk.fds[2] = 2;
+    const char *root = getenv("MOTOKO_GUEST_ROOT");
+    snprintf(c->mk.root, sizeof(c->mk.root), "%s",
+             root && *root ? root : "/tmp/motoko-guest-root");
+    char real[PATH_MAX];
+    if (realpath(c->mk.root, real) != NULL)
+        snprintf(c->mk.root, sizeof(c->mk.root), "%s", real);
+    snprintf(c->mk.cwd, sizeof(c->mk.cwd), "/");
+    c->bridge_ready = 1;
+}
+
+static void mk_sync_in(a64cpu *c, uint64_t nr) {
+    cpu *k = &c->mk;
+    k->r[0] = nr;
+    k->r[7] = c->x[0]; k->r[6] = c->x[1]; k->r[2] = c->x[2];
+    k->r[10] = c->x[3]; k->r[8] = c->x[4]; k->r[9] = c->x[5];
+    k->mem = c->image; k->base = c->image_base; k->size = c->image_size;
+    k->stack = c->stack; k->stack_base = c->stack_base; k->stack_size = STACK_SIZE;
+    k->heap = c->heap; k->heap_base = c->heap_base;
+    k->heap_size = c->heap_size; k->heap_cur = c->heap_cur;
+    k->nvma = 0;
+    for (int i = 0; i < c->nmaps && k->nvma < 32; i++) {
+        k->vmas[k->nvma].base = c->maps[i].base;
+        k->vmas[k->nvma].size = c->maps[i].size;
+        k->vmas[k->nvma].host = c->maps[i].host;
+        k->vmas[k->nvma].shared = 0;
+        k->vmas[k->nvma].prot = 0;
+        k->nvma++;
+    }
+}
+
+static int mk_call(a64cpu *c, uint64_t nr) {
+    mk_init(c);
+    if (getenv("A64MK_DEBUG"))
+        fprintf(stderr, "a64mk: in nr=%llu x0=%llx x1=%llx x2=%llx x3=%llx\n",
+                (unsigned long long)nr, (unsigned long long)c->x[0],
+                (unsigned long long)c->x[1], (unsigned long long)c->x[2],
+                (unsigned long long)c->x[3]);
+    mk_sync_in(c, mk_nr(nr));
+    int r = mk_syscall(&c->mk);
+    c->x[0] = c->mk.r[0];
+    if (getenv("A64MK_DEBUG"))
+        fprintf(stderr, "a64mk: nr=%llu -> %llu args=%llx,%llx,%llx,%llx ret=%lld\n",
+                (unsigned long long)nr, (unsigned long long)mk_nr(nr),
+                (unsigned long long)c->x[0], (unsigned long long)c->x[1],
+                (unsigned long long)c->x[2], (unsigned long long)c->x[3],
+                (long long)(int64_t)c->mk.r[0]);
+    if (nr == 93 || nr == 94) {
+        c->exit_code = (int)c->mk.exit_code;
+        c->exited = 1;
+    }
+    return r;
+}
+
+#endif
+
 static int do_syscall(a64cpu *c) {
     uint64_t nr = c->x[8];
+#ifdef MOTOKO_MK_BRIDGE
+    uint64_t bridged = mk_nr(nr);
+    if (bridged != UINT64_MAX) return mk_call(c, nr);
+#endif
     switch (nr) {
     case 500: { /* same Motoko host ABI as x86_64 mk */
         int op = (int)c->x[0];
         char req[256];
-        if (guest_str(c, c->x[1], req, sizeof(req)) != 0) {
+        if (a64_guest_str(c, c->x[1], req, sizeof(req)) != 0) {
             c->x[0] = (uint64_t)-ENAMETOOLONG; return 0;
         }
         uint64_t cap = c->x[3];
         if (cap > 4096) cap = 4096;
         if (cap == 0) { c->x[0] = (uint64_t)-EINVAL; return 0; }
-        uint8_t *out = guest_ptr(c, c->x[2], cap);
+        uint8_t *out = a64_guest_ptr(c, c->x[2], cap);
         if (!out) { c->x[0] = (uint64_t)-EFAULT; return 0; }
         int n = mk_host_call(op, req, (char *)out, (size_t)cap);
         c->x[0] = (uint64_t)n;
@@ -269,11 +377,11 @@ static int do_syscall(a64cpu *c) {
         if (cnt < 0 || cnt > 8) { c->x[0] = (uint64_t)-EINVAL; return 0; }
         ssize_t total = 0;
         for (int i = 0; i < cnt; i++) {
-            uint8_t *ip = guest_ptr(c, iov + (uint64_t)i * 16, 16);
+            uint8_t *ip = a64_guest_ptr(c, iov + (uint64_t)i * 16, 16);
             if (!ip) { c->x[0] = (uint64_t)-EFAULT; return 0; }
             uint64_t base, len;
             memcpy(&base, ip, 8); memcpy(&len, ip + 8, 8);
-            uint8_t *bp = guest_ptr(c, base, len);
+            uint8_t *bp = a64_guest_ptr(c, base, len);
             if (!bp) { c->x[0] = (uint64_t)-EFAULT; return 0; }
             ssize_t n = write(fd, bp, (size_t)len);
             if (n < 0) { c->x[0] = (uint64_t)n; return 0; }
@@ -333,7 +441,7 @@ static int do_syscall(a64cpu *c) {
     case 29: c->x[0] = (uint64_t)-ENOTTY; return 0; /* ioctl */
     case 56: { /* openat */
         char gp[PATH_MAX], hp[PATH_MAX];
-        if (guest_str(c, c->x[1], gp, sizeof(gp)) != 0) { c->x[0] = (uint64_t)-EFAULT; return 0; }
+        if (a64_guest_str(c, c->x[1], gp, sizeof(gp)) != 0) { c->x[0] = (uint64_t)-EFAULT; return 0; }
         int e = guest_path_host(gp, hp, sizeof(hp), 1);
         if (e != 0) { c->x[0] = (uint64_t)e; return 0; }
         int fd = openat(AT_FDCWD, hp, (int)c->x[2], (mode_t)c->x[3]);
@@ -350,7 +458,7 @@ static int do_syscall(a64cpu *c) {
     case 160: { /* uname */
         struct utsname u;
         if (uname(&u) != 0) { c->x[0] = (uint64_t)-errno; return 0; }
-        uint8_t *p = guest_ptr(c, c->x[0], 390);
+        uint8_t *p = a64_guest_ptr(c, c->x[0], 390);
         if (!p) { c->x[0] = (uint64_t)-EFAULT; return 0; }
         memset(p, 0, 390);
         memcpy(p + 0, u.sysname, sizeof(u.sysname));
@@ -428,7 +536,7 @@ static void set_sub_flags(a64cpu *c, uint64_t a, uint64_t b, uint64_t r, int is6
 
 static int step(a64cpu *c) {
     uint64_t pc = c->pc;
-    uint32_t insn = fetch32(c, pc);
+    uint32_t insn = a64_fetch32(c, pc);
     if (getenv("A64_DEBUG")) fprintf(stderr, "pc=%" PRIx64 " insn=%08x sp=%" PRIx64 " x0=%" PRIx64 " x1=%" PRIx64 " x2=%" PRIx64 " x19=%" PRIx64 "\n", pc, insn, c->sp, c->x[0], c->x[1], c->x[2], c->x[19]);
     c->pc = pc + 4;
 
@@ -491,7 +599,7 @@ static int step(a64cpu *c) {
         int rn = (insn >> 5) & 31, rt = insn & 31;
         uint64_t base = (rn == 31) ? c->sp : c->x[rn];
         uint64_t addr = base + (uint64_t)((insn >> 10) & 0xfff) * 16;
-        uint8_t *p = guest_ptr(c, addr, 16);
+        uint8_t *p = a64_guest_ptr(c, addr, 16);
         if (!p) die("store outside");
         memcpy(p, c->v[rt], 16);
         return 0;
@@ -500,7 +608,7 @@ static int step(a64cpu *c) {
         int rn = (insn >> 5) & 31, rt = insn & 31;
         int64_t imm = sx((insn >> 12) & 0x1ff, 9);
         uint64_t base = (rn == 31) ? c->sp : c->x[rn];
-        uint8_t *p = guest_ptr(c, base + (uint64_t)imm, 16);
+        uint8_t *p = a64_guest_ptr(c, base + (uint64_t)imm, 16);
         if (!p) die("store outside");
         memcpy(p, c->v[rt], 16);
         return 0;
@@ -512,7 +620,7 @@ static int step(a64cpu *c) {
         int rn = (insn >> 5) & 31, rt = insn & 31, rt2 = (insn >> 10) & 31;
         uint64_t base = (rn == 31) ? c->sp : c->x[rn];
         uint64_t addr = base + ((mode == 2 || mode == 3) ? (uint64_t)imm : 0);
-        uint8_t *p = guest_ptr(c, addr, 32);
+        uint8_t *p = a64_guest_ptr(c, addr, 32);
         if (!p) die("vector pair outside");
         if (load) { memcpy(c->v[rt], p, 16); memcpy(c->v[rt2], p + 16, 16); }
         else { memcpy(p, c->v[rt], 16); memcpy(p + 16, c->v[rt2], 16); }
@@ -775,7 +883,7 @@ static int step(a64cpu *c) {
         uint64_t off = sx(((insn >> 5) & 0x7ffff) << 2, 21);
         uint64_t addr = pc + off;
         int sf = (insn >> 31) & 1;
-        c->x[insn & 31] = sf ? fetch64(c, addr) : (uint32_t)fetch32(c, addr);
+        c->x[insn & 31] = sf ? a64_fetch64(c, addr) : (uint32_t)a64_fetch32(c, addr);
         return 0;
     }
     if ((insn & 0x3b000000U) == 0x38000000U && ((insn >> 21) & 1)) { /* ldr/str register offset */
@@ -793,17 +901,17 @@ static int step(a64cpu *c) {
         uint64_t addr = base + idx;
         uint64_t v = 0;
         if (load) {
-            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("load outside"); v = *p; }
-            else if (size == 1) { uint16_t x; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
-            else if (size == 2) { uint32_t x; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
-            else v = fetch64(c, addr);
+            if (size == 0) { uint8_t *p = a64_guest_ptr(c, addr, 1); if (!p) die("load outside"); v = *p; }
+            else if (size == 1) { uint16_t x; uint8_t *p = a64_guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
+            else if (size == 2) { uint32_t x; uint8_t *p = a64_guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
+            else v = a64_fetch64(c, addr);
             c->x[rt] = (opc == 2) ? (uint64_t)(int64_t)(int32_t)v : ((size == 3) ? v : (uint32_t)v);
         } else {
             v = c->x[rt];
-            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
-            else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
-            else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
-            else store64(c, addr, v);
+            if (size == 0) { uint8_t *p = a64_guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
+            else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = a64_guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
+            else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = a64_guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
+            else a64_store64(c, addr, v);
         }
         return 0;
     }
@@ -818,17 +926,17 @@ static int step(a64cpu *c) {
         uint64_t addr = base + ((mode == 3) ? (uint64_t)imm : 0);
         uint64_t v = 0;
         if (load) {
-            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("load outside"); v = *p; }
-            else if (size == 1) { uint16_t x; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
-            else if (size == 2) { uint32_t x; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
-            else v = fetch64(c, addr);
+            if (size == 0) { uint8_t *p = a64_guest_ptr(c, addr, 1); if (!p) die("load outside"); v = *p; }
+            else if (size == 1) { uint16_t x; uint8_t *p = a64_guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
+            else if (size == 2) { uint32_t x; uint8_t *p = a64_guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
+            else v = a64_fetch64(c, addr);
             c->x[rt] = (size == 3) ? v : (uint32_t)v;
         } else {
             v = c->x[rt];
-            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
-            else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
-            else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
-            else store64(c, addr, v);
+            if (size == 0) { uint8_t *p = a64_guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
+            else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = a64_guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
+            else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = a64_guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
+            else a64_store64(c, addr, v);
         }
         if (mode == 1 || mode == 3) {
             uint64_t nb = base + (uint64_t)imm;
@@ -849,17 +957,17 @@ static int step(a64cpu *c) {
         uint64_t addr = base + off;
         uint64_t v = 0;
         if (load) {
-            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("load outside"); v = *p; }
-            else if (size == 1) { uint32_t x; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
-            else if (size == 2) { uint32_t x; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
-            else { v = fetch64(c, addr); }
+            if (size == 0) { uint8_t *p = a64_guest_ptr(c, addr, 1); if (!p) die("load outside"); v = *p; }
+            else if (size == 1) { uint32_t x; uint8_t *p = a64_guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
+            else if (size == 2) { uint32_t x; uint8_t *p = a64_guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
+            else { v = a64_fetch64(c, addr); }
             c->x[rt] = (size == 3) ? v : (uint32_t)v;
         } else {
             v = c->x[rt];
-            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
-            else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
-            else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
-            else store64(c, addr, v);
+            if (size == 0) { uint8_t *p = a64_guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
+            else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = a64_guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
+            else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = a64_guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
+            else a64_store64(c, addr, v);
         }
         return 0;
     }
@@ -872,12 +980,12 @@ static int step(a64cpu *c) {
         uint64_t addr = base + ((mode == 2 || mode == 3) ? (uint64_t)imm : 0);
         uint32_t v1 = 0, v2 = 0;
         if (load) {
-            uint8_t *p = guest_ptr(c, addr, 8);
+            uint8_t *p = a64_guest_ptr(c, addr, 8);
             if (!p) die("pair outside");
             memcpy(&v1, p, 4); memcpy(&v2, p + 4, 4);
             c->x[rt] = v1; c->x[rt2] = v2;
         } else {
-            uint8_t *p = guest_ptr(c, addr, 8);
+            uint8_t *p = a64_guest_ptr(c, addr, 8);
             if (!p) die("pair outside");
             v1 = (uint32_t)c->x[rt]; v2 = (uint32_t)c->x[rt2];
             memcpy(p, &v1, 4); memcpy(p + 4, &v2, 4);
@@ -897,11 +1005,11 @@ static int step(a64cpu *c) {
         uint64_t addr = base + ((mode == 2 || mode == 3) ? (uint64_t)imm : 0);
         uint64_t rt = c->x[insn & 31], rt2 = c->x[(insn >> 10) & 31];
         if (load) {
-            rt = fetch64(c, addr);
-            rt2 = fetch64(c, addr + 8);
+            rt = a64_fetch64(c, addr);
+            rt2 = a64_fetch64(c, addr + 8);
         } else {
-            store64(c, addr, rt);
-            store64(c, addr + 8, rt2);
+            a64_store64(c, addr, rt);
+            a64_store64(c, addr + 8, rt2);
         }
         if (load) { c->x[insn & 31] = rt; c->x[(insn >> 10) & 31] = rt2; }
         if (mode == 1 || mode == 3) {
