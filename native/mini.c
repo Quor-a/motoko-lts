@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,9 +47,19 @@ void mk_store_dump(uint64_t lo, uint64_t hi) {
     }
     close(fd);
 }
+/* A bad guest image must cost one process, not the whole session: sched_run
+ * arms this jump buffer around every step and turns the abort into a
+ * signal-death for the offending task. */
+static sigjmp_buf g_abort;
+static volatile int g_abort_armed;
+
 static void die(const char *s) {
     fprintf(stderr, "mini: %s\n", s);
     if (mk_dbg("MINI_RING") && !mk_dbg("MINI_RING_OFF")) ring_dump();
+    if (g_abort_armed) {
+        g_abort_armed = 0;
+        siglongjmp(g_abort, 11);
+    }
     _exit(127);
 }
 
@@ -138,13 +149,15 @@ uint8_t *guest_ptr(cpu *c, uint64_t va, uint64_t len) {
 
 uint8_t fetch8(cpu *c, uint64_t va) {
     uint8_t *p = guest_ptr(c, va, 1);
-    if (!p) die("fetch outside guest memory");
+    if (!p) { char m[96]; snprintf(m, sizeof m, "fetch outside guest memory va=%#llx rip=%#llx",
+                                    (unsigned long long)va, (unsigned long long)c->rip); die(m); }
     return *p;
 }
 
 uint32_t fetch32(cpu *c, uint64_t va) {
     uint8_t *p = guest_ptr(c, va, 4);
-    if (!p) die("fetch outside guest memory");
+    if (!p) { char m[96]; snprintf(m, sizeof m, "fetch outside guest memory va=%#llx rip=%#llx",
+                                    (unsigned long long)va, (unsigned long long)c->rip); die(m); }
     uint32_t v;
     memcpy(&v, p, 4);
     return v;
@@ -152,7 +165,8 @@ uint32_t fetch32(cpu *c, uint64_t va) {
 
 uint64_t fetch64(cpu *c, uint64_t va) {
     uint8_t *p = guest_ptr(c, va, 8);
-    if (!p) die("fetch outside guest memory");
+    if (!p) { char m[96]; snprintf(m, sizeof m, "fetch outside guest memory va=%#llx rip=%#llx",
+                                    (unsigned long long)va, (unsigned long long)c->rip); die(m); }
     uint64_t v;
     memcpy(&v, p, 8);
     return v;
@@ -895,6 +909,34 @@ static int x87(cpu *c, uint8_t op, int rex)
     return 1;
 }
 
+
+/* 16-bit ALU with flags; returns the result. kind uses the standard /0../7
+ * encoding (add, or, adc, sbb, and, sub, xor, cmp). */
+static uint16_t alu16(cpu *c, int kind, uint16_t a, uint16_t b)
+{
+    uint16_t r = 0;
+    switch (kind) {
+    case 0: r = (uint16_t)(a + b); break;
+    case 1: r = (uint16_t)(a | b); break;
+    case 2: r = (uint16_t)(a + b + (c->cf ? 1 : 0)); break;
+    case 3: r = (uint16_t)(a - b - (c->cf ? 1 : 0)); break;
+    case 4: r = (uint16_t)(a & b); break;
+    case 5: r = (uint16_t)(a - b); break;
+    case 6: r = (uint16_t)(a ^ b); break;
+    default: r = (uint16_t)(a - b); break;
+    }
+    c->zf = (r == 0);
+    c->sf = (r & 0x8000) != 0;
+    if (kind == 0 || kind == 2 || kind == 5 || kind == 7)
+        c->of = ((a ^ r) & (b ^ r) & 0x8000) != 0;
+    else
+        c->of = 0;
+    if (kind == 0 || kind == 2) c->cf = (r < a);
+    else if (kind == 3 || kind == 5 || kind == 7) c->cf = (a < b);
+    else c->cf = 0;
+    return r;
+}
+
 static int step(cpu *c) {
     if (mk_dbg("MINI_ASM_TRACE")) {
         if (!g_asm) g_asm = fopen("/tmp/mk_asm.log", "w");
@@ -1029,7 +1071,7 @@ static int step(cpu *c) {
             rex = p;
             p = fetch8(c, c->rip++);
         }
-        if ((p & 0xc7) == 0x05) { /* ALU ax, imm16: add/or/adc/sbb/and/sub/xor/cmp */
+        if (p < 0x40 && (p & 0x07) == 0x05) { /* ALU ax, imm16: add/or/adc/sbb/and/sub/xor/cmp */
             uint16_t imm = read16(c, c->rip);
             c->rip += 2;
             uint16_t v = (uint16_t)reg(c, 0);
@@ -1184,7 +1226,47 @@ static int step(cpu *c) {
             c->of = (((a ^ imm) & (a ^ r)) >> 15) & 1;
             return 0;
         }
-        if ((p & 0xc7) == 0x01 || (p & 0xc7) == 0x03) { /* 16-bit ALU r/m,r and r,r/m */
+        if (p == 0x81 || p == 0x83) { /* 16-bit group 1 with immediate */
+            operand o = decode_modrm(c, rex);
+            uint16_t v = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
+            uint16_t imm;
+            if (p == 0x83) imm = (uint16_t)(int16_t)(int8_t)fetch8(c, c->rip++);
+            else { imm = read16(c, c->rip); c->rip += 2; }
+            int kind = o.reg & 7;
+            uint16_t r = alu16(c, kind, v, imm);
+            if (kind != 7) {
+                if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | r;
+                else write16(c, o.addr, r);
+            }
+            return 0;
+        }
+        if (p >= 0xb8 && p <= 0xbf) { /* mov r16, imm16 */
+            uint16_t imm = read16(c, c->rip);
+            c->rip += 2;
+            int rn = (p & 7) | ((rex & 1) ? 8 : 0);
+            c->r[rn] = (c->r[rn] & ~0xffffULL) | imm;
+            return 0;
+        }
+        if (p == 0xc7) { /* mov r/m16, imm16 */
+            operand o = decode_modrm(c, rex);
+            uint16_t imm = read16(c, c->rip);
+            c->rip += 2;
+            if (o.reg == 0) {
+                if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | imm;
+                else write16(c, o.addr, imm);
+            }
+            return 0;
+        }
+        if (p == 0x85) { /* test r/m16, r16 */
+            operand o = decode_modrm(c, rex);
+            uint16_t v = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
+            uint16_t r = alu16(c, 4, v, (uint16_t)reg(c, o.reg));
+            (void)r;
+            return 0;
+        }
+        /* Only 0x00-0x3b: 0x81/0x83/0x85 also match those bit patterns but carry
+         * an immediate, and swallowing their operands desynchronises the stream. */
+        if (p < 0x40 && ((p & 0x07) == 0x01 || (p & 0x07) == 0x03)) { /* 16-bit ALU */
             operand o = decode_modrm(c, rex);
             uint16_t rm = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
             uint16_t rv = (uint16_t)reg(c, o.reg);
@@ -3215,8 +3297,20 @@ static int sched_run(void) {
             }
         }
         g_run = t;
-        int rc = t->retry_syscall ? (t->retry_syscall = 0, mk_syscall(&t->c))
-                                  : step(&t->c);
+        int rc;
+        g_abort_armed = 1;
+        if (sigsetjmp(g_abort, 1) != 0) {
+            /* The task died inside the interpreter (bad image, wild jump, ...):
+             * report it as SIGSEGV and keep the rest of the session alive. */
+            g_abort_armed = 0;
+            fflush(stdout);
+            task_zombie(t, 0x80 | 11);
+            if (t == g_run) g_run = t->next;
+            continue;
+        }
+        rc = t->retry_syscall ? (t->retry_syscall = 0, mk_syscall(&t->c))
+                              : step(&t->c);
+        g_abort_armed = 0;
         if (rc == 0) {
             if (++slices >= 20000) { slices = 0; if (g_run->next) g_run = g_run->next; }
             continue;
