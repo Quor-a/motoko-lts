@@ -7,11 +7,12 @@ all: mini tests/hello.elf tests/argv.elf tests/argv_str.elf tests/hostcall.elf
 mini: mini.c mini.h ../kernel/mk/kernel.c ../kernel/host/host.c ../kernel/host/host.h
 	$(CC) $(CFLAGS) -o $@ mini.c ../kernel/mk/kernel.c ../kernel/host/host.c
 
-a64mini: a64mini.c
-	$(CC) $(CFLAGS) -o $@ $<
+a64mini: a64mini.c ../kernel/host/host.c ../kernel/host/host.h
+	$(CC) $(CFLAGS) -o $@ a64mini.c ../kernel/host/host.c
 
 # Optional: static AArch64 musl toolchain used only for build-host tests.
 A64_MUSL_CC ?= /tmp/musl-a64/bin/musl-gcc
+A64_ASM_CC ?= aarch64-linux-gnu-gcc
 
 tests/hello.elf: tests/hello.S
 	$(CC) -nostdlib -static -no-pie -o $@ $<
@@ -171,8 +172,14 @@ a64muslcat: a64mini tests/a64_musl_cat.elf
 tests/a64_ops.elf: tests/a64_ops.S
 	aarch64-linux-gnu-gcc -nostdlib -static -no-pie -o $@ $<
 
+tests/a64_hostcall.elf: tests/a64_hostcall.S
+	$(A64_ASM_CC) -nostdlib -static -Wl,-e,_start -o $@ $<
+
 a64ops: a64mini tests/a64_ops.elf
 	./a64mini tests/a64_ops.elf
+
+a64hostcall: a64mini tests/a64_hostcall.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./a64mini tests/a64_hostcall.elf
 
 tests/a64_deny.elf: tests/a64_deny.S
 	aarch64-linux-gnu-gcc -nostdlib -static -no-pie -o $@ $<
@@ -183,4 +190,4 @@ a64deny: a64mini tests/a64_deny.elf
 clean:
 	rm -f mini a64mini tests/*.elf
 
-.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statfs sharedmap mremap statx pipe fsops linkops a64hello a64cat a64ops a64deny a64musl a64muslcat clean
+.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statfs sharedmap mremap statx pipe fsops linkops a64hello a64cat a64ops a64deny a64musl a64muslcat a64hostcall clean

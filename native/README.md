@@ -21,6 +21,21 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/mini native/tests/cat.elf /hel
 边界：rootfs 仍是宿主目录 + `realpath` 前缀校验，不是对象存储；没有
 进程/信号/PTY/COW。详见 `kernel/mk/README.md`。
 
+## N3.3：AArch64 接同一张 host ABI
+
+`a64mini.c` 现在也把 syscall `500` 接到 `mk_host_call()`；AArch64 用
+`x0=op / x1=request / x2=out / x3=cap`，x86_64 用
+`rdi/rsi/rdx/r10`，语义相同。这样宿主桥不再只存在于 x86_64 原型：
+
+```bash
+make -C native a64mini
+make -C native a64hostcall A64_ASM_CC=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+```
+
+构建机结果：`a64_hostcall.elf` 输出 `info`、`clock`、`random(16)`；
+`android` 在没有 provider 时返回 `-ENOSYS`，退出 0。它仍不是 APK 运行时，
+AArch64 engine 也还没有接到完整的 `kernel/mk` VFS 语义。
+
 
 This directory is the build-host lab for the staged runtime described in
 `docs/native-runtime-roadmap.md`. It is not installed in the APK and it does not

@@ -29,6 +29,11 @@ return = bytes written, or -errno
 
 Operations:
 
+Both CPU engines use the same semantics:
+
+- x86_64: `rax=500`, `rdi/rsi/rdx/r10`.
+- AArch64: `x8=500`, `x0/x1/x2/x3`.
+
 | op | name | request | response |
 |---|---|---|---|
 | 0 | info | ignored | `sysname=...`, `machine=...`, `uid=...` |
@@ -62,9 +67,20 @@ make -C native mini tests/hostcall.elf
 MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/mini native/tests/hostcall.elf
 ```
 
-The guest probe calls `info`, `clock`, `random(16)` and `android("battery")`.
-On the build host the first three return text and the last returns `-ENOSYS`;
-the probe exits 0 only if that contract holds.
+The x86_64 guest probe calls `info`, `clock`, `random(16)` and
+`android("battery")`. On the build host the first three return text and the
+last returns `-ENOSYS`; the probe exits 0 only if that contract holds.
+
+The AArch64 twin is `native/tests/a64_hostcall.elf`:
+
+```sh
+make -C native a64mini
+make -C native a64hostcall \
+  A64_ASM_CC=$ANDROID_SDK/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+```
+
+It proves the host ABI is not x86_64-only; it does not prove the AArch64
+engine is ready for an APK user space.
 
 Android library build (NDK 29, both ABIs):
 

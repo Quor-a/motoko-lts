@@ -61,8 +61,9 @@ static int libc_random(const char *request, char *out, size_t cap) {
         if (out[i * 2] > '9') out[i * 2] = (char)(out[i * 2] - '0' - 10 + 'a');
         if (out[i * 2 + 1] > '9') out[i * 2 + 1] = (char)(out[i * 2 + 1] - '0' - 10 + 'a');
     }
-    out[got * 2] = 0;
-    return (int)(got * 2);
+    out[got * 2] = '\n';
+    out[got * 2 + 1] = 0;
+    return (int)(got * 2 + 1);
 }
 
 static int libc_call(void *ctx, int op, const char *request, char *out, size_t cap) {

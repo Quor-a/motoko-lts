@@ -21,6 +21,8 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#include "../kernel/host/host.h"
+
 #define IMAGE_LIMIT (64ULL << 20)
 #define STACK_SIZE  (1ULL << 20)
 
@@ -245,6 +247,21 @@ static int guest_read(a64cpu *c, int fd, uint64_t va, uint64_t len) {
 static int do_syscall(a64cpu *c) {
     uint64_t nr = c->x[8];
     switch (nr) {
+    case 500: { /* same Motoko host ABI as x86_64 mk */
+        int op = (int)c->x[0];
+        char req[256];
+        if (guest_str(c, c->x[1], req, sizeof(req)) != 0) {
+            c->x[0] = (uint64_t)-ENAMETOOLONG; return 0;
+        }
+        uint64_t cap = c->x[3];
+        if (cap > 4096) cap = 4096;
+        if (cap == 0) { c->x[0] = (uint64_t)-EINVAL; return 0; }
+        uint8_t *out = guest_ptr(c, c->x[2], cap);
+        if (!out) { c->x[0] = (uint64_t)-EFAULT; return 0; }
+        int n = mk_host_call(op, req, (char *)out, (size_t)cap);
+        c->x[0] = (uint64_t)n;
+        return 0;
+    }
     case 66: { /* writev */
         int fd = (int)c->x[0];
         uint64_t iov = c->x[1];
