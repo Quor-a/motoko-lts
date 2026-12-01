@@ -69,6 +69,9 @@ tests/pipe.elf: tests/pipe.c
 tests/fsops.elf: tests/fsops.c
 	$(MUSL_CC) -static -O2 -o $@ $<
 
+tests/linkops.elf: tests/linkops.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
 ls: tests/ls.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/ls.elf /
 
@@ -108,7 +111,10 @@ pipe: tests/pipe.elf
 fsops: tests/fsops.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/fsops.elf
 
+linkops: tests/linkops.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/linkops.elf
+
 clean:
 	rm -f mini tests/*.elf
 
-.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statx pipe fsops clean
+.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statx pipe fsops linkops clean

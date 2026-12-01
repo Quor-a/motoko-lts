@@ -48,6 +48,7 @@ small file/directory programs need: `read`, `write`, `writev`, `ioctl`,
 `newfstatat`, `getdents64`, `chdir`/`fchdir`/`getcwd`, `readlink`/`readlinkat`,
 `openat2`, `statx`, `dup`/`dup2`/`dup3`, `pipe`/`pipe2`,
 `mkdir`/`mkdirat`/`rmdir`, `unlink`/`unlinkat`, `rename`/`renameat`,
+`symlink`/`symlinkat` and `link`/`linkat`,
 `access`/`faccessat`/`faccessat2`, `getrandom`,
 `clock_gettime`/`gettimeofday`/`time`, `sched_yield`, `uname`,
 `getuid`/`geteuid`/`getgid`/`getegid`, `getpid`/`getppid`/`gettid` and
@@ -221,8 +222,10 @@ Linux would.
 
 `mkdir`/`mkdirat`, `rmdir`, `unlink`/`unlinkat` and `rename`/`renameat` all
 resolve through the same guest root and check the parent with `realpath` before
-calling the host. They are enough for a small package/tree operation; hard
-links, symlink creation and permission enforcement are still missing.
+calling the host. `symlink`/`symlinkat` prefix an absolute guest target with the
+root so `readlink` can strip it back to `/...`; relative targets are stored as
+given and still checked when opened. `link`/`linkat` make hard links only inside
+the root. Permission enforcement is still missing.
 
 ```bash
 make MUSL_CC=/tmp/musl/bin/musl-gcc tests/pipe.elf tests/fsops.elf
@@ -236,7 +239,9 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/fsops.elf
 ```
 
 `tests/pipe.c` checks `pipe` + `dup`; `tests/fsops.c` checks
-`mkdir`/create/`rename`/`unlink`/`rmdir` and leaves the fixture root clean.
+`mkdir`/create/`rename`/`unlink`/`rmdir`; `tests/linkops.c` checks relative and
+absolute symlinks, read-through-link, hard link and cleanup. The decoder also
+gained byte/imm8 `cmp` forms (`0x38`, `0x3c`, `0x3d`) used by musl `strcmp`.
 
 ## Current limits, on purpose
 

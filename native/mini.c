@@ -1188,6 +1188,35 @@ static int step(cpu *c) {
         return 0;
     }
 
+    if (op == 0x38) { /* cmp r/m8, r8 */
+        operand o = decode_modrm(c, rex);
+        uint8_t a = o.is_reg ? (uint8_t)reg(c, o.rm) : read8(c, o.addr);
+        uint8_t v = (uint8_t)reg(c, o.reg);
+        uint8_t r = a - v;
+        c->zf = (r == 0);
+        c->cf = (a < v);
+        c->sf = ((int8_t)r < 0);
+        c->of = (((a ^ v) & (a ^ r)) >> 7) & 1;
+        return 0;
+    }
+    if (op == 0x3c) { /* cmp al, imm8 */
+        uint8_t a = (uint8_t)reg(c, 0);
+        uint8_t v = fetch8(c, c->rip++);
+        uint8_t r = a - v;
+        c->zf = (r == 0); c->cf = (a < v);
+        c->sf = ((int8_t)r < 0);
+        c->of = (((a ^ v) & (a ^ r)) >> 7) & 1;
+        return 0;
+    }
+    if (op == 0x3d) { /* cmp eax, imm32 */
+        uint32_t a = (uint32_t)reg(c, 0);
+        uint32_t v = fetch32(c, c->rip); c->rip += 4;
+        uint32_t r = a - v;
+        c->zf = (r == 0); c->cf = (a < v);
+        c->sf = ((int32_t)r < 0);
+        c->of = (((a ^ v) & (a ^ r)) >> 31) & 1;
+        return 0;
+    }
     if (op == 0x39) {
         operand o = decode_modrm(c, rex);
         uint64_t a = o.is_reg ? reg(c, o.rm) : read64(c, o.addr);
@@ -1512,6 +1541,51 @@ static int step(cpu *c) {
                 }
                 long r = fcntl(hfd, cmd, arg);
                 set_reg(c, 0, r < 0 ? (uint64_t)-errno : (uint64_t)r);
+                return 0;
+            }
+            if (nr == 88 || nr == 266) { /* symlink / symlinkat */
+                int newdir = (nr == 266) ? (int)reg(c, 6) : AT_FDCWD;
+                uint64_t tgtva = reg(c, 7);
+                uint64_t linkva = (nr == 266) ? reg(c, 2) : reg(c, 6);
+                char target[PATH_MAX], linkg[PATH_MAX], linkh[PATH_MAX], linkr[PATH_MAX], thost[PATH_MAX];
+                if (guest_str(c, tgtva, target, sizeof(target)) != 0 ||
+                    guest_str(c, linkva, linkg, sizeof(linkg)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (target[0] == '/') {
+                    int e = guest_path(c, target, thost, sizeof(thost));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                } else {
+                    snprintf(thost, sizeof(thost), "%s", target);
+                }
+                int e = guest_path_at(c, newdir, linkg, linkh, sizeof(linkh));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, linkh, 0, linkr, sizeof(linkr));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = (nr == 266) ? symlinkat(thost, AT_FDCWD, linkr) : symlink(thost, linkr);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 86 || nr == 265) { /* link / linkat */
+                int olddir = (nr == 265) ? (int)reg(c, 7) : AT_FDCWD;
+                int newdir = (nr == 265) ? (int)reg(c, 2) : AT_FDCWD;
+                uint64_t oldva = (nr == 265) ? reg(c, 6) : reg(c, 7);
+                uint64_t newva = (nr == 265) ? reg(c, 10) : reg(c, 6);
+                int flags = (nr == 265) ? (int)reg(c, 8) : 0;
+                char g1[PATH_MAX], g2[PATH_MAX], h1[PATH_MAX], h2[PATH_MAX], r1[PATH_MAX], r2[PATH_MAX];
+                if (guest_str(c, oldva, g1, sizeof(g1)) != 0 || guest_str(c, newva, g2, sizeof(g2)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, olddir, g1, h1, sizeof(h1));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = guest_path_at(c, newdir, g2, h2, sizeof(h2));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, h1, (flags & AT_SYMLINK_FOLLOW) ? 1 : 0, r1, sizeof(r1));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, h2, 0, r2, sizeof(r2));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = link(r1, r2);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
                 return 0;
             }
             if (nr == 83 || nr == 258) { /* mkdir / mkdirat */

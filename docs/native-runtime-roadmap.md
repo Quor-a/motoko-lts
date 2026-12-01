@@ -169,11 +169,14 @@ cd native && make run
 - `dup`/`dup2`/`dup3` 复制 guest fd 与宿主路径；`pipe`/`pipe2` 分配 guest fd 对；`pipe2` 暂忽略 `O_NONBLOCK`。
 - `mkdir`/`mkdirat`、`rmdir`、`unlink`/`unlinkat`、`rename`/`renameat` 走同一 root 路径层，调用宿主前校验父目录。
 - 新增 `tests/pipe.c`、`tests/fsops.c`；后者覆盖建目录、创建、改名、删除并清理测试树。
-- 硬链接、创建符号链接、真正的权限执行仍未实现。
+- `symlink`/`symlinkat` 对绝对 guest 目标加 root 前缀，`readlink` 再剥回 guest 路径；相对目标按原样存储，打开时复核。`link`/`linkat` 只允许 root 内硬链接。
+- 新增 `tests/linkops.c`；解释器补 `0x38`/`0x3c`/`0x3d` 字节/立即数比较，musl `strcmp` 需要。
+- 真正的权限执行仍未实现。
 
 ```text
 ./mini tests/pipe.elf    pipe ok, exit 0
 ./mini tests/fsops.elf   fsops ok, exit 0
+./mini tests/linkops.elf linkops ok, exit 0
 ```
 
 验收：静态 `cat`、`ls`、`echo` 能跑；路径不会泄漏到 Android 的真实 `/data`。
