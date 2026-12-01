@@ -164,6 +164,18 @@ cd native && make run
 ./mini tests/mmapfile.elf   hello from guest rootfs, exit 0
 ```
 
+第六批（N2.8）补 guest fd 管道与命名空间变更：
+
+- `dup`/`dup2`/`dup3` 复制 guest fd 与宿主路径；`pipe`/`pipe2` 分配 guest fd 对；`pipe2` 暂忽略 `O_NONBLOCK`。
+- `mkdir`/`mkdirat`、`rmdir`、`unlink`/`unlinkat`、`rename`/`renameat` 走同一 root 路径层，调用宿主前校验父目录。
+- 新增 `tests/pipe.c`、`tests/fsops.c`；后者覆盖建目录、创建、改名、删除并清理测试树。
+- 硬链接、创建符号链接、真正的权限执行仍未实现。
+
+```text
+./mini tests/pipe.elf    pipe ok, exit 0
+./mini tests/fsops.elf   fsops ok, exit 0
+```
+
 验收：静态 `cat`、`ls`、`echo` 能跑；路径不会泄漏到 Android 的真实 `/data`。
 
 ### N3：进程、线程、信号、PTY
@@ -201,4 +213,4 @@ cd native && make run
 
 ## 5. 下一步
 
-N1/N1.5/N2.2/N2.5/N2.6/N2.7 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N2.8：COW/回写、强制 `mprotect`，以及同一套路径层在 aarch64 上的最小解释器验证；不同时接 Android。
+N1/N1.5/N2.2/N2.5/N2.6/N2.7/N2.8 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N2.9：COW/回写、强制 `mprotect`，以及同一套路径层在 aarch64 上的最小解释器验证；不同时接 Android。

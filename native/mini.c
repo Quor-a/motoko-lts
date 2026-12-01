@@ -1445,6 +1445,53 @@ static int step(cpu *c) {
                 set_reg(c, 0, (uint64_t)r);
                 return 0;
             }
+            if (nr == 32) { /* dup */
+                int gfd = (int)reg(c, 7);
+                int hfd = guest_fd(c, gfd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                int nh = dup(hfd);
+                if (nh < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                int ng = alloc_fd(c, nh, c->fdpath[gfd]);
+                if (ng < 0) { close(nh); set_reg(c, 0, (uint64_t)-EMFILE); return 0; }
+                set_reg(c, 0, (uint64_t)ng);
+                return 0;
+            }
+            if (nr == 33 || nr == 292) { /* dup2 / dup3 */
+                int oldfd = (int)reg(c, 7), newfd = (int)reg(c, 6);
+                int hfd = guest_fd(c, oldfd);
+                if (hfd < 0 || newfd < 0 || newfd >= 16) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                if (newfd == oldfd) { set_reg(c, 0, (uint64_t)newfd); return 0; }
+                int nh = dup(hfd);
+                if (nh < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                if (c->fds[newfd] >= 0) close(c->fds[newfd]);
+                c->fds[newfd] = nh;
+                snprintf(c->fdpath[newfd], sizeof(c->fdpath[newfd]), "%s", c->fdpath[oldfd]);
+                set_reg(c, 0, (uint64_t)newfd);
+                return 0;
+            }
+            if (nr == 22 || nr == 293) { /* pipe / pipe2 */
+                int p[2];
+                if (pipe(p) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                int g0 = alloc_fd(c, p[0], "");
+                int g1 = (g0 < 0) ? -1 : alloc_fd(c, p[1], "");
+                if (g0 < 0 || g1 < 0) {
+                    if (g0 >= 0) { close(c->fds[g0]); c->fds[g0] = -1; c->fdpath[g0][0] = 0; }
+                    close(p[0]); close(p[1]);
+                    set_reg(c, 0, (uint64_t)-EMFILE);
+                    return 0;
+                }
+                uint8_t *out = guest_ptr(c, reg(c, 7), 8);
+                if (!out) {
+                    close(p[0]); close(p[1]);
+                    c->fds[g0] = -1; c->fds[g1] = -1;
+                    set_reg(c, 0, (uint64_t)-EFAULT);
+                    return 0;
+                }
+                int32_t fds[2] = { g0, g1 };
+                memcpy(out, fds, 8);
+                set_reg(c, 0, 0);
+                return 0;
+            }
             if (nr == 72) { /* fcntl */
                 int gfd = (int)reg(c, 7);
                 int cmd = (int)reg(c, 6);
@@ -1465,6 +1512,72 @@ static int step(cpu *c) {
                 }
                 long r = fcntl(hfd, cmd, arg);
                 set_reg(c, 0, r < 0 ? (uint64_t)-errno : (uint64_t)r);
+                return 0;
+            }
+            if (nr == 83 || nr == 258) { /* mkdir / mkdirat */
+                int dirfd = (nr == 258) ? (int)reg(c, 7) : AT_FDCWD;
+                uint64_t pathva = (nr == 258) ? reg(c, 6) : reg(c, 7);
+                mode_t mode = (mode_t)((nr == 258) ? reg(c, 2) : reg(c, 6));
+                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, host, 0, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = mkdir(real, mode);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 84) { /* rmdir */
+                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, reg(c, 7), guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, AT_FDCWD, guest, host, sizeof(host));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, host, 0, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = rmdir(real);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 87 || nr == 263) { /* unlink / unlinkat */
+                int dirfd = (nr == 263) ? (int)reg(c, 7) : AT_FDCWD;
+                uint64_t pathva = (nr == 263) ? reg(c, 6) : reg(c, 7);
+                int flags = (nr == 263) ? (int)reg(c, 2) : 0;
+                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, host, 0, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = unlinkat(AT_FDCWD, real, flags);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 82 || nr == 264) { /* rename / renameat */
+                int olddir = (nr == 264) ? (int)reg(c, 7) : AT_FDCWD;
+                int newdir = (nr == 264) ? (int)reg(c, 2) : AT_FDCWD;
+                uint64_t oldva = (nr == 264) ? reg(c, 6) : reg(c, 7);
+                uint64_t newva = (nr == 264) ? reg(c, 10) : reg(c, 6);
+                char g1[PATH_MAX], g2[PATH_MAX], h1[PATH_MAX], h2[PATH_MAX], r1[PATH_MAX], r2[PATH_MAX];
+                if (guest_str(c, oldva, g1, sizeof(g1)) != 0 || guest_str(c, newva, g2, sizeof(g2)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, olddir, g1, h1, sizeof(h1));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = guest_path_at(c, newdir, g2, h2, sizeof(h2));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, h1, 0, r1, sizeof(r1));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, h2, 0, r2, sizeof(r2));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = rename(r1, r2);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
                 return 0;
             }
             if (nr == 80) { /* chdir */

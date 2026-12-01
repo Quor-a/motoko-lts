@@ -46,7 +46,9 @@ small file/directory programs need: `read`, `write`, `writev`, `ioctl`,
 (`ARCH_SET_FS` / `ARCH_GET_FS`), `set_tid_address`, `set_robust_list`, `futex`,
 `rseq`, `openat`/`open`, `close`, `lseek`, `fcntl`, `fstat`, `stat`/`lstat`,
 `newfstatat`, `getdents64`, `chdir`/`fchdir`/`getcwd`, `readlink`/`readlinkat`,
-`openat2`, `statx`, `access`/`faccessat`/`faccessat2`, `getrandom`,
+`openat2`, `statx`, `dup`/`dup2`/`dup3`, `pipe`/`pipe2`,
+`mkdir`/`mkdirat`/`rmdir`, `unlink`/`unlinkat`, `rename`/`renameat`,
+`access`/`faccessat`/`faccessat2`, `getrandom`,
 `clock_gettime`/`gettimeofday`/`time`, `sched_yield`, `uname`,
 `getuid`/`geteuid`/`getgid`/`getegid`, `getpid`/`getppid`/`gettid` and
 `exit`/`exit_group`. `futex` is a
@@ -210,6 +212,32 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/mmapfile.elf
 The decoder also gained `66 3d` (`cmp ax, imm16`) for the static-musl mode
 check in the `statx` test.
 
+## N2.8: fd plumbing and namespace mutations
+
+`dup`/`dup2`/`dup3` copy a guest fd together with its remembered path;
+`pipe`/`pipe2` allocate a guest fd pair over a host pipe. `pipe2` ignores
+`O_NONBLOCK` for now, and `dup2` to fd 0/1/2 closes the old host stream, as
+Linux would.
+
+`mkdir`/`mkdirat`, `rmdir`, `unlink`/`unlinkat` and `rename`/`renameat` all
+resolve through the same guest root and check the parent with `realpath` before
+calling the host. They are enough for a small package/tree operation; hard
+links, symlink creation and permission enforcement are still missing.
+
+```bash
+make MUSL_CC=/tmp/musl/bin/musl-gcc tests/pipe.elf tests/fsops.elf
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/pipe.elf
+# pipe ok
+# mini: guest exited 0
+
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/fsops.elf
+# fsops ok
+# mini: guest exited 0
+```
+
+`tests/pipe.c` checks `pipe` + `dup`; `tests/fsops.c` checks
+`mkdir`/create/`rename`/`unlink`/`rmdir` and leaves the fixture root clean.
+
 ## Current limits, on purpose
 
 - x86_64 host and x86_64 guest only; there is no aarch64 backend yet.
@@ -227,6 +255,6 @@ check in the `statx` test.
 - the host `write`/`read` implementations stand in for the syscall layer; guest
   code still cannot call the host kernel itself.
 
-The next gate is N2.8: COW/writeback and enforced `mprotect`, then a small
+The next gate is N2.9: COW/writeback and enforced `mprotect`, then a small
 aarch64 interpreter check and Android integration. Android integration remains
 N5; none of these host results are device results.

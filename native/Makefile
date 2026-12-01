@@ -63,6 +63,12 @@ tests/mmapfile.elf: tests/mmapfile.c
 tests/statx.elf: tests/statx.c
 	$(MUSL_CC) -static -O2 -o $@ $<
 
+tests/pipe.elf: tests/pipe.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
+tests/fsops.elf: tests/fsops.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
 ls: tests/ls.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/ls.elf /
 
@@ -96,7 +102,13 @@ mmapfile: tests/mmapfile.elf
 statx: tests/statx.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/statx.elf
 
+pipe: tests/pipe.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/pipe.elf
+
+fsops: tests/fsops.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/fsops.elf
+
 clean:
 	rm -f mini tests/*.elf
 
-.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statx clean
+.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statx pipe fsops clean
