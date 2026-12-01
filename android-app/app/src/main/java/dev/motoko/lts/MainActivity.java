@@ -2,46 +2,98 @@ package dev.motoko.lts;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.*;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
-import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int REQ_STORAGE = 1001;
+    private static final int BG = 0xFF0B0E0D;
+    private static final int PANEL = 0xFF0B0E0D;
+    private static final int TEXT = 0xFFD7DEDA;
+    private static final int DIM = 0xFF75827C;
+    private static final int GREEN = 0xFF69E59A;
+    private static final int CYAN = 0xFF7CDBD7;
+    private static final int RED = 0xFFF07A7A;
+    private static final int MAX_LOG = 80000;
+    private static final int KEEP_LOG = 55000;
+    private static final String PREF = "motoko.term";
+    private static final String PREF_HISTORY = "history";
+    private static final char HIST_SEP = '\u0001';
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final SpannableStringBuilder log = new SpannableStringBuilder();
+    private final List<String> history = new ArrayList<>();
 
-    private TextView status, output;
+    private LinearLayout root, content, inputRow, keyBar;
+    private TextView screen, prompt;
     private EditText input;
-    private Button bootBtn, runBtn, clearBtn;
     private ScrollView scroll;
+    private HorizontalScrollView keyScroll;
 
     private Bootstrap bs;
     private ShellRunner runner;
     private volatile boolean busy;
+    private volatile boolean canceled;
     private boolean ready;
+    private boolean retryOnTap;
+    private boolean autoScroll = true;
+    private boolean flushQueued;
+    private final Runnable flushLog = () -> {
+        flushQueued = false;
+        boolean stick = autoScroll;
+        screen.setText(log, TextView.BufferType.SPANNABLE);
+        screen.setTextIsSelectable(true);
+        if (stick) scrollDown();
+    };
+    private int histPos;
+    private String draft = "";
+    private String cwd = "/root";
+    private long lastProgressAt;
+    private String lastProgress = "";
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
         buildUi();
+        loadHistory();
         bs = new Bootstrap(this);
         runner = new ShellRunner(this, bs);
+        KeepAliveService.ensureChannel(this);
+        if (Prefs.keepAlive(this)) KeepAliveService.start(this);
 
         if (Build.VERSION.SDK_INT >= 23) {
             if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
@@ -49,134 +101,595 @@ public class MainActivity extends Activity {
                         Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
             }
         }
-        prepare();
+        boot();
     }
 
     private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(14, 19, 17));
-        root.setPadding(dp(10), dp(10), dp(10), dp(10));
-
-        status = new TextView(this);
-        status.setText("准备中…");
-        status.setTextColor(Color.rgb(126, 224, 194));
-        status.setTextSize(12);
-        status.setTypeface(Typeface.MONOSPACE);
-        status.setPadding(0, 0, 0, dp(6));
-        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(12), dp(6), dp(12), dp(4));
 
         scroll = new ScrollView(this);
-        output = new TextView(this);
-        output.setTextColor(Color.rgb(226, 232, 229));
-        output.setBackgroundColor(Color.rgb(8, 12, 10));
-        output.setTextSize(12);
-        output.setTypeface(Typeface.MONOSPACE);
-        output.setPadding(dp(8), dp(8), dp(8), dp(8));
-        output.setTextIsSelectable(true);
-        scroll.addView(output, new ScrollView.LayoutParams(-1, -2));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        scroll.setFillViewport(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.setClipToPadding(false);
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(6), 0, 0);
+        screen = new TextView(this);
+        screen.setBackgroundColor(PANEL);
+        screen.setTextColor(TEXT);
+        screen.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        screen.setTypeface(Typeface.MONOSPACE);
+        screen.setIncludeFontPadding(false);
+        screen.setLineSpacing(dp(3), 1.0f);
+        screen.setLetterSpacing(0.01f);
+        screen.setTextIsSelectable(true);
+        screen.setPadding(dp(2), dp(6), dp(2), dp(10));
+        screen.setOnTouchListener(new View.OnTouchListener() {
+            private float downX, downY;
+            private long downAt;
+
+            @Override public boolean onTouch(View v, android.view.MotionEvent e) {
+                if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                    downX = e.getX();
+                    downY = e.getY();
+                    downAt = android.os.SystemClock.uptimeMillis();
+                } else if (e.getAction() == android.view.MotionEvent.ACTION_UP) {
+                    float dx = Math.abs(e.getX() - downX);
+                    float dy = Math.abs(e.getY() - downY);
+                    if (dx < dp(8) && dy < dp(8)
+                            && android.os.SystemClock.uptimeMillis() - downAt < 280) {
+                        if (retryOnTap) {
+                            retryOnTap = false;
+                            screen.setText("");
+                            log.clear();
+                            boot();
+                        } else {
+                            focusInput(true);
+                        }
+                    }
+                }
+                return false;
+            }
+        });
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setBackgroundColor(PANEL);
+        content.addView(screen, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        scroll.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        scroll.setOnTouchListener(new View.OnTouchListener() {
+            private float downY;
+            private long downAt;
+            @Override public boolean onTouch(View v, android.view.MotionEvent e) {
+                if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                    downY = e.getY();
+                    downAt = android.os.SystemClock.uptimeMillis();
+                } else if (e.getAction() == android.view.MotionEvent.ACTION_UP) {
+                    if (Math.abs(e.getY() - downY) < dp(8)
+                            && android.os.SystemClock.uptimeMillis() - downAt < 280) {
+                        focusInput(true);
+                    }
+                }
+                return false;
+            }
+        });
+
+        inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setBackgroundColor(PANEL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.setPadding(0, dp(5), 0, dp(4));
+
+        prompt = new TextView(this);
+        prompt.setText(promptText());
+        prompt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        prompt.setTypeface(Typeface.MONOSPACE);
+        prompt.setIncludeFontPadding(false);
+        prompt.setSingleLine(true);
+        prompt.setGravity(Gravity.BOTTOM);
+        prompt.setPadding(dp(2), 0, dp(7), 0);
+        prompt.setClickable(true);
+        prompt.setOnClickListener(v -> focusInput(true));
+        inputRow.addView(prompt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
         input = new EditText(this);
-        input.setHint("输入命令，例如 motoko info");
-        input.setSingleLine(true);
-        input.setInputType(InputType.TYPE_CLASS_TEXT);
-        input.setTextColor(Color.WHITE);
-        input.setHintTextColor(Color.rgb(120, 130, 126));
+        input.setBackground(null);
+        input.setPadding(0, dp(1), 0, dp(1));
+        input.setMinHeight(0);
+        input.setMinimumHeight(0);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         input.setTypeface(Typeface.MONOSPACE);
-        row.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        input.setIncludeFontPadding(false);
+        input.setSingleLine(true);
+        input.setTextColor(TEXT);
+        input.setHintTextColor(DIM);
+        input.setHint("");
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        input.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        input.setSelectAllOnFocus(false);
+        inputRow.addView(input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        content.addView(inputRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        runBtn = new Button(this);
-        runBtn.setText("运行");
-        row.addView(runBtn, new LinearLayout.LayoutParams(-2, -2));
-        root.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        keyBar = new LinearLayout(this);
+        keyBar.setOrientation(LinearLayout.HORIZONTAL);
+        keyBar.setGravity(Gravity.CENTER_VERTICAL);
+        keyBar.setPadding(dp(2), 0, dp(2), dp(2));
+        keyScroll = new HorizontalScrollView(this);
+        keyScroll.setHorizontalScrollBarEnabled(false);
+        keyScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        keyScroll.addView(keyBar, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        keyScroll.setVisibility(View.GONE);
+        root.addView(keyScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setPadding(0, dp(4), 0, 0);
-        bootBtn = new Button(this);
-        bootBtn.setText("启动 Motoko");
-        clearBtn = new Button(this);
-        clearBtn.setText("清屏");
-        actions.addView(bootBtn, new LinearLayout.LayoutParams(0, -2, 1));
-        actions.addView(clearBtn, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        addKey("^C", RED);
+        addKey("TAB", DIM);
+        addKey("↑", DIM);
+        addKey("↓", DIM);
+        addKey("←", DIM);
+        addKey("→", DIM);
+        addKey("/", DIM);
+        addKey("|", DIM);
+        addKey("~", DIM);
+        addKey("HOME", DIM);
 
+        // Persistent control strip: settings is a product surface, not a keyboard shortcut.
+        LinearLayout rail = new LinearLayout(this);
+        rail.setOrientation(LinearLayout.HORIZONTAL);
+        rail.setGravity(Gravity.CENTER_VERTICAL);
+        rail.setPadding(0, 0, 0, dp(1));
+        TextView brand = new TextView(this);
+        brand.setText("MOAGENT / SYSTEM");
+        brand.setTextColor(DIM);
+        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+        brand.setTypeface(Typeface.MONOSPACE);
+        brand.setLetterSpacing(0.16f);
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        brand.setPadding(dp(2), 0, dp(8), 0);
+        rail.addView(brand, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        MoIcon agentIcon = new MoIcon(this, MoIcon.SPARK, CYAN, dp(34));
+        agentIcon.action(this::openAgent);
+        rail.addView(agentIcon, new LinearLayout.LayoutParams(dp(36), dp(38)));
+        MoIcon gearIcon = new MoIcon(this, MoIcon.GEAR, GREEN, dp(34));
+        gearIcon.action(this::openSettings);
+        rail.addView(gearIcon, new LinearLayout.LayoutParams(dp(36), dp(38)));
+        root.addView(rail, 0, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+        View railRule = new View(this);
+        railRule.setBackgroundColor(0xFF24302B);
+        root.addView(railRule, 1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
         setContentView(root);
 
-        runBtn.setOnClickListener(v -> runCommand(input.getText().toString()));
         input.setOnEditorActionListener((v, actionId, event) -> {
-            runCommand(input.getText().toString());
-            return true;
+            if (actionId == EditorInfo.IME_ACTION_GO
+                    || (event != null && event.getAction() == KeyEvent.ACTION_DOWN
+                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                submit();
+                return true;
+            }
+            if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP) {
+                    historyPrev();
+                    return true;
+                }
+                if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    historyNext();
+                    return true;
+                }
+            }
+            return false;
         });
-        bootBtn.setOnClickListener(v -> runCommand("motoko info"));
-        clearBtn.setOnClickListener(v -> output.setText(""));
+
+        scroll.setOnScrollChangeListener((v, scrollX, scrollY, oldX, oldY) -> {
+            int maxScroll = Math.max(0, content.getHeight() - scroll.getHeight());
+            autoScroll = (maxScroll - scrollY) <= dp(28);
+        });
+
+        root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            Rect r = new Rect();
+            root.getWindowVisibleDisplayFrame(r);
+            int hidden = root.getRootView().getHeight() - r.bottom;
+            boolean shown = hidden > dp(120);
+            keyScroll.setVisibility(shown ? View.VISIBLE : View.GONE);
+        });
+
+        inputRow.setVisibility(View.INVISIBLE);
     }
 
-    private void prepare() {
-        setBusy(true);
-        setStatus("首次启动：安装 proot 与 rootfs…");
+    private TextView actionLabel(String label, int color, Runnable action) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(color);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        t.setTypeface(Typeface.MONOSPACE);
+        t.setLetterSpacing(0.12f);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(7), dp(6), dp(7), dp(6));
+        t.setClickable(true);
+        t.setFocusable(false);
+        t.setOnTouchListener((v, e) -> {
+            if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) v.setAlpha(0.5f);
+            else if (e.getAction() == android.view.MotionEvent.ACTION_UP
+                    || e.getAction() == android.view.MotionEvent.ACTION_CANCEL) v.setAlpha(1f);
+            return false;
+        });
+        t.setOnClickListener(v -> {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+            action.run();
+        });
+        return t;
+    }
+
+    private void addKey(String label, int color) {
+        TextView k = new TextView(this);
+        k.setText(label);
+        k.setTextColor(color);
+        k.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        k.setTypeface(Typeface.MONOSPACE);
+        k.setGravity(Gravity.CENTER);
+        k.setPadding(dp(9), dp(5), dp(9), dp(5));
+        k.setClickable(true);
+        k.setFocusable(false);
+        k.setOnClickListener(v -> onKey(label));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, dp(2), 0);
+        keyBar.addView(k, lp);
+    }
+
+    private void onKey(String label) {
+        switch (label) {
+            case "^C":
+                cancelCommand();
+                break;
+            case "SET":
+                openSettings();
+                break;
+            case "AGENT":
+                openAgent();
+                break;
+            case "TAB":
+                insert("\t");
+                break;
+            case "↑":
+                historyPrev();
+                break;
+            case "↓":
+                historyNext();
+                break;
+            case "←":
+                moveCursor(-1);
+                break;
+            case "→":
+                moveCursor(1);
+                break;
+            case "HOME":
+                input.setSelection(0);
+                break;
+            default:
+                insert(label);
+                break;
+        }
+    }
+
+    private void insert(String s) {
+        int start = Math.max(0, input.getSelectionStart());
+        int end = Math.max(0, input.getSelectionEnd());
+        input.getText().replace(Math.min(start, end), Math.max(start, end), s);
+        input.setSelection(Math.min(start, end) + s.length());
+    }
+
+    private void moveCursor(int delta) {
+        int pos = input.getSelectionEnd();
+        int len = input.length();
+        input.setSelection(Math.max(0, Math.min(len, pos + delta)));
+    }
+
+    private void boot() {
+        boolean first = !bs.isReady();
+        String arch = System.getProperty("os.arch");
+        appendLine(green("MoAgent 5.1.4"));
+        appendLine(dim("terminal agent · Motoko LTS 1.0 · " + arch + " · proot"));
+        appendLine("");
+        if (first) appendLine(dim("moagent: starting rootfs"));
         worker.execute(() -> {
             try {
-                bs.ensure(text -> ui.post(() -> setStatus(text)));
+                bs.ensure(text -> {
+                    if (first) ui.post(() -> bootStep(text));
+                });
                 ready = true;
                 ui.post(() -> {
-                    setBusy(false);
-                    append("\nMotoko LTS 3.0 已就绪。\n");
-                    runCommand("motoko info");
+                    appendLine("");
+                    SpannableStringBuilder ok = new SpannableStringBuilder();
+                    ok.append(green("rootfs mounted"));
+                    ok.append(dim("  ·  /"));
+                    appendLine(ok);
+                    appendLine("");
+                    showPrompt(true);
+                    ui.postDelayed(() -> focusInput(true), 400);
                 });
             } catch (Exception e) {
                 ui.post(() -> {
-                    setBusy(false);
-                    append("\n启动失败：" + e + "\n");
-                    setStatus("初始化失败");
+                    appendLine("");
+                    appendLine(red("moagent: boot failed: " + e));
+                    appendLine(dim("tap the screen to retry"));
+                    retryOnTap = true;
                 });
             }
         });
     }
 
-    private void runCommand(String cmd) {
-        cmd = cmd == null ? "" : cmd.trim();
-        if (cmd.isEmpty()) return;
-        if (!ready) { append("系统尚未就绪，请稍候。\n"); return; }
-        if (busy) { append("上一条命令仍在运行。\n"); return; }
+    private void bootStep(String text) {
+        if (text == null || text.length() == 0) return;
+        long now = System.currentTimeMillis();
+        if (text.startsWith("已解包")) {
+            if (now - lastProgressAt < 2500) return;
+            lastProgressAt = now;
+        }
+        if (text.equals(lastProgress)) return;
+        lastProgress = text;
+        appendLine(dim(":: " + text));
+    }
 
-        append("\n$ " + cmd + "\n");
+    private void submit() {
+        if (!ready) return;
+        String cmd = input.getText().toString();
+        if (cmd.trim().length() == 0) {
+            input.setText("");
+            return;
+        }
+        if (busy) {
+            input.setText("");
+            return;
+        }
+
         input.setText("");
-        setBusy(true);
-        String finalCmd = cmd;
+        addHistory(cmd);
+        append(promptText());
+        append(AnsiText.render(cmd));
+        append("\n");
+        autoScroll = true;
+        scrollDown();
+
+        String builtin = cmd.trim();
+        if (builtin.equals("settings")) {
+            openSettings();
+            return;
+        }
+        if (builtin.equals("agent") || builtin.equals("ai")) {
+            openAgent();
+            return;
+        }
+        if (builtin.equals("sysinfo")) {
+            openActivity(SystemInfoActivity.class);
+            return;
+        }
+        if (builtin.equals("about")) {
+            openActivity(AboutActivity.class);
+            return;
+        }
+        if (builtin.equals("clear")) {
+            log.clear();
+            screen.setText("");
+            return;
+        }
+        if (cmd.trim().equals("exit") || cmd.trim().equals("logout")) {
+            appendLine(dim("logout"));
+            finish();
+            return;
+        }
+
+        busy = true;
+        canceled = false;
+        showPrompt(false);
         worker.execute(() -> {
+            int code = 0;
             try {
-                int code = runner.run(finalCmd, line -> ui.post(() -> append(line + "\n")));
-                ui.post(() -> append("[退出码 " + code + "]\n"));
+                code = runner.run(cmd, line -> ui.post(() -> appendLine(AnsiText.render(line))));
             } catch (Exception e) {
-                ui.post(() -> append("执行失败：" + e + "\n"));
+                if (!canceled) ui.post(() -> appendLine(red("moagent: " + e.getMessage())));
             } finally {
-                ui.post(() -> setBusy(false));
+                final int exit = code;
+                final String newCwd = runner.cwd;
+                ui.post(() -> {
+                    busy = false;
+                    if (!canceled && exit != 0) {
+                        appendLine(dim("moagent: exit " + exit));
+                    }
+                    cwd = newCwd;
+                    prompt.setText(promptText());
+                    flushNow();
+                    showPrompt(true);
+                    autoScroll = true;
+                    scrollDown();
+                    focusInput(true);
+                });
             }
         });
     }
 
-    private void setBusy(boolean b) {
-        busy = b;
-        runBtn.setEnabled(!b);
-        bootBtn.setEnabled(!b);
+    private void openSettings() {
+        openActivity(SettingsActivity.class);
     }
 
-    private void setStatus(String s) { status.setText(s); }
+    private void openAgent() {
+        openActivity(ChatActivity.class);
+    }
 
-    private void append(String s) {
-        output.append(s);
-        if (output.length() > 200000) {
-            output.setText(output.getText().subSequence(output.length() - 150000, output.length()));
+    private void openActivity(Class<?> cls) {
+        try {
+            startActivity(new Intent(this, cls));
+        } catch (Exception e) {
+            appendLine(red("moagent: " + e.getMessage()));
         }
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void cancelCommand() {
+        if (!busy) {
+            append(promptText());
+            append(" ^C\n");
+            input.setText("");
+            showPrompt(true);
+            return;
+        }
+        canceled = true;
+        appendLine(red("^C"));
+        runner.cancel();
+    }
+
+    private void showPrompt(boolean show) {
+        inputRow.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
+        if (!show) input.setText("");
+        input.setEnabled(true);
+    }
+
+    private void focusInput(boolean keyboard) {
+        if (!ready) return;
+        input.requestFocus();
+        if (keyboard) {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+            keyScroll.setVisibility(View.VISIBLE);
+        }
+        input.setSelection(input.length());
+    }
+
+    private CharSequence promptText() {
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        b.append("motoko", new ForegroundColorSpan(GREEN), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.append("@", new ForegroundColorSpan(DIM), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.append("moagent", new ForegroundColorSpan(GREEN), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.append(":", new ForegroundColorSpan(DIM), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        String path = cwd == null ? "/root" : cwd;
+        if (path.equals("/root")) path = "~";
+        else if (path.startsWith("/root/")) path = "~" + path.substring(5);
+        b.append(path, new ForegroundColorSpan(CYAN), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.append("$ ", new ForegroundColorSpan(TEXT), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return b;
+    }
+
+    private CharSequence green(String s) {
+        SpannableStringBuilder b = new SpannableStringBuilder(s);
+        b.setSpan(new ForegroundColorSpan(GREEN), 0, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.setSpan(new StyleSpan(Typeface.BOLD), 0, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return b;
+    }
+
+    private CharSequence dim(String s) {
+        SpannableStringBuilder b = new SpannableStringBuilder(s);
+        b.setSpan(new ForegroundColorSpan(DIM), 0, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return b;
+    }
+
+    private CharSequence red(String s) {
+        SpannableStringBuilder b = new SpannableStringBuilder(s);
+        b.setSpan(new ForegroundColorSpan(RED), 0, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return b;
+    }
+
+    private void append(CharSequence s) {
+        log.append(s);
+        if (log.length() > MAX_LOG) {
+            log.delete(0, log.length() - KEEP_LOG);
+        }
+        if (!flushQueued) {
+            flushQueued = true;
+            ui.postDelayed(flushLog, 35);
+        }
+    }
+
+    private void flushNow() {
+        ui.removeCallbacks(flushLog);
+        flushQueued = false;
+        boolean stick = autoScroll;
+        screen.setText(log, TextView.BufferType.SPANNABLE);
+        screen.setTextIsSelectable(true);
+        if (stick) scrollDown();
+    }
+
+    private void appendLine(CharSequence s) {
+        append(s);
+        append("\n");
+    }
+
+    private void scrollDown() {
+        scroll.post(() -> {
+            int bottom = Math.max(0, content.getHeight() - scroll.getHeight());
+            scroll.scrollTo(0, bottom);
+        });
+        scroll.postDelayed(() -> {
+            int bottom = Math.max(0, content.getHeight() - scroll.getHeight());
+            if (autoScroll) scroll.scrollTo(0, bottom);
+        }, 120);
+    }
+
+    private void loadHistory() {
+        String raw = getSharedPreferences(PREF, MODE_PRIVATE).getString(PREF_HISTORY, "");
+        history.clear();
+        if (raw != null && raw.length() > 0) {
+            for (String s : raw.split(String.valueOf(HIST_SEP))) {
+                if (s.length() > 0) history.add(s);
+            }
+        }
+        histPos = history.size();
+    }
+
+    private void addHistory(String cmd) {
+        if (history.isEmpty() || !history.get(history.size() - 1).equals(cmd)) {
+            history.add(cmd);
+            while (history.size() > 100) history.remove(0);
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < history.size(); i++) {
+                if (i > 0) b.append(HIST_SEP);
+                b.append(history.get(i));
+            }
+            getSharedPreferences(PREF, MODE_PRIVATE).edit().putString(PREF_HISTORY, b.toString()).apply();
+        }
+        histPos = history.size();
+        draft = "";
+    }
+
+    private void historyPrev() {
+        if (history.isEmpty() || histPos <= 0) return;
+        if (histPos == history.size()) draft = input.getText().toString();
+        histPos--;
+        input.setText(history.get(histPos));
+        input.setSelection(input.length());
+    }
+
+    private void historyNext() {
+        if (history.isEmpty() || histPos >= history.size()) return;
+        histPos++;
+        if (histPos == history.size()) {
+            input.setText(draft);
+        } else {
+            input.setText(history.get(histPos));
+        }
+        input.setSelection(input.length());
     }
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    @Override public void onBackPressed() {
+        Rect r = new Rect();
+        root.getWindowVisibleDisplayFrame(r);
+        if (root.getRootView().getHeight() - r.bottom > dp(120)) {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+            return;
+        }
+        super.onBackPressed();
+    }
 
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
         super.onRequestPermissionsResult(req, perms, res);
@@ -184,6 +697,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (runner != null) runner.cancel();
         worker.shutdownNow();
         super.onDestroy();
     }

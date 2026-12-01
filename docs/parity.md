@@ -1,45 +1,60 @@
-# 命令覆盖对照：Ubuntu 24.04 LTS base vs Motoko LTS
+# Motoko LTS 命令与兼容对照
 
-## 口径
+## 系统命令
 
-- 统计对象：`/usr/bin`、`/usr/sbin`、`/bin`、`/sbin` 下的可执行文件与软链，按文件名去重，不含 shell 内建命令（`cd`、`export` 等）。
-- “基准清单”：`overlay/usr/lib/motoko/command-essentials.txt`，178 项覆盖文件、文本、进程、网络、归档、编辑器、终端复用的常用命令；编译器/调试器/语言运行时不在此列（按需安装）。
-- Ubuntu 侧数据来自官方 `ubuntu-base-24.04.5-base-arm64.tar.gz`（未安装额外包的最小根文件系统）。
-
-## 结论
-
-| 指标 | Ubuntu 24.04 LTS base | Motoko LTS 1.0 |
+| 命令 | 状态 | 说明 |
 |---|---|---|
-| 可执行命令总数 | 409 | **645** |
-| 基准清单覆盖 | 109 / 178 = **61%** | **178 / 178 = 100%** |
-| 开箱即用的网络工具 | 无 `curl`/`wget`，只有 apt 自带的 HTTP 客户端 | `curl`、`wget`、`git`、`ssh`、`scp`、`rsync`、`nc`、`socat`、`tcpdump`、`dig`、`ping`、`traceroute`、`mtr` |
-| 进程与系统观测 | `ps`/`top`/`free` 全缺 | `procps` + `psmisc` + `lsof` + `strace` + `htop` |
-| 编辑器 | 只有 `vi` 的最小实现（部分 base 甚至无 `vim`） | `vim`、`nano`、`less`、`most`、`tmux`、`screen` |
-| 开发链 | 无 | **不预置**；`motoko pkg install build-essential gdb python3` 按需补装（同为 arm64 原生） |
-| 数据处理 | `awk`/`sed`/`grep` 之外的 `jq`/`rg`/`fd`/`tree` 缺失 | 全部预置 |
+| `motoko info` | 可用 | 系统身份、架构、glibc、MoKernel |
+| `motoko doctor` | 可用 | 身份、msh、bash、glibc、mmk、/sdcard 自检 |
+| `motoko shell` | 可用 | 显示 msh；`motoko shell bash` 进 bash 兼容模式 |
+| `motoko pkg ...` | 可用 | 原生 `.mpk` 包管理 |
+| `motoko compat ...` | 可用 | deb / apk / glibc 兼容域 |
+| `motoko kernel ...` | 可用 | 用户态 ELF 执行器状态、自检、运行 |
+| `motoko run <ELF>` | 可用 | `motoko kernel run` 的简写 |
 
-## Ubuntu base 缺少的 69 项基准命令（代表性条目）
+## 包管理
 
-| 类别 | 缺失命令 | Motoko 补齐来源 |
-|---|---|---|
-| 网络 | `curl` `wget` `git` `ssh` `scp` `sftp` `rsync` `nc` `socat` `tcpdump` `dig` `host` `nslookup` `ping` `traceroute` `mtr` `whois` `telnet` `ip` `ss` `ifconfig` `netstat` `route` `arp` | `01-network.list` |
-| 进程/系统 | `ps` `top` `free` `vmstat` `pgrep` `pkill` `killall` `pstree` `lsof` `strace` `watch` `htop` `ncdu` `dmesg` `lsblk` `lscpu` | `00-core.list` |
-| 文本/数据 | `jq` `rg` `ag` `fd` `column` `hexdump` `xxd` `sponge` `look` `cal` `patch` | `00-core.list` / `02-text-archive.list` |
-| 归档 | `7z` `zip` `unzip` `bzip2` `xz` `zstd` `lz4` `cpio` | `02-text-archive.list` |
-| 编辑器/终端 | `vim` `nano` `less` `most` `tmux` `screen` `apropos` | `00-core.list` / `02-text-archive.list` |
-| 开发链 | `gcc` `g++` `make` `gdb` `python3` `pip3` | **刻意不预置**，`build/packages.optional/dev-toolchain.list` 保留清单 |
+`motoko pkg` 子命令：
 
-## 为什么不直接装 `ubuntu-desktop` / `ubuntu-standard`
+- `update` / `reindex`
+- `search <词>`
+- `info <包>`
+- `install <包|.mpk|.deb|.apk>`
+- `list`
+- `remove <包>`
+- `status`
+- `build <目录>`
+- `deb ...` / `apk ...`（转兼容域）
 
-- `ubuntu-standard` 仍不含 `curl`、`git`、`vim`、`build-essential`、`jq` 等，且会拉入 `rsyslog`、`cron` 这类需要 systemd/PID 1 的组件，在 proot 里只会增加体积与故障点。
-- `ubuntu-desktop` 约 2 GB，包含 GNOME、Wayland/X11 会话，在 Android 上无法直接运行。
-- Motoko 采取“**命令行完整 + 按需 apt**”的最小完整策略：65 MB 压缩包、解包约 327 MB，首次 `apt install` 任意桌面/服务包仍然可用。
+## 兼容命令
 
-## 如何在设备上复核
+| 命令 | 行为 |
+|---|---|
+| `dpkg -i <deb>` | `motoko compat deb install` |
+| `dpkg -l` | `motoko compat deb list` |
+| `dpkg -s <包>` | `motoko compat deb info` |
+| `dpkg -r <包>` | `motoko compat deb remove` |
+| `dpkg-query -l/-s/-L` | 同上对应 |
+| `apt install <deb>` | 本地 deb 兼容安装 |
+| `apt list` | deb 兼容列表 |
+| `apt show <包>` | deb 兼容信息 |
+| `apt remove <包>` | deb 兼容卸载 |
+| `apt update/search` | 转 `motoko pkg update/search` |
+| `apk add <apk>` | apk 兼容安装 |
+| `apk list/info` | apk 兼容列表/信息 |
+| `apk del <包>` | apk 兼容卸载 |
 
-```bash
-motoko cmd check                  # 178 项基准命令逐条验证
-motoko cmd list | wc -l           # 镜像内命令总数
-motoko cmd find <关键词>           # 按名字检索命令
-cat /usr/lib/motoko/packages.txt   # 包与版本快照，可逐项审计
-```
+## 外部二进制
+
+| 类型 | 执行方式 |
+|---|---|
+| 静态 ELF64 `ET_EXEC` | `motoko kernel run <ELF>` |
+| static-pie `ET_DYN` | `motoko kernel run <ELF>` |
+| 带 `PT_INTERP` 的动态 ELF | `motoko compat glibc run <ELF>` |
+| deb 兼容域里的命令 | `motoko compat deb run <命令>` |
+
+## 已验证
+
+- x86_64：glibc 2.39 loader 跑通 `glibc-hello`；`mmk` 跑通静态 ET_EXEC 与 static-pie；deb 安装/卸载/信息/`deb run` 跑通。
+- aarch64：glibc 2.39 loader 在 qemu 下跑通 `glibc-printf`；`mmk`（高地址 ET_EXEC）在 qemu 下跑通静态 ET_EXEC。
+- Android x86_64 模拟器：`motoko compat glibc selftest`、`motoko kernel test`、`motoko doctor` 在应用终端内跑通。

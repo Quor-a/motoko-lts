@@ -1,0 +1,8 @@
+# Motoko Shell 交互配置：只提供 Motoko 身份与入口，不改变 bash 兼容能力。
+PS1='\[\e[38;5;179m\]motoko\[\e[0m\]:\[\e[38;5;110m\]\w\[\e[0m\] \$ '
+HISTCONTROL=ignoredups:erasedups
+shopt -s histappend checkwinsize
+pkg() { motoko pkg "$@"; }
+compat() { motoko compat "$@"; }
+sysinfo() { motoko info; }
+if [ -r /etc/bash.bashrc ]; then . /etc/bash.bashrc; fi

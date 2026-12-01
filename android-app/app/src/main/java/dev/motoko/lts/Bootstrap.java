@@ -2,6 +2,7 @@ package dev.motoko.lts;
 
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.os.Build;
 import android.system.Os;
 import android.util.Log;
 
@@ -10,11 +11,11 @@ import org.tukaani.xz.XZInputStream;
 import java.io.*;
 import java.util.zip.GZIPInputStream;
 
-/** First-run setup: copy proot, unpack the arm64 Motoko rootfs. */
+/** First-run setup: copy proot, unpack the ABI-matched Motoko LTS rootfs. */
 public final class Bootstrap {
     private static final String TAG = "MotokoBootstrap";
-    public static final String ROOTFS_VERSION = "3.0";
-    private static final String PROOT_VERSION = "3.0";
+    public static final String ROOTFS_VERSION = "5.4";
+    private static final String PROOT_VERSION = "5.0";
 
     public final File base, rootfs, prootDir, tmp;
     private final Context ctx;
@@ -30,22 +31,31 @@ public final class Bootstrap {
     public interface Progress { void onStep(String text); }
 
     public boolean isReady() {
-        return new File(rootfs, ".motoko-ok-" + ROOTFS_VERSION).isFile();
+        return rootfsReady(ctx);
+    }
+
+    public static boolean rootfsReady(Context ctx) {
+        Bootstrap b = new Bootstrap(ctx);
+        return new File(b.rootfs, ".motoko-ok-" + ROOTFS_VERSION).isFile();
     }
 
     public synchronized void ensure(Progress p) throws IOException {
         base.mkdirs();
         tmp.mkdirs();
         installProot(p);
-        if (isReady()) return;
+        if (isReady()) {
+            installShims();
+            rebrandRootfs();
+            return;
+        }
 
         p.onStep("清理未完成的 rootfs…");
         deleteTree(rootfs);
         rootfs.mkdirs();
         File marker = new File(rootfs, ".motoko-ok-" + ROOTFS_VERSION);
 
-        p.onStep("解包 rootfs（约 36 MB，首次需要 1–2 分钟）…");
-        try (InputStream raw = ctx.getAssets().open("motoko-rootfs.tar.xz");
+        p.onStep("解包 Motoko 用户态（约 15 MB，首次需要 30–60 秒）…");
+        try (InputStream raw = ctx.getAssets().open(rootfsAsset());
              XZInputStream xz = new XZInputStream(raw)) {
             TarExtractor tx = new TarExtractor(rootfs, n -> p.onStep("已解包 " + n + " 项…"));
             int n = tx.extract(xz);
@@ -55,7 +65,93 @@ public final class Bootstrap {
         new File(rootfs, "root").mkdirs();
         new File(rootfs, "tmp").mkdirs();
         writeText(marker, ROOTFS_VERSION);
+        installShims();
+        rebrandRootfs();
         p.onStep("rootfs 就绪");
+    }
+
+    /** Remove the old distribution name from the terminal image. */
+    /** ABI-matched rootfs: arm64-v8a -> arm64, x86_64 -> x86_64. */
+    private static boolean isArm() {
+        String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+        return abi.startsWith("arm64") || abi.startsWith("aarch64");
+    }
+
+    private static String rootfsAsset() {
+        return isArm() ? "motoko-rootfs-arm64.tar.xz" : "motoko-rootfs-x86_64.tar.xz";
+    }
+
+    private void rebrandRootfs() {
+        File os = new File(rootfs, "etc/os-release");
+        if (os.isFile()) {
+            try {
+                writeText(os, "PRETTY_NAME=\"Motoko LTS 1.0 (Android proot)\"\n"
+                        + "NAME=\"Motoko LTS\"\n"
+                        + "VERSION_ID=\"1.0\"\n"
+                        + "VERSION=\"1.0 (Aurora)\"\n"
+                        + "VERSION_CODENAME=aurora\n"
+                        + "ID=motoko\n"
+                        + "ID_LIKE=linux\n"
+                        + "HOME_URL=\"https://motoko.dev/\"\n"
+                        + "SUPPORT_URL=\"https://motoko.dev/support\"\n"
+                        + "BUG_REPORT_URL=\"https://motoko.dev/issues\"\n"
+                        + "MOTOKO_BASE=\"Motoko Bootstrap\"\n"
+                        + "MOTOKO_SHELL=\"msh\"\n"
+                        + "MOTOKO_PACKAGE_MANAGER=\"motoko pkg\"\n");
+            } catch (Exception ignored) {}
+        }
+        File issue = new File(rootfs, "etc/issue");
+        try { writeText(issue, "Motoko LTS 1.0 \\n \\l\n"); }
+        catch (Exception ignored) {}
+        File hostname = new File(rootfs, "etc/hostname");
+        try { writeText(hostname, "moagent\n"); } catch (Exception ignored) {}
+        patchText(new File(rootfs, "etc/hosts"), "motoko", "moagent");
+    }
+
+    private void patchText(File f, String from, String to) {
+        if (!f.isFile()) return;
+        try {
+            byte[] raw = new byte[(int) f.length()];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                int off = 0, n;
+                while (off < raw.length && (n = in.read(raw, off, raw.length - off)) > 0) off += n;
+                if (off != raw.length) raw = java.util.Arrays.copyOf(raw, off);
+            }
+            String s = new String(raw, "UTF-8");
+            if (!s.contains(from)) return;
+            s = s.replace(from, to);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                out.write(s.getBytes("UTF-8"));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * figlet from Alpine looks for fonts in /usr/share/figlet/fonts, but the
+     * package installs them under /opt/alpine. A tiny /usr/local/bin wrapper
+     * sets FIGLET_FONTDIR so plain `figlet Motoko` works out of the box.
+     */
+    private void installShims() {
+        File bin = new File(rootfs, "usr/local/bin");
+        File shim = new File(bin, "figlet");
+        if (shim.isFile() && shim.length() > 0) return;
+        try {
+            bin.mkdirs();
+            String s = "#!/bin/sh\n"
+                    + "BIN=/opt/compat/apk/root/usr/bin/figlet\n"
+                    + "if [ ! -x \"$BIN\" ]; then\n"
+                    + "  echo 'figlet: not installed. run: motoko compat apk install figlet' >&2\n"
+                    + "  exit 127\n"
+                    + "fi\n"
+                    + "FIGLET_FONTDIR=\"${FIGLET_FONTDIR:-/opt/compat/apk/root/usr/share/figlet/fonts}\"\n"
+                    + "export FIGLET_FONTDIR\n"
+                    + "exec \"$BIN\" \"$@\"\n";
+            writeText(shim, s);
+            chmod(shim, 0755);
+            Log.i(TAG, "figlet shim installed");
+        } catch (Exception e) {
+            Log.w(TAG, "figlet shim failed: " + e.getMessage());
+        }
     }
 
     private void installProot(Progress p) throws IOException {
@@ -68,10 +164,11 @@ public final class Bootstrap {
         }
         prootDir.mkdirs();
         new File(prootDir, "lib").mkdirs();
-        copyAsset("proot/proot", new File(prootDir, "proot"), 0700);
-        copyAsset("proot/loader", new File(prootDir, "loader"), 0700);
-        copyAsset("proot/lib/libtalloc.so.2", new File(prootDir, "lib/libtalloc.so.2"), 0700);
-        copyAsset("proot/lib/libandroid-shmem.so", new File(prootDir, "lib/libandroid-shmem.so"), 0700);
+        String abi = isArm() ? "arm64" : "x86_64";
+        copyAsset("proot/" + abi + "/proot", new File(prootDir, "proot"), 0700);
+        copyAsset("proot/" + abi + "/loader", new File(prootDir, "loader"), 0700);
+        copyAsset("proot/" + abi + "/libtalloc.so.2", new File(prootDir, "lib/libtalloc.so.2"), 0700);
+        copyAsset("proot/" + abi + "/libandroid-shmem.so", new File(prootDir, "lib/libandroid-shmem.so"), 0700);
         chmod(new File(prootDir, "proot"), 0700);
         chmod(new File(prootDir, "loader"), 0700);
         writeText(stamp, PROOT_VERSION);

@@ -18,11 +18,12 @@ mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res"
   "$OUT/res.zip"
 
 "$JAVA_HOME/bin/javac" -source 8 -target 8 -encoding UTF-8 \
-  -classpath "$AJ:$ROOT/libs/xz-1.9.jar" \
+  -classpath "$AJ":"$ROOT/libs/xz-1.9.jar:$ROOT/libs/shizuku-api.jar:$ROOT/libs/shizuku-provider.jar:$ROOT/libs/shizuku-aidl.jar" \
   -d "$OUT/classes" $(find "$ROOT/app/src/main/java" -name '*.java')
 
 "$BT/d8" --lib "$AJ" --min-api 24 --output "$OUT/dex" \
-  $(find "$OUT/classes" -name '*.class') "$ROOT/libs/xz-1.9.jar"
+  $(find "$OUT/classes" -name '*.class') "$ROOT/libs/xz-1.9.jar" \
+  "$ROOT/libs/shizuku-api.jar" "$ROOT/libs/shizuku-provider.jar" "$ROOT/libs/shizuku-aidl.jar"
 
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex)

@@ -8,8 +8,16 @@ import java.util.*;
 
 /** Executes commands inside the rootfs through the bundled cross-compiled proot. */
 public final class ShellRunner {
+    private static final String CWD_MARK = "__MOTOKO_CWD__";
+    private static final String ENV_BEGIN = "__MOTOKO_ENV_BEGIN__";
+    private static final String ENV_END = "__MOTOKO_ENV_END__";
     private final Bootstrap bs;
     private final Context ctx;
+    private volatile Process proc;
+    /** Working directory carried across commands, like a real shell session. */
+    public volatile String cwd = "/root";
+    /** Shell declarations captured after the previous command (exports/functions). */
+    private String sessionEnv = "";
 
     public ShellRunner(Context ctx, Bootstrap bs) {
         this.ctx = ctx.getApplicationContext();
@@ -18,6 +26,20 @@ public final class ShellRunner {
 
     public interface Output { void onLine(String line); }
 
+    /** Ask the current proot process to exit; the reader will then drain and return. */
+    public void cancel() {
+        Process p = proc;
+        if (p == null) return;
+        try { p.destroy(); } catch (Exception ignored) {}
+        final Process dead = p;
+        new Thread(() -> {
+            try {
+                Thread.sleep(300);
+                dead.destroyForcibly();
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
     public int run(String command, Output out) throws IOException, InterruptedException {
         List<String> cmd = new ArrayList<>();
         cmd.add(new File(bs.prootDir, "proot").getAbsolutePath());
@@ -25,7 +47,7 @@ public final class ShellRunner {
         cmd.add("--link2symlink");
         cmd.add("-0");
         cmd.add("-r"); cmd.add(bs.rootfs.getAbsolutePath());
-        cmd.add("-w"); cmd.add("/root");
+        cmd.add("-w"); cmd.add(cwd == null || cwd.length() == 0 ? "/root" : cwd);
         cmd.add("-b"); cmd.add("/proc");
         cmd.add("-b"); cmd.add("/dev");
         cmd.add("-b"); cmd.add("/sys");
@@ -34,9 +56,16 @@ public final class ShellRunner {
             cmd.add("-b"); cmd.add(ext.getAbsolutePath() + ":/sdcard");
         }
         cmd.add("-b"); cmd.add(bs.tmp.getAbsolutePath() + ":/tmp-host");
-        cmd.add("/bin/bash");
+        cmd.add("/usr/bin/msh");
         cmd.add("-lc");
-        cmd.add(command);
+        String prelude = sessionEnv == null || sessionEnv.length() == 0 ? "" : sessionEnv + "\n";
+        cmd.add(prelude + command
+                + "\n__motoko_code=$?\nprintf '" + CWD_MARK + "%s\\n' \"$PWD\""
+                + "\nprintf '" + ENV_BEGIN + "\\n'"
+                + "\nexport -p"
+                + "\ndeclare -f"
+                + "\nprintf '" + ENV_END + "\\n'"
+                + "\nexit $__motoko_code");
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         Map<String, String> env = pb.environment();
@@ -48,15 +77,44 @@ public final class ShellRunner {
         env.put("TERM", "xterm-256color");
         env.put("TMPDIR", "/tmp");
         env.put("PROOT_TMP_DIR", bs.tmp.getAbsolutePath());
+        env.put("PROOT_NO_SECCOMP", "1");
         env.put("PROOT_LOADER", new File(bs.prootDir, "loader").getAbsolutePath());
         env.put("LD_LIBRARY_PATH", new File(bs.prootDir, "lib").getAbsolutePath());
         pb.directory(bs.rootfs);
         pb.redirectErrorStream(true);
 
         Process proc = pb.start();
+        this.proc = proc;
         try (BufferedReader r = new BufferedReader(new InputStreamReader(proc.getInputStream(), "UTF-8"))) {
             String line;
-            while ((line = r.readLine()) != null) out.onLine(line);
+            boolean inEnv = false;
+            StringBuilder envBuf = new StringBuilder();
+            while ((line = r.readLine()) != null) {
+                if (inEnv) {
+                    if (line.equals(ENV_END)) {
+                        inEnv = false;
+                        sessionEnv = envBuf.toString();
+                    } else {
+                        envBuf.append(line).append('\n');
+                    }
+                    continue;
+                }
+                if (line.equals(ENV_BEGIN)) {
+                    inEnv = true;
+                    envBuf.setLength(0);
+                    continue;
+                }
+                int mk = line.indexOf(CWD_MARK);
+                if (mk >= 0) {
+                    if (mk > 0) out.onLine(line.substring(0, mk));
+                    String p = line.substring(mk + CWD_MARK.length()).trim();
+                    if (p.startsWith("/")) cwd = p;
+                } else {
+                    out.onLine(line);
+                }
+            }
+        } finally {
+            this.proc = null;
         }
         return proc.waitFor();
     }
