@@ -137,6 +137,7 @@ public final class Bootstrap {
             String s = new String(raw, "UTF-8");
             if (!s.contains(from)) return;
             s = s.replace(from, to);
+            makeWritable(f);
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
                 out.write(s.getBytes("UTF-8"));
             }
@@ -573,6 +574,11 @@ public final class Bootstrap {
     }
 
     private void copyAssetForce(String name, File out, int mode) throws IOException {
+        // A file may have been made read-only at runtime (rish chmod 400s its
+        // dex so Android 14 app_process accepts it). FileOutputStream would
+        // then fail with EACCES on the next boot overlay pass, before we can
+        // chmod it back. Make the destination writable first.
+        makeWritable(out);
         try (InputStream in = ctx.getAssets().open(name);
              FileOutputStream fos = new FileOutputStream(out)) {
             byte[] b = new byte[8192];
@@ -584,6 +590,10 @@ public final class Bootstrap {
 
     private static void chmod(File f, int mode) {
         try { Os.chmod(f.getAbsolutePath(), mode); } catch (Exception ignored) {}
+    }
+
+    private static void makeWritable(File f) {
+        if (f != null && f.isFile()) chmod(f, 0600);
     }
 
     private static String readText(File f) throws IOException {
@@ -605,6 +615,7 @@ public final class Bootstrap {
     }
 
     private static void writeText(File f, String s) throws IOException {
+        makeWritable(f);
         try (FileOutputStream out = new FileOutputStream(f)) {
             out.write(s.getBytes("UTF-8"));
         }

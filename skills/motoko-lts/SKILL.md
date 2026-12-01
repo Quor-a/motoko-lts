@@ -74,6 +74,8 @@ AI 调用的 `terminal_exec` 不是持久 SSH 会话，而是“一次调用 = �
 
 ### 2.1 在终端里使用 Shizuku（`rish`）
 
+5.5.5 起 overlay 覆盖前会先把只读目标文件改回 0600：`rish` 会把 dex `chmod 400` 以通过 Android 14 的 app_process 检查，下一次启动若直接 `FileOutputStream` 覆盖会 `EACCES`。
+
 APK 已内置官方 Shizuku 的 `rish` 和 `rish_shizuku.dex`（`/opt/motoko/rish/`），终端里可以直接：
 
 ```sh
