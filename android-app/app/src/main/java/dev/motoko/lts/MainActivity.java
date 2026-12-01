@@ -402,6 +402,7 @@ public class MainActivity extends Activity {
         String arch = System.getProperty("os.arch");
         appendLine(green("MoAgent 5.4.0"));
         appendLine(dim("terminal agent · Motoko LTS 1.0 · " + arch + " · proot"));
+        appendLine(dim("vm: 输入 vm 启动真实 Linux 内核 · vm x86_64 切换目标"));
         appendLine("");
         if (first) appendLine(dim("moagent: starting rootfs"));
         worker.execute(() -> {
