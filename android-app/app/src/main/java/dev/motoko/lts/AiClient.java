@@ -286,7 +286,7 @@ public final class AiClient {
                     ui.post(() -> listener.onError(m));
                     return;
                 }
-                String raw = read(c.getInputStream());
+                String raw = readAll(c.getInputStream(), 8_000_000);
                 if (canceled) return;
                 JSONObject o = new JSONObject(raw);
                 JSONArray choices = o.optJSONArray("choices");
@@ -342,6 +342,7 @@ public final class AiClient {
                 }
             } finally {
                 conn = null;
+                if (canceled) ui.post(() -> listener.onDone(new ArrayList<>()));
             }
         }, "moagent-ai-complete");
         thread.start();
@@ -492,6 +493,20 @@ public final class AiClient {
         if (b.endsWith("/")) b = b.substring(0, b.length() - 1);
         if (b.endsWith(suffix)) return b;
         return b + suffix;
+    }
+
+    private static String readAll(InputStream in, int max) {
+        if (in == null) return "";
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            StringBuilder b = new StringBuilder();
+            char[] buf = new char[8192];
+            int n;
+            while ((n = r.read(buf)) > 0) {
+                b.append(buf, 0, n);
+                if (b.length() >= max) { b.append("\n[响应超长截断]"); break; }
+            }
+            return b.toString().trim();
+        } catch (Exception e) { return ""; }
     }
 
     private static String read(InputStream in) {

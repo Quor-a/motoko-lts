@@ -25,6 +25,12 @@ import java.util.concurrent.TimeUnit;
  * executes against the device - no simulated output.
  */
 public final class ToolRegistry {
+    private static volatile ShellRunner activeRunner;
+
+    public static void cancelActive() {
+        ShellRunner r = activeRunner;
+        if (r != null) r.cancel();
+    }
     public static final String[] NAMES = {
             "terminal_exec", "shizuku_exec", "screenshot", "wireless_adb",
             "read_file", "write_file", "list_dir", "send_file", "web_fetch"
@@ -147,6 +153,7 @@ public final class ToolRegistry {
         }
         Bootstrap bs = new Bootstrap(ctx);
         ShellRunner runner = new ShellRunner(ctx, bs);
+        activeRunner = runner;
         final StringBuilder b = new StringBuilder();
         try {
             int code = runner.run(command, line -> {
@@ -157,6 +164,8 @@ public final class ToolRegistry {
             return new Result("Motoko LTS · msh · proot\n" + out + "exit " + code, code == 0);
         } catch (Exception e) {
             return new Result("Motoko 终端执行失败：" + e, false);
+        } finally {
+            if (activeRunner == runner) activeRunner = null;
         }
     }
 

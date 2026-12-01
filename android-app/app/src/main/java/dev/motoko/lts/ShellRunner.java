@@ -5,19 +5,23 @@ import android.os.Environment;
 
 import java.io.*;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /** Executes commands inside the rootfs through the bundled cross-compiled proot. */
 public final class ShellRunner {
     private static final String CWD_MARK = "__MOTOKO_CWD__";
     private static final String ENV_BEGIN = "__MOTOKO_ENV_BEGIN__";
     private static final String ENV_END = "__MOTOKO_ENV_END__";
+    private static final long TIMEOUT_MS = 180_000;
     private final Bootstrap bs;
     private final Context ctx;
     private volatile Process proc;
+    private volatile InputStream currentInput;
+    private volatile boolean timedOut;
     /** Working directory carried across commands, like a real shell session. */
     public volatile String cwd = "/root";
     /** Shell declarations captured after the previous command (exports/functions). */
-    private String sessionEnv = "";
+    private volatile String sessionEnv = "";
 
     public ShellRunner(Context ctx, Bootstrap bs) {
         this.ctx = ctx.getApplicationContext();
@@ -30,6 +34,8 @@ public final class ShellRunner {
     public void cancel() {
         Process p = proc;
         if (p == null) return;
+        InputStream in = currentInput;
+        if (in != null) try { in.close(); } catch (Exception ignored) {}
         try { p.destroy(); } catch (Exception ignored) {}
         final Process dead = p;
         new Thread(() -> {
@@ -83,39 +89,66 @@ public final class ShellRunner {
         pb.directory(bs.rootfs);
         pb.redirectErrorStream(true);
 
-        Process proc = pb.start();
+        timedOut = false;
+        final Process proc = pb.start();
         this.proc = proc;
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(proc.getInputStream(), "UTF-8"))) {
-            String line;
-            boolean inEnv = false;
-            StringBuilder envBuf = new StringBuilder();
-            while ((line = r.readLine()) != null) {
-                if (inEnv) {
-                    if (line.equals(ENV_END)) {
-                        inEnv = false;
-                        sessionEnv = envBuf.toString();
-                    } else {
-                        envBuf.append(line).append('\n');
+        final InputStream pin = proc.getInputStream();
+        currentInput = pin;
+
+        // Read stdout on a separate thread. The old implementation called readLine()
+        // before waitFor(), so a hung command or a child holding the pipe open blocked
+        // forever and the timeout never fired.
+        Thread reader = new Thread(() -> {
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(pin, "UTF-8"))) {
+                String line;
+                boolean inEnv = false;
+                StringBuilder envBuf = new StringBuilder();
+                while ((line = r.readLine()) != null) {
+                    if (inEnv) {
+                        if (line.equals(ENV_END)) { inEnv = false; sessionEnv = envBuf.toString(); }
+                        else envBuf.append(line).append('\n');
+                        continue;
                     }
-                    continue;
+                    if (line.equals(ENV_BEGIN)) { inEnv = true; envBuf.setLength(0); continue; }
+                    int mk = line.indexOf(CWD_MARK);
+                    if (mk >= 0) {
+                        if (mk > 0) out.onLine(line.substring(0, mk));
+                        String p = line.substring(mk + CWD_MARK.length()).trim();
+                        if (p.startsWith("/")) cwd = p;
+                    } else out.onLine(line);
                 }
-                if (line.equals(ENV_BEGIN)) {
-                    inEnv = true;
-                    envBuf.setLength(0);
-                    continue;
-                }
-                int mk = line.indexOf(CWD_MARK);
-                if (mk >= 0) {
-                    if (mk > 0) out.onLine(line.substring(0, mk));
-                    String p = line.substring(mk + CWD_MARK.length()).trim();
-                    if (p.startsWith("/")) cwd = p;
-                } else {
-                    out.onLine(line);
-                }
+            } catch (Exception ignored) {
             }
-        } finally {
-            this.proc = null;
+        }, "motoko-tool-reader");
+        reader.setDaemon(true);
+        reader.start();
+
+        boolean finished = false;
+        try {
+            finished = proc.waitFor(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            try { pin.close(); } catch (Exception ignored) {}
+            try { proc.destroyForcibly(); } catch (Exception ignored) {}
+            throw e;
         }
-        return proc.waitFor();
+        if (!finished) {
+            timedOut = true;
+            try { pin.close(); } catch (Exception ignored) {}
+            try { proc.destroy(); } catch (Exception ignored) {}
+            try { Thread.sleep(250); } catch (InterruptedException ignored) {}
+            try { proc.destroyForcibly(); } catch (Exception ignored) {}
+        } else {
+            try { pin.close(); } catch (Exception ignored) {}
+        }
+        try { reader.join(2500); } catch (InterruptedException ignored) {}
+        if (reader.isAlive()) { try { pin.close(); } catch (Exception ignored) {} }
+        this.proc = null;
+        currentInput = null;
+
+        if (timedOut) {
+            out.onLine("[工具超时] 超过 " + (TIMEOUT_MS / 1000) + " 秒未结束，已终止进程。请把命令拆小或检查是否卡在交互输入。");
+            return 124;
+        }
+        return finished ? proc.exitValue() : 124;
     }
 }

@@ -77,6 +77,7 @@ public class ChatActivity extends Activity {
     private volatile boolean busy;
     private volatile boolean stopped;
     private int step;
+    private int runSeq;
     private String lastToolSignature = "";
     private String lastToolDigest = "";
     private int repeatedRounds;
@@ -86,6 +87,9 @@ public class ChatActivity extends Activity {
     private String actionHint;
     private boolean autoStick = true;
     private Runnable streamTick;
+    private Runnable toolTicker;
+    private volatile long toolStartAt;
+    private volatile String toolLabelName = "";
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -380,9 +384,18 @@ public class ChatActivity extends Activity {
     private void send() {
         if (busy) {
             stopped = true;
+            runSeq++;
             if (client != null) client.cancel();
+            ToolRegistry.cancelActive();
+            ui.post(this::stopToolTicker);
+            if (streaming != null) {
+                String c = streaming.content == null ? "" : streaming.content;
+                streaming.content = c + (Lang.zh(this) ? "\n\n**已停止**" : "\n\n**Stopped**");
+                if (streamingView != null) streamingView.setMarkdown(streaming.content);
+            }
             setStatus(Lang.zh(this) ? "已停止" : "STOPPED");
             Toast.makeText(this, Lang.zh(this) ? "已停止本轮任务" : "Turn stopped", Toast.LENGTH_SHORT).show();
+            ui.postDelayed(this::finishTurn, 500);
             return;
         }
         String text = input.getText().toString().trim();
@@ -404,6 +417,7 @@ public class ChatActivity extends Activity {
         busy = true;
         stopped = false;
         step = 0;
+        runSeq++;
         lastToolSignature = "";
         lastToolDigest = "";
         repeatedRounds = 0;
@@ -411,6 +425,7 @@ public class ChatActivity extends Activity {
         failedRounds = 0;
         nudged = false;
         actionHint = null;
+        stopToolTicker();
         setStatus(Lang.zh(this) ? "执行中 · 0 步" : "RUNNING · step 0");
         streaming = new ChatMessage("assistant", "");
         messages.add(streaming);
@@ -422,6 +437,7 @@ public class ChatActivity extends Activity {
 
     private void runRequest(boolean synthesis) {
         if (stopped) { finishTurn(); return; }
+        final int seq = ++runSeq;
         setStatus(Lang.zh(this) ? (synthesis ? "整理结果…" : "执行中 · " + step + " 步")
                 : (synthesis ? "SUMMARIZING…" : "RUNNING · step " + step));
         new Thread(() -> {
@@ -436,19 +452,19 @@ public class ChatActivity extends Activity {
                 client.completeTools(cfg, msgs,
                         (synthesis || !cfg.toolsEnabled) ? null : ToolRegistry.schema(), new AiClient.ToolListener() {
                     @Override public void onDelta(String text) {
-                        if (stopped || streaming == null) return;
+                        if (seq != runSeq || stopped || streaming == null) return;
                         streaming.content = (streaming.content == null ? "" : streaming.content) + text;
                         scheduleFlush();
                     }
                     @Override public void onThinking(String text) {
-                        if (stopped) return;
+                        if (seq != runSeq || stopped) return;
                         streaming.thinking = (streaming.thinking == null ? "" : streaming.thinking) + text;
                     }
                     @Override public void onDone(List<AiClient.ToolCall> calls) {
-                        ui.post(() -> handleDone(calls));
+                        ui.post(() -> { if (seq == runSeq) handleDone(calls); });
                     }
                     @Override public void onError(String message) {
-                        ui.post(() -> fail(message));
+                        ui.post(() -> { if (seq == runSeq) fail(message); });
                     }
                 });
             });
@@ -542,6 +558,10 @@ public class ChatActivity extends Activity {
 
     private void halt(String reason) {
         stopped = true;
+        runSeq++;
+        if (client != null) client.cancel();
+        ToolRegistry.cancelActive();
+        ui.post(this::stopToolTicker);
         if (streaming != null) {
             String c = streaming.content == null ? "" : streaming.content;
             streaming.content = c + "\n\n**已停止**\n" + reason;
@@ -568,7 +588,15 @@ public class ChatActivity extends Activity {
                 messages.add(tm);
                 runOnUiThread(() -> { addToolCard(tm); scrollBottom(); });
 
-                ToolRegistry.Result r = ToolRegistry.run(this, call.name, call.json());
+                toolStartAt = System.currentTimeMillis();
+                toolLabelName = ToolRegistry.label(call.name);
+                runOnUiThread(this::startToolTicker);
+                ToolRegistry.Result r;
+                try {
+                    r = ToolRegistry.run(this, call.name, call.json());
+                } catch (Throwable t) {
+                    r = new ToolRegistry.Result("工具执行异常：" + t, false);
+                }
                 String body = r.text == null ? "" : r.text;
                 if (body.length() > 9000) body = body.substring(0, 9000) + "\n[输出已截断]";
                 tm.content = nativeCalls ? body : ("[" + call.name + " 结果]\n" + body);
@@ -576,6 +604,7 @@ public class ChatActivity extends Activity {
                 if (r.ok) anyToolOk = true;
                 if (r.file != null) tm.attachments.add(r.file);
                 if (body.length() == 0 && r.file != null) tm.content = "已生成附件：" + r.file.name;
+                runOnUiThread(this::stopToolTicker);
                 resultDigest.append(call.name).append('\n').append(tm.content).append('\n');
                 final ChatMessage update = tm;
                 runOnUiThread(() -> { updateToolCard(update); scrollBottom(); });
@@ -622,7 +651,29 @@ public class ChatActivity extends Activity {
         }, "moagent-tools").start();
     }
 
+    private void startToolTicker() {
+        if (toolTicker != null || !busy) return;
+        toolTicker = () -> {
+            if (!busy || toolStartAt <= 0) { toolTicker = null; return; }
+            long sec = Math.max(0, (System.currentTimeMillis() - toolStartAt) / 1000);
+            String name = toolLabelName == null || toolLabelName.length() == 0 ? "工具" : toolLabelName;
+            setStatus(Lang.zh(this)
+                    ? "执行中 · " + step + " 步 · " + name + " " + sec + "s"
+                    : "RUNNING · step " + step + " · " + name + " " + sec + "s");
+            ui.postDelayed(toolTicker, 1000);
+        };
+        ui.postDelayed(toolTicker, 1000);
+    }
+
+    private void stopToolTicker() {
+        if (toolTicker != null) ui.removeCallbacks(toolTicker);
+        toolTicker = null;
+        toolStartAt = 0;
+    }
+
     private void finishTurn() {
+        if (!busy && streaming == null && streamingView == null) return;
+        stopToolTicker();
         busy = false;
         if (streaming != null && streamingView != null) {
             String c = streaming.content == null ? "" : streaming.content;
@@ -638,6 +689,11 @@ public class ChatActivity extends Activity {
     }
 
     private void fail(String msg) {
+        stopped = true;
+        runSeq++;
+        if (client != null) client.cancel();
+        ToolRegistry.cancelActive();
+        stopToolTicker();
         busy = false;
         if (streaming == null) {
             streaming = new ChatMessage("assistant", "");
