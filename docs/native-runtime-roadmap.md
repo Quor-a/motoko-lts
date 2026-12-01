@@ -233,10 +233,10 @@ cd native && make run
 ### N3.1：aarch64 静态 musl 启动 smoke
 
 - 加载器构造 Linux 初始栈：`argc=1`、`argv[0..1]=NULL`、`envp[0]=NULL`。
-- 解码补 `csel`/`csinc`、`sbfm`/`ubfm` 位移别名、`madd`/`mul`、`ccmp`、`tpidr_el0` 的 `mrs`/`msr`、`blr`、寄存器偏移 `ldr`/`str`，以及 musl `memset` 用到的 NEON 子集（`dup`、`mov xD,vN.d[0]`、`str q`、`stur q`、`stp/ldp q`）。
+- 解码补 `csel`/`csinc`、`sbfm`/`ubfm` 位移/截取别名（含 `sxtb`/`ubfiz`）、`lslv`/`lsrv`/`asrv`/`rorv`、`madd`/`mul`、`ccmp`、`tpidr_el0` 的 `mrs`/`msr`、`blr`、`ldrsw`、32 位 `stp/ldp`、寄存器偏移 `ldr`/`str`，以及 musl `memset` 用到的 NEON 子集（`dup`、`mov xD,vN.d[0]`、`str q`、`stur q`、`stp/ldp q`）。
 - syscall 继续是 `write`/`read`/`openat`/`close`/`exit` 等；`openat` 走 root 前缀 + `realpath`。
-- 验收：`tests/a64_hello_musl.c` 输出 `aarch64 musl hello`；`tests/a64_musl_cat.c` 读取 `/hello.txt` 并打印。均为构建机、静态 musl、窄路径，不是通用 libc。
-- 明确缺口：`mmap`/堆、线程、信号、stdio 和大部分 SIMD 尚未实现。
+- 验收：`tests/a64_hello_musl.c` 输出 `aarch64 musl hello`；`tests/a64_musl_cat.c` 读取 `/hello.txt` 并打印；`tests/a64_printf.c` 输出 `aarch64 musl printf 7`。均为构建机、静态 musl、窄路径，不是通用 libc。
+- 明确缺口：`malloc`/旧 brk 分配器、线程、信号和大部分 SIMD 尚未跑通；`mmap` 只有最小匿名实现。
 
 ## 5. 下一步
 

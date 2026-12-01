@@ -294,6 +294,8 @@ make a64hello a64cat
 # a64mini: guest exited 0
 # hello from guest rootfs
 # a64mini: guest exited 0
+# aarch64 musl printf 7
+# a64mini: guest exited 0
 ```
 
 `tests/a64_hello.S` is a hand-written `write`/`exit` program;
@@ -308,13 +310,14 @@ loader, decoder and path gate, not general AArch64 program support.
 A static musl `main` can now reach `write` and exit. The loader builds a
 Linux-shaped initial stack (`argc=1`, `argv[0]=NULL`, `argv[1]=NULL`,
 `envp[0]=NULL`), and the decoder gained the pieces musl startup and `memset` hit:
-`csel`/`csinc`, `sbfm`/`ubfm` shift aliases, `madd`/`mul`, `ccmp`,
-`tpidr_el0` `mrs`/`msr`, `blr`, register-offset `ldr`/`str`, and a small NEON
+`csel`/`csinc`, `sbfm`/`ubfm` shift/extract aliases including `sxtb`/`ubfiz`,
+`lslv`/`lsrv`/`asrv`/`rorv`, `madd`/`mul`, `ccmp`, `tpidr_el0` `mrs`/`msr`,
+`blr`, `ldrsw`, 32-bit `stp/ldp`, register-offset `ldr`/`str`, and a small NEON
 subset (`dup`, `mov xD,vN.d[0]`, `str q`, `stur q`, `stp/ldp q`).
 
 ```bash
 # build-host only; needs a static AArch64 musl toolchain
-make A64_MUSL_CC=/tmp/musl-a64/bin/musl-gcc a64musl a64muslcat
+make A64_MUSL_CC=/tmp/musl-a64/bin/musl-gcc a64musl a64muslcat a64printf
 # aarch64 musl hello
 # a64mini: guest exited 0
 # hello from guest rootfs
@@ -322,9 +325,10 @@ make A64_MUSL_CC=/tmp/musl-a64/bin/musl-gcc a64musl a64muslcat
 ```
 
 `tests/a64_hello_musl.c` checks libc startup plus `write`; `tests/a64_musl_cat.c`
-checks static musl `open`/`read`/`write`/`close` through the guest path gate. This
-is a narrow smoke, not general libc support: `mmap`, heap allocation, threads,
-signals, `stdio` and most of musl's SIMD paths are still absent.
+checks static musl `open`/`read`/`write`/`close` through the guest path gate;
+`tests/a64_printf.c` reaches musl's `printf`/`vfprintf` path and prints
+`aarch64 musl printf 7`. This is still a narrow smoke: `mmap`-based allocation,
+the old `brk` allocator path, threads, signals and most SIMD are not complete.
 
 ## Current limits, on purpose
 

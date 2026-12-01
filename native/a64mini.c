@@ -30,6 +30,11 @@ typedef struct {
     uint32_t nzcv;
     uint8_t v[32][16];
     uint64_t tpidr;
+    uint64_t map_top;
+    uint8_t *heap;
+    uint64_t heap_base, heap_size, heap_cur;
+    struct { uint64_t base, size; uint8_t *host; } maps[16];
+    int nmaps;
     uint8_t *image;
     uint64_t image_base, image_size;
     uint8_t *stack;
@@ -46,6 +51,12 @@ static void die(const char *msg) {
 static uint8_t *guest_ptr(a64cpu *c, uint64_t va, uint64_t len) {
     if (va >= c->image_base && va + len >= va && va + len <= c->image_base + c->image_size)
         return c->image + (va - c->image_base);
+    if (c->heap && va >= c->heap_base && va + len >= va && va + len <= c->heap_base + c->heap_size)
+        return c->heap + (va - c->heap_base);
+    for (int i = 0; i < c->nmaps; i++) {
+        if (va >= c->maps[i].base && va + len >= va && va + len <= c->maps[i].base + c->maps[i].size)
+            return c->maps[i].host + (va - c->maps[i].base);
+    }
     if (va >= c->stack_base && va + len >= va && va + len <= c->stack_base + STACK_SIZE)
         return c->stack + (va - c->stack_base);
     return NULL;
@@ -195,6 +206,12 @@ static int load_elf(a64cpu *c, const char *path) {
     c->stack = mmap(NULL, STACK_SIZE, PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (c->stack == MAP_FAILED) { perror("mmap stack"); return -1; }
+    c->map_top = 0x00007ffffe000000ULL;
+    c->heap_base = 0x00007ffffd000000ULL;
+    c->heap_size = 8ULL << 20;
+    c->heap_cur = c->heap_base;
+    c->heap = mmap(NULL, c->heap_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (c->heap == MAP_FAILED) c->heap = NULL;
     c->stack_base = 0x00007fffff000000ULL;
     c->sp = c->stack_base + STACK_SIZE - 64;
     memset(c->stack, 0, STACK_SIZE);
@@ -224,8 +241,75 @@ static int guest_read(a64cpu *c, int fd, uint64_t va, uint64_t len) {
 static int do_syscall(a64cpu *c) {
     uint64_t nr = c->x[8];
     switch (nr) {
+    case 66: { /* writev */
+        int fd = (int)c->x[0];
+        uint64_t iov = c->x[1];
+        int cnt = (int)c->x[2];
+        if (cnt < 0 || cnt > 8) { c->x[0] = (uint64_t)-EINVAL; return 0; }
+        ssize_t total = 0;
+        for (int i = 0; i < cnt; i++) {
+            uint8_t *ip = guest_ptr(c, iov + (uint64_t)i * 16, 16);
+            if (!ip) { c->x[0] = (uint64_t)-EFAULT; return 0; }
+            uint64_t base, len;
+            memcpy(&base, ip, 8); memcpy(&len, ip + 8, 8);
+            uint8_t *bp = guest_ptr(c, base, len);
+            if (!bp) { c->x[0] = (uint64_t)-EFAULT; return 0; }
+            ssize_t n = write(fd, bp, (size_t)len);
+            if (n < 0) { c->x[0] = (uint64_t)n; return 0; }
+            total += n;
+            if ((size_t)n != (size_t)len) break;
+        }
+        c->x[0] = (uint64_t)total;
+        return 0;
+    }
     case 64: c->x[0] = (uint64_t)guest_write(c, (int)c->x[0], c->x[1], c->x[2]); return 0; /* write */
     case 63: c->x[0] = (uint64_t)guest_read(c, (int)c->x[0], c->x[1], c->x[2]); return 0;  /* read */
+    case 222: { /* mmap */
+        uint64_t addr = c->x[0], len = c->x[1];
+        int prot = (int)c->x[2], flags = (int)c->x[3];
+        if (len == 0) { c->x[0] = (uint64_t)-EINVAL; return 0; }
+        if (flags & 0x10) { c->x[0] = (uint64_t)-ENOTSUP; return 0; } /* MAP_FIXED */
+        if (!(flags & 0x20) && (int)c->x[4] < 0) { c->x[0] = (uint64_t)-EBADF; return 0; }
+        uint64_t rounded = (len + 4095) & ~4095ULL;
+        if (rounded < len || rounded > (64ULL << 20)) { c->x[0] = (uint64_t)-ENOMEM; return 0; }
+        if (c->nmaps >= 16 || addr) { c->x[0] = (uint64_t)-ENOMEM; return 0; }
+        uint8_t *host = mmap(NULL, rounded, prot ? prot : (PROT_READ | PROT_WRITE),
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (host == MAP_FAILED) { c->x[0] = (uint64_t)-ENOMEM; return 0; }
+        c->map_top -= rounded;
+        c->maps[c->nmaps].base = c->map_top;
+        c->maps[c->nmaps].size = rounded;
+        c->maps[c->nmaps].host = host;
+        c->nmaps++;
+        c->x[0] = c->map_top;
+        return 0;
+    }
+    case 215: { /* munmap */
+        uint64_t addr = c->x[0], len = c->x[1];
+        for (int i = 0; i < c->nmaps; i++) {
+            if (c->maps[i].base == addr && c->maps[i].size == ((len + 4095) & ~4095ULL)) {
+                munmap(c->maps[i].host, c->maps[i].size);
+                c->maps[i] = c->maps[c->nmaps - 1];
+                c->nmaps--;
+                c->x[0] = 0; return 0;
+            }
+        }
+        c->x[0] = (uint64_t)-EINVAL; return 0;
+    }
+    case 226: c->x[0] = 0; return 0; /* mprotect: recorded only */
+    case 233: c->x[0] = 0; return 0; /* madvise */
+    case 214: { /* brk */
+        uint64_t addr = c->x[0];
+        if (!c->heap) { c->x[0] = 0; return 0; }
+        if (addr == 0 || (addr >= c->heap_base && addr <= c->heap_base + c->heap_size)) {
+            if (addr) c->heap_cur = addr;
+            c->x[0] = c->heap_cur;
+        } else {
+            c->x[0] = c->heap_cur;
+        }
+        return 0;
+    }
+    case 29: c->x[0] = (uint64_t)-ENOTTY; return 0; /* ioctl */
     case 56: { /* openat */
         char gp[PATH_MAX], hp[PATH_MAX];
         if (guest_str(c, c->x[1], gp, sizeof(gp)) != 0) { c->x[0] = (uint64_t)-EFAULT; return 0; }
@@ -238,7 +322,6 @@ static int do_syscall(a64cpu *c) {
     case 57: { int r = close((int)c->x[0]); c->x[0] = r < 0 ? (uint64_t)-errno : 0; return 0; }
     case 93: case 94: c->exit_code = (int)c->x[0]; c->exited = 1; return 0;
     case 172: c->x[0] = 1; return 0; /* getpid */
-    case 214: c->x[0] = 0; return 0; /* brk stub */
     case 96: { /* set_tid_address */
         c->x[0] = 1; return 0;
     }
@@ -383,7 +466,7 @@ static int step(a64cpu *c) {
         memcpy(&c->x[rd], c->v[rn], 8);
         return 0;
     }
-    if ((insn & 0xffe00c00U) == 0x3d800000U) { /* str qN, [Xn, #imm] */
+    if ((insn & 0xffe00000U) == 0x3d800000U) { /* str qN, [Xn, #imm] */
         int rn = (insn >> 5) & 31, rt = insn & 31;
         uint64_t base = (rn == 31) ? c->sp : c->x[rn];
         uint64_t addr = base + (uint64_t)((insn >> 10) & 0xfff) * 16;
@@ -540,13 +623,39 @@ static int step(a64cpu *c) {
             if (opc == 2) r = a >> immr;
             else if (opc == 0) r = (uint64_t)((int64_t)a >> immr);
             else r = a >> immr;
-        } else if (opc == 2 && imms + 1 < bits && immr < bits) {
-            uint64_t mask = ((1ULL << (imms + 1)) - 1);
-            r = (a & mask) >> immr;
+        } else if (imms < immr && imms < bits) {
+            uint64_t rot = (bits == 64) ? ror64(a, immr) : (((a >> immr) | (a << (bits - immr))) & 0xffffffffULL);
+            int width = imms + 1;
+            uint64_t mask = (width == 64) ? ~0ULL : ((1ULL << width) - 1);
+            r = rot & mask;
+            if (opc == 0 && width < 64 && (r & (1ULL << (width - 1)))) r |= ~mask;
+        } else if (immr <= imms && imms < bits) {
+            int width = imms - immr + 1;
+            uint64_t mask = (width == 64) ? ~0ULL : ((1ULL << width) - 1);
+            r = (a >> immr) & mask;
+            if (opc == 0 && width < 64 && (r & (1ULL << (width - 1))))
+                r |= ~mask;
         } else {
             fprintf(stderr, "a64mini: unsupported bitfield %08x\n", insn);
             return 127;
         }
+        if (!sf) r &= 0xffffffffULL;
+        c->x[rd] = r;
+        return 0;
+    }
+    if ((insn & 0x7fe00000U) == 0x1ac00000U) { /* lslv/lsrv/asrv/rorv */
+        int sf = (insn >> 31) & 1;
+        int op = (insn >> 10) & 3;
+        int rn = (insn >> 5) & 31, rd = insn & 31, rm = (insn >> 16) & 31;
+        int bits = sf ? 64 : 32;
+        int amount = (int)(c->x[rm] & (uint64_t)(bits - 1));
+        uint64_t a = c->x[rn];
+        if (!sf) a &= 0xffffffffULL;
+        uint64_t r;
+        if (op == 0) r = a << amount;
+        else if (op == 1) r = a >> amount;
+        else if (op == 2) r = (uint64_t)((int64_t)(sf ? (int64_t)a : (int64_t)(int32_t)a) >> amount);
+        else r = bits == 64 ? ror64(a, amount) : ((a >> amount) | (a << (bits - amount)));
         if (!sf) r &= 0xffffffffULL;
         c->x[rd] = r;
         return 0;
@@ -644,7 +753,7 @@ static int step(a64cpu *c) {
             else if (size == 1) { uint16_t x; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
             else if (size == 2) { uint32_t x; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
             else v = fetch64(c, addr);
-            c->x[rt] = (size == 3) ? v : (uint32_t)v;
+            c->x[rt] = (opc == 2) ? (uint64_t)(int64_t)(int32_t)v : ((size == 3) ? v : (uint32_t)v);
         } else {
             v = c->x[rt];
             if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
@@ -685,9 +794,11 @@ static int step(a64cpu *c) {
     }
     if ((insn & 0xffc00000U) == 0xf9400000U || (insn & 0xffc00000U) == 0xf9000000U ||
         (insn & 0xffc00000U) == 0xb9400000U || (insn & 0xffc00000U) == 0xb9000000U ||
+        (insn & 0xffc00000U) == 0xb9800000U ||
         (insn & 0xffc00000U) == 0x39400000U || (insn & 0xffc00000U) == 0x39000000U) { /* ldr/str imm */
         int size = (insn >> 30) & 3;
-        int load = (insn >> 22) & 1;
+        int opc = (insn >> 22) & 3;
+        int load = (opc != 0);
         int rn = (insn >> 5) & 31, rt = insn & 31;
         uint64_t base = (rn == 31) ? c->sp : c->x[rn];
         uint64_t off = (uint64_t)((insn >> 10) & 0xfff) * (1ULL << size);
@@ -705,6 +816,31 @@ static int step(a64cpu *c) {
             else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
             else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
             else store64(c, addr, v);
+        }
+        return 0;
+    }
+    if ((insn & 0xbf000000U) == 0x29000000U || (insn & 0xbf000000U) == 0x28000000U) { /* stp/ldp w */
+        int load = (insn >> 22) & 1;
+        int mode = (insn >> 23) & 3;
+        int64_t imm = sx((insn >> 15) & 0x7f, 7) * 4;
+        int rn = (insn >> 5) & 31, rt = insn & 31, rt2 = (insn >> 10) & 31;
+        uint64_t base = (rn == 31) ? c->sp : c->x[rn];
+        uint64_t addr = base + ((mode == 2 || mode == 3) ? (uint64_t)imm : 0);
+        uint32_t v1 = 0, v2 = 0;
+        if (load) {
+            uint8_t *p = guest_ptr(c, addr, 8);
+            if (!p) die("pair outside");
+            memcpy(&v1, p, 4); memcpy(&v2, p + 4, 4);
+            c->x[rt] = v1; c->x[rt2] = v2;
+        } else {
+            uint8_t *p = guest_ptr(c, addr, 8);
+            if (!p) die("pair outside");
+            v1 = (uint32_t)c->x[rt]; v2 = (uint32_t)c->x[rt2];
+            memcpy(p, &v1, 4); memcpy(p + 4, &v2, 4);
+        }
+        if (mode == 1 || mode == 3) {
+            uint64_t nb = base + (uint64_t)imm;
+            if (rn == 31) c->sp = nb; else c->x[rn] = nb;
         }
         return 0;
     }
