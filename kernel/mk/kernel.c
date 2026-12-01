@@ -265,6 +265,14 @@ int mk_syscall(cpu *c) {
                 set_reg(c, 0, n < 0 ? (uint64_t)n : (uint64_t)n);
                 return 0;
             }
+            if (nr == 105 || nr == 106 || nr == 116 || nr == 117 || nr == 119) {
+                /* setuid/setgid/setgroups/setresuid/setresgid: guest is already the
+                   sandbox's only identity; accept and keep the syscall surface. */
+                set_reg(c, 0, 0); return 0;
+            }
+            if (nr == 13 || nr == 14) { /* rt_sigaction / rt_sigprocmask: single-threaded no-op */
+                set_reg(c, 0, 0); return 0;
+            }
             if (nr == 1) {
                 uint64_t fd = reg(c, 7), buf = reg(c, 6), len = reg(c, 2);
                 uint8_t *p = guest_ptr(c, buf, len);
@@ -283,6 +291,10 @@ int mk_syscall(cpu *c) {
                 return 0;
             }
             if (nr == 257 || nr == 2) { /* openat / open */
+                if (getenv("MK_OPEN_DEBUG"))
+                    fprintf(stderr, "mk open nr=%llu dirfd=%lld pathva=%#llx\n",
+                            (unsigned long long)nr, (long long)(nr == 257 ? (int64_t)reg(c, 7) : AT_FDCWD),
+                            (unsigned long long)(nr == 257 ? reg(c, 6) : reg(c, 7)));
                 int dirfd = (int)reg(c, 7);
                 uint64_t pathva = reg(c, 6);
                 int flags = (int)reg(c, 2);

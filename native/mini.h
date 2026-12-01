@@ -38,6 +38,9 @@ typedef struct {
 
 static inline uint64_t reg(cpu *c, int n) { return c->r[n]; }
 static inline void set_reg(cpu *c, int n, uint64_t v) { c->r[n] = v; }
+static inline void set_reg8(cpu *c, int n, uint8_t v) {
+    c->r[n] = (c->r[n] & ~0xffULL) | v;
+}
 
 uint8_t *guest_ptr(cpu *c, uint64_t va, uint64_t len);
 uint8_t fetch8(cpu *c, uint64_t va);
