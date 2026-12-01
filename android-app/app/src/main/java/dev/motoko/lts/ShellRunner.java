@@ -70,31 +70,16 @@ public final class ShellRunner {
         cmd.add("-r"); cmd.add(bs.rootfs.getAbsolutePath());
         cmd.add("-w"); cmd.add(cwd == null || cwd.length() == 0 ? "/root" : cwd);
         cmd.add("-b"); cmd.add("/proc");
-        // The base user space is the virtual environment: /dev, /sys, /run,
-        // /storage and network config are Motoko-owned trees, not Android's.
-        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/dev:/dev");
-        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/sys:/sys");
-        // Real kernel sysfs is kept at /host-sys for hardware inspection; /sys
-        // itself is the Motoko virtual tree.
-        if (new File("/sys").isDirectory()) { cmd.add("-b"); cmd.add("/sys:/host-sys"); }
-        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/run:/run");
-        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/storage:/storage");
-        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/network:/etc/motoko/network");
-        // Bind the real device nodes over the virtual /dev placeholders.
-        for (String p : new String[]{"/dev/null", "/dev/zero", "/dev/full", "/dev/random",
-                "/dev/urandom", "/dev/tty", "/dev/console", "/dev/ptmx"}) {
-            if (new File(p).exists()) { cmd.add("-b"); cmd.add(p); }
-        }
-        for (String p : new String[]{"/dev/pts", "/dev/shm", "/dev/socket",
-                "/dev/binder", "/dev/hwbinder", "/dev/vndbinder", "/dev/ashmem"}) {
-            if (new File(p).exists()) { cmd.add("-b"); cmd.add(p); }
-        }
+        // A complete Linux user-space environment: rootfs + real Linux
+        // /proc, /sys and /dev from the shared Android kernel.
+        cmd.add("-b"); cmd.add("/dev");
+        cmd.add("-b"); cmd.add("/sys");
         // Motoko's own /data: app-private host directory, not Android's /data.
         cmd.add("-b"); cmd.add(bs.data.getAbsolutePath() + ":/data");
         // Motoko's own selinuxfs, layered after /sys so it hides Android's.
         cmd.add("-b"); cmd.add(bs.selinuxfs.getAbsolutePath() + ":/sys/fs/selinux");
         // Expose the bundled proot + Android linker to the guest so
-        // `motoko vspace enter` can start a nested user-space instance.
+        // nested tools and the Android linker.
         cmd.add("-b"); cmd.add(bs.prootDir.getAbsolutePath() + ":/opt/motoko/proot");
         for (String p : new String[]{"/system", "/vendor", "/odm", "/product", "/system_ext", "/apex"}) {
             if (new File(p).isDirectory()) { cmd.add("-b"); cmd.add(p); }

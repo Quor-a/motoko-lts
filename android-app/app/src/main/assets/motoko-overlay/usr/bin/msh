@@ -7,6 +7,10 @@ if [ -d /data ] && [ ! -f /data/motoko/security/.initialized ]; then
   /usr/bin/motoko data init >/dev/null 2>&1 || true
   touch /data/motoko/security/.initialized 2>/dev/null || true
 fi
+# First login also completes the Linux environment skeleton once.
+if [ ! -f /etc/motoko/linux.conf ]; then
+  /usr/bin/motoko linux init >/dev/null 2>&1 || true
+fi
 if [ "${1:-}" = "--bash" ]; then shift; exec /bin/bash "$@"; fi
 if [ ! -t 0 ] || [ $# -gt 0 ]; then
   exec /bin/bash "$@"

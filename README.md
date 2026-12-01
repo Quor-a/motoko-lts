@@ -7,7 +7,7 @@ Motoko LTS 是跑在 Android 上的 Linux 用户态：主 rootfs 是自研组装
 
 ## 最新包与 AI 技能
 
-- APK：`MoAgent 5.3.2`（`android-app`，聊天 `terminal_exec` 走 Motoko rootfs/proot/msh）
+- APK：`MoAgent 5.3.3`（`android-app`，聊天 `terminal_exec` 走 Motoko rootfs/proot/msh）
 - rootfs：`5.7`，x86_64 / arm64 两套资产
 - AI 技能：`skills/motoko-lts/SKILL.md`，APK 内同步为 `assets/skills/motoko-lts/SKILL.md`，运行时注入 system prompt
 - 完整命令查询：`motoko help`、`motoko help all`、`motoko help pkg|compat|kernel|shell`
@@ -20,7 +20,7 @@ Motoko LTS 是跑在 Android 上的 Linux 用户态：主 rootfs 是自研组装
 - `/sdcard` 与 Android 共享存储互通。
 - `/data` 是 Motoko 自己的用户空间数据分区：由 Android 应用私有目录绑定进 proot，独立于 rootfs 升级；不是 Android 系统的 `/data`。
 - Motoko SELinux 是用户空间策略/工具兼容层：`getenforce`、`setenforce`、`sestatus`、`chcon`、`restorecon`、`ls -Z`、`id -Z`、`runcon`；策略和标签在 `/data/motoko/security`，不读写 Android 系统 SELinux。
-- Motoko 用户空间本身是一个完整的用户态虚拟环境：`/sys`、`/dev`、`/run`、`/storage`、`/etc/motoko/network` 由 Motoko 自己的虚拟树提供；`/proc` 仍是共享内核视图。不是 Android GSI 虚拟机，也不创建多空间。
+- Motoko 用户空间本身就是一个完整的 Linux 虚拟环境：独立 rootfs、独立 `/data`、`/root`、`/tmp`，直接使用 Linux `/proc`、`/sys`、`/dev`。它共享 Android 内核，但不是 Android 虚拟环境，也不是多空间/虚拟机。
 
 ## 兼容层
 
@@ -64,30 +64,31 @@ motoko compat glibc status / selftest / run
 motoko kernel status / test / run
 motoko shell
 motoko data status / init / path / layout / usage
-motoko venv status / doctor / mounts / devices / repair
+motoko linux status / doctor / init / mounts / kernel
 motoko selinux status / getenforce / setenforce / check / audit
 ```
 
-## 用户空间虚拟环境
+## Linux 虚拟环境
 
-用户空间本身就是虚拟环境，不再创建 `vspace` 子空间：
+用户空间本身就是一个完整的 Linux 虚拟环境，不创建子空间：
 
-- `/sys`：Motoko 生成的虚拟 sysfs（kernel、cpu online、lo、cgroup、block），不读 Android `/sys`。
-- `/dev`：Motoko 虚拟 `/dev` 目录；`null/zero/full/random/urandom/tty/pts/shm` 等真实设备节点由 proot 覆盖绑定；`camera/microphone/gps/wifi/bluetooth` 是 Motoko 设备描述。
-- `/run`、`/storage`、`/etc/motoko/network`：独立目录。
-- `/proc`：共享 Android 内核。proot 不虚拟 syscall，这一层保持真实内核视图；真实 `/sys` 放在 `/host-sys`，供硬件排查。
-- `/system`、`/vendor`、`/odm`、`/product`、`/system_ext`、`/apex`：Android 只读绑定，仅提供运行库/兼容树，不改变 Motoko 身份。
+- rootfs：`/`，由 proot 做路径/uid 映射，独立于 Android 系统。
+- `/proc`：真实 Linux 内核视图（共享 Android 内核）。
+- `/sys`：真实 sysfs。
+- `/dev`：真实设备节点（`/dev/null`、`/dev/pts`、`/dev/shm` 等）。
+- `/data`：Motoko 独立用户数据，不是 Android `/data`。
+- `/root`、`/tmp`、`/run`、`/var`：Linux 用户态目录。
+- `/system`、`/vendor`、`/odm`、`/product`、`/system_ext`、`/apex`：Android 只读绑定，仅提供运行库/兼容树。
 
 ```bash
-motoko venv status
-motoko venv doctor
-motoko venv mounts
-motoko venv devices
-motoko venv repair
-motoko venv reset --yes
+motoko linux status
+motoko linux doctor
+motoko linux init
+motoko linux mounts
+motoko linux kernel
 ```
 
-边界：这是用户态虚拟环境，不是 Android 虚拟机，也不是 AndVM 的复制；没有 gVisor，没有 GSI，不能安装/运行 Android APK。
+边界：这是 **Linux 用户态虚拟环境**，不是 Android 虚拟环境，不是 GSI/AndVM/gVisor，不能安装或运行 Android APK。内核由 Android 共享，proot 不虚拟 syscall；这不是虚拟机，也不是多空间。
 
 ## 用户空间 /data 与 SELinux
 

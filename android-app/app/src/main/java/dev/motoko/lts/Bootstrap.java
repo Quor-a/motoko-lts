@@ -17,7 +17,7 @@ public final class Bootstrap {
     public static final String ROOTFS_VERSION = "5.7";
     private static final String PROOT_VERSION = "5.0";
 
-    public final File base, rootfs, prootDir, tmp, data, security, selinuxfs, venv;
+    public final File base, rootfs, prootDir, tmp, data, security, selinuxfs;
     private final Context ctx;
 
     public Bootstrap(Context ctx) {
@@ -27,7 +27,6 @@ public final class Bootstrap {
         this.prootDir = new File(base, "proot");
         this.tmp = new File(base, "tmp");
         this.data = new File(base, "data");
-        this.venv = new File(data, "motoko/venv");
         this.security = new File(data, "motoko/security");
         this.selinuxfs = new File(security, "selinuxfs");
     }
@@ -47,11 +46,9 @@ public final class Bootstrap {
         base.mkdirs();
         tmp.mkdirs();
         ensureData();
-        ensureVenv();
         installProot(p);
         if (isReady()) {
             ensureRuntimeDirs();
-            ensureVenv();
             installOverlay();
             installShims();
             rebrandRootfs();
@@ -203,80 +200,6 @@ public final class Bootstrap {
     private static void writeIfMissing(File f, String text) {
         if (f.isFile()) return;
         try { writeText(f, text); } catch (Exception ignored) {}
-    }
-
-    /**
-     * The base user space is itself the virtual environment.  Its /sys, /dev,
-     * /run, /storage and network config are Motoko-owned trees; /proc remains
-     * the shared kernel view because proot cannot virtualize syscalls.
-     */
-    private void ensureVenv() {
-        String[] dirs = {
-                "sys/kernel", "sys/devices/system/cpu", "sys/class/net/lo",
-                "sys/fs/cgroup", "sys/fs/selinux", "sys/block",
-                "dev/pts", "dev/shm", "dev/socket",
-                "proc", "run/motoko", "storage", "network", "config"
-        };
-        for (String d : dirs) new File(venv, d).mkdirs();
-        chmod(venv, 0700);
-
-        int cpus = Math.max(1, Runtime.getRuntime().availableProcessors());
-        writeIfMissing(new File(venv, "sys/kernel/ostype"), "Linux\n");
-        writeIfMissing(new File(venv, "sys/kernel/osrelease"),
-                System.getProperty("os.version", "unknown") + "\n");
-        writeIfMissing(new File(venv, "sys/kernel/version"), "#motoko-venv\n");
-        writeIfMissing(new File(venv, "sys/kernel/hostname"), "motoko\n");
-        writeIfMissing(new File(venv, "sys/devices/system/cpu/online"),
-                cpus == 1 ? "0\n" : "0-" + (cpus - 1) + "\n");
-        writeIfMissing(new File(venv, "sys/class/net/lo/address"), "00:00:00:00:00:00\n");
-        writeIfMissing(new File(venv, "sys/class/net/lo/mtu"), "65536\n");
-        writeIfMissing(new File(venv, "sys/class/net/lo/operstate"), "unknown\n");
-        writeIfMissing(new File(venv, "sys/class/net/lo/type"), "772\n");
-        writeIfMissing(new File(venv, "sys/README"),
-                "Motoko virtual sysfs: owned by the base user space, not Android /sys.\n");
-        writeIfMissing(new File(venv, "sys/fs/cgroup/README"), "virtual cgroup root\n");
-        writeIfMissing(new File(venv, "sys/block/README"), "virtual block devices\n");
-
-        writeIfMissing(new File(venv, "proc/README"),
-                "Motoko virtual environment metadata.  /proc remains the kernel view.\n");
-        writeIfMissing(new File(venv, "proc/version"), "Motoko virtual environment\n");
-        writeIfMissing(new File(venv, "proc/cmdline"), "motoko.venv=1\n");
-        writeIfMissing(new File(venv, "proc/mounts"),
-                "motoko /data motoko rw 0 0\n"
-                + "venv-sys /sys motoko rw 0 0\n"
-                + "venv-dev /dev motoko rw 0 0\n");
-
-        // Files are bind targets for host device nodes.  They must exist before
-        // proot starts; the actual node is bound over them in ShellRunner.
-        String[] nodes = {"null", "zero", "full", "random", "urandom", "tty", "console", "ptmx",
-                "binder", "hwbinder", "vndbinder", "ashmem"};
-        for (String n : nodes) {
-            File f = new File(venv, "dev/" + n);
-            if (!f.exists()) try { f.createNewFile(); chmod(f, 0666); } catch (Exception ignored) {}
-        }
-        symlinkIfMissing(new File(venv, "dev/fd"), "/proc/self/fd");
-        symlinkIfMissing(new File(venv, "dev/stdin"), "/proc/self/fd/0");
-        symlinkIfMissing(new File(venv, "dev/stdout"), "/proc/self/fd/1");
-        symlinkIfMissing(new File(venv, "dev/stderr"), "/proc/self/fd/2");
-        for (String n : new String[]{"camera", "microphone", "gps", "wifi", "bluetooth"}) {
-            writeIfMissing(new File(venv, "dev/" + n), "virtual: provider=motoko\n");
-        }
-        writeIfMissing(new File(venv, "dev/README"),
-                "Motoko virtual /dev. Host device nodes are bound read/write over the placeholders.\n");
-
-        writeIfMissing(new File(venv, "network/interfaces"),
-                "lo: flags=73<UP,LOOPBACK,RUNNING> mtu 65536\n"
-                + "    inet 127.0.0.1 netmask 255.0.0.0\n");
-        writeIfMissing(new File(venv, "network/resolv.conf"), "nameserver 127.0.0.1\n");
-        writeIfMissing(new File(venv, "network/hosts"), "127.0.0.1 localhost motoko\n");
-        writeIfMissing(new File(venv, "storage/README"), "Motoko virtual storage root\n");
-        writeIfMissing(new File(venv, "meta"),
-                "MOTOKO_VENV=1\nROOT=/\nPROC=shared-kernel\nDEV=/dev\nSYS=/sys\n");
-    }
-
-    private void symlinkIfMissing(File link, String target) {
-        if (link.exists()) return;
-        try { Os.symlink(target, link.getAbsolutePath()); } catch (Exception ignored) {}
     }
 
     /** Proot bind targets must exist in the guest tree. */
