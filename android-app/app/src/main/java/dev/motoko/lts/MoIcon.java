@@ -20,6 +20,7 @@ public final class MoIcon extends View {
     public static final int CODE = 6;
     public static final int CLOSE = 7;
     public static final int PLUS = 8;
+    public static final int MENU = 9;
 
     private final int type;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -57,6 +58,7 @@ public final class MoIcon extends View {
             case TRASH: return "clear";
             case CODE: return "code";
             case CLOSE: return "close";
+            case MENU: return "menu";
             default: return "add";
         }
     }
@@ -147,6 +149,12 @@ public final class MoIcon extends View {
             case PLUS: {
                 canvas.drawLine(cx - r * 0.6f, cy, cx + r * 0.6f, cy, paint);
                 canvas.drawLine(cx, cy - r * 0.6f, cx, cy + r * 0.6f, paint);
+                break;
+            }
+            case MENU: {
+                canvas.drawLine(cx - r * 0.7f, cy - r * 0.48f, cx + r * 0.7f, cy - r * 0.48f, paint);
+                canvas.drawLine(cx - r * 0.7f, cy, cx + r * 0.7f, cy, paint);
+                canvas.drawLine(cx - r * 0.7f, cy + r * 0.48f, cx + r * 0.7f, cy + r * 0.48f, paint);
                 break;
             }
             default: break;

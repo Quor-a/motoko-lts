@@ -233,7 +233,7 @@ public class AgentActivity extends Activity {
 
     private void load() {
         messages.clear();
-        messages.addAll(ChatStore.load(this));
+        messages.addAll(ChatStore.current(this).messages);
         messageBox.removeAllViews();
         if (messages.isEmpty()) {
             renderEmpty();
@@ -498,13 +498,17 @@ public class AgentActivity extends Activity {
     }
 
     private void save() {
-        if (!messages.isEmpty()) ChatStore.save(this, messages);
+        if (!messages.isEmpty()) {
+            ChatStore.Session session = ChatStore.current(this);
+            session.messages = messages;
+            ChatStore.save(this, session);
+        }
     }
 
     private void clear() {
         if (busy) { toast(t("请先停止当前回合", "stop the current turn first")); return; }
         messages.clear();
-        ChatStore.clear(this);
+        ChatStore.clear(this, ChatStore.current(this).id);
         messageBox.removeAllViews();
         renderEmpty();
         scrollDown();

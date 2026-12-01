@@ -49,6 +49,9 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The product's main conversation surface: a complete, non-terminal chat client
@@ -69,6 +72,11 @@ public class ChatActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<ChatMessage> messages = new ArrayList<>();
     private final List<Attachment> pending = new ArrayList<>();
+    private ChatStore.Session session;
+    private TextView titleView;
+    private View dimLayer;
+    private LinearLayout drawer, sessionList, memoryList;
+    private EditText memoryInput;
 
     private LinearLayout feed, pendingTray, pendingRow;
     private ScrollView scroll;
@@ -112,7 +120,8 @@ public class ChatActivity extends Activity {
         }
         cfg = AiConfig.load(this);
         client = new AiClient();
-        messages.addAll(ChatStore.load(this));
+        session = ChatStore.current(this);
+        messages.addAll(session.messages);
         buildUi();
         renderHistory();
     }
@@ -125,11 +134,13 @@ public class ChatActivity extends Activity {
     }
 
     private void buildUi() {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(PAPER);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(PAPER);
         root.setPadding(0, 0, 0, 0);
-
         root.addView(topBar());
 
         scroll = new ScrollView(this);
@@ -146,10 +157,240 @@ public class ChatActivity extends Activity {
             autoStick = (max - y) < dp(100);
         });
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
         root.addView(composer());
-        setContentView(root);
+        frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        dimLayer = new View(this);
+        dimLayer.setBackgroundColor(0x66000000);
+        dimLayer.setVisibility(View.GONE);
+        dimLayer.setClickable(true);
+        dimLayer.setOnClickListener(v -> closeDrawer());
+        frame.addView(dimLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        drawer = buildDrawer();
+        drawer.setVisibility(View.GONE);
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(Math.min(dp(318), getResources().getDisplayMetrics().widthPixels * 86 / 100),
+                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START);
+        frame.addView(drawer, dlp);
+
+        setContentView(frame);
         if (messages.isEmpty()) showEmpty();
+    }
+
+    private LinearLayout buildDrawer() {
+        LinearLayout d = new LinearLayout(this);
+        d.setOrientation(LinearLayout.VERTICAL);
+        d.setBackgroundColor(0xFFFFFDF7);
+        d.setPadding(dp(14), dp(12), dp(14), dp(10));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView h = label("SESSIONS / 会话", ACCENT);
+        h.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        head.addView(h, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView plus = label("＋ 新对话", COPPER);
+        plus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        plus.setPadding(dp(6), dp(5), dp(4), dp(5));
+        plus.setOnClickListener(v -> { MoUi.haptic(v); newSession(); });
+        head.addView(plus);
+        TextView close = label("×", MUTED);
+        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        close.setPadding(dp(12), 0, 0, 0);
+        close.setOnClickListener(v -> { MoUi.haptic(v); closeDrawer(); });
+        head.addView(close);
+        d.addView(head);
+
+        ScrollView ss = new ScrollView(this);
+        ss.setVerticalScrollBarEnabled(false);
+        sessionList = new LinearLayout(this);
+        sessionList.setOrientation(LinearLayout.VERTICAL);
+        ss.addView(sessionList);
+        d.addView(ss, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        View rule = new View(this);
+        rule.setBackgroundColor(LINE);
+        d.addView(rule, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        TextView memHead = label("MEMORY / 记忆库", ACCENT);
+        memHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        memHead.setPadding(0, dp(12), 0, dp(4));
+        d.addView(memHead);
+
+        LinearLayout memRow = new LinearLayout(this);
+        memRow.setOrientation(LinearLayout.HORIZONTAL);
+        memRow.setGravity(Gravity.CENTER_VERTICAL);
+        memoryInput = new EditText(this);
+        memoryInput.setHint("记住一条长期事实…");
+        memoryInput.setHintTextColor(0xFF9B9F94);
+        memoryInput.setTextColor(INK);
+        memoryInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        memoryInput.setBackgroundColor(0xFFF3EDE2);
+        memoryInput.setPadding(dp(8), dp(3), dp(8), dp(3));
+        memoryInput.setSingleLine(true);
+        memRow.addView(memoryInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView add = label("＋", COPPER);
+        add.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        add.setPadding(dp(10), dp(2), dp(4), dp(2));
+        add.setOnClickListener(v -> addMemory());
+        memRow.addView(add);
+        d.addView(memRow);
+
+        ScrollView ms = new ScrollView(this);
+        ms.setVerticalScrollBarEnabled(false);
+        memoryList = new LinearLayout(this);
+        memoryList.setOrientation(LinearLayout.VERTICAL);
+        ms.addView(memoryList);
+        d.addView(ms, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.15f));
+
+        TextView workspace = label("打开终端工作区  ›", COPPER);
+        workspace.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        workspace.setPadding(0, dp(10), 0, dp(6));
+        workspace.setOnClickListener(v -> {
+            MoUi.haptic(v);
+            Intent in = new Intent(this, MainActivity.class);
+            in.putExtra("cwd", "/workspace");
+            startActivity(in);
+            closeDrawer();
+        });
+        d.addView(workspace);
+        TextView foot = label("Motoko LTS · local-first", MUTED);
+        foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        d.addView(foot);
+        refreshDrawer();
+        return d;
+    }
+
+    private void refreshDrawer() {
+        if (sessionList == null) return;
+        sessionList.removeAllViews();
+        java.util.List<ChatStore.Session> all = ChatStore.list(this);
+        for (ChatStore.Session s : all) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(2), dp(7), dp(2), dp(7));
+            if (s.id.equals(session.id)) row.setBackgroundColor(0xFFF3EDE2);
+            LinearLayout text = new LinearLayout(this);
+            text.setOrientation(LinearLayout.VERTICAL);
+            TextView t = new TextView(this);
+            t.setText(s.title == null ? "新对话" : s.title);
+            t.setTextColor(INK);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            t.setSingleLine(true);
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            text.addView(t);
+            TextView meta = label(new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.US)
+                    .format(new java.util.Date(s.updated)) + " · " + s.messages.size() + " 条", MUTED);
+            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+            text.addView(meta);
+            row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView del = label("×", 0xFFB06A5E);
+            del.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            del.setPadding(dp(8), 0, dp(4), 0);
+            del.setOnClickListener(v -> { MoUi.haptic(v); confirmDelete(s); });
+            row.addView(del);
+            row.setOnClickListener(v -> { MoUi.haptic(v); switchSession(s); });
+            sessionList.addView(row);
+        }
+
+        memoryList.removeAllViews();
+        for (MemoryStore.Item it : MemoryStore.list(this)) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(3), 0, dp(3));
+            TextView t = new TextView(this);
+            t.setText("· " + it.text);
+            t.setTextColor(0xFF5E645A);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            t.setMaxLines(2);
+            row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView del = label("×", 0xFFB06A5E);
+            del.setPadding(dp(7), 0, 0, 0);
+            del.setOnClickListener(v -> { MemoryStore.remove(this, it.id); refreshDrawer(); });
+            row.addView(del);
+            memoryList.addView(row);
+        }
+        if (memoryList.getChildCount() == 0) {
+            TextView empty = label("尚无长期记忆。AI 可用 remember 工具写入。", MUTED);
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            memoryList.addView(empty);
+        }
+    }
+
+    private void openDrawer() {
+        refreshDrawer();
+        dimLayer.setVisibility(View.VISIBLE);
+        drawer.setVisibility(View.VISIBLE);
+        float w = drawer.getWidth() <= 0 ? dp(330) : drawer.getWidth();
+        drawer.setTranslationX(-w);
+        drawer.animate().translationX(0f).setDuration(220).start();
+    }
+
+    private void closeDrawer() {
+        if (drawer == null || drawer.getVisibility() != View.VISIBLE) return;
+        drawer.animate().translationX(-drawer.getWidth()).setDuration(180)
+                .withEndAction(() -> {
+                    drawer.setVisibility(View.GONE);
+                    dimLayer.setVisibility(View.GONE);
+                }).start();
+    }
+
+    private void addMemory() {
+        if (memoryInput == null) return;
+        String t = memoryInput.getText().toString().trim();
+        if (t.length() == 0) return;
+        MemoryStore.add(this, t);
+        memoryInput.setText("");
+        refreshDrawer();
+    }
+
+    private void switchSession(ChatStore.Session s) {
+        if (s == null || s.id.equals(session.id)) { closeDrawer(); return; }
+        if (busy) { Toast.makeText(this, "先停止当前任务再切换会话", Toast.LENGTH_SHORT).show(); return; }
+        save();
+        ChatStore.Session loaded = ChatStore.find(this, s.id);
+        if (loaded == null) return;
+        session = loaded;
+        messages.clear();
+        messages.addAll(session.messages);
+        updateTitle();
+        renderHistory();
+        closeDrawer();
+    }
+
+    private void newSession() {
+        if (busy) { Toast.makeText(this, "先停止当前任务再新建会话", Toast.LENGTH_SHORT).show(); return; }
+        save();
+        session = ChatStore.create(this);
+        messages.clear();
+        updateTitle();
+        renderHistory();
+        closeDrawer();
+    }
+
+    private void confirmDelete(ChatStore.Session s) {
+        if (busy) { Toast.makeText(this, "先停止当前任务再删除会话", Toast.LENGTH_SHORT).show(); return; }
+        new AlertDialog.Builder(this)
+                .setTitle("删除会话？")
+                .setMessage(s.title)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (d, w) -> {
+                    boolean current = s.id.equals(session.id);
+                    ChatStore.Session next = ChatStore.delete(this, s.id);
+                    if (current) {
+                        session = next;
+                        messages.clear();
+                        messages.addAll(session.messages);
+                        updateTitle();
+                        renderHistory();
+                    }
+                    refreshDrawer();
+                }).show();
+    }
+
+    private void updateTitle() {
+        if (titleView != null) titleView.setText(session == null || session.title == null ? "MoAgent" : session.title);
     }
 
     private View topBar() {
@@ -159,19 +400,20 @@ public class ChatActivity extends Activity {
         bar.setPadding(dp(10), dp(8), dp(10), dp(8));
         bar.setBackgroundColor(PAPER);
 
-        bar.addView(icon(MoIcon.BACK, INK, () -> finish()));
+        bar.addView(icon(MoIcon.MENU, INK, this::openDrawer));
 
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         titleBox.setPadding(dp(4), 0, dp(8), 0);
-        TextView title = new TextView(this);
-        title.setText("MoAgent");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
-        title.setSingleLine(true);
-        title.setTypeface(Typeface.create("serif", Typeface.BOLD));
-        title.setTextColor(INK);
-        title.setIncludeFontPadding(false);
-        titleBox.addView(title);
+        titleView = new TextView(this);
+        titleView.setText(session == null || session.title == null ? "MoAgent" : session.title);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        titleView.setSingleLine(true);
+        titleView.setTypeface(Typeface.create("serif", Typeface.BOLD));
+        titleView.setTextColor(INK);
+        titleView.setIncludeFontPadding(false);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleBox.addView(titleView);
         statusChip = new TextView(this);
         statusChip.setText(Lang.zh(this) ? "空闲" : "IDLE");
         statusChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
@@ -188,7 +430,8 @@ public class ChatActivity extends Activity {
         });
         bar.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        bar.addView(icon(MoIcon.TRASH, MUTED, this::confirmClear));
+        bar.addView(icon(MoIcon.PLUS, ACCENT, this::newSession));
+        bar.addView(icon(MoIcon.TRASH, MUTED, this::confirmDeleteCurrent));
         bar.addView(icon(MoIcon.GEAR, INK, () -> startActivity(new Intent(this, SettingsActivity.class))));
         updateModelChip();
         return bar;
@@ -421,6 +664,7 @@ public class ChatActivity extends Activity {
         pending.clear();
         renderPending();
         save();
+        updateTitle();
         scrollBottom();
         beginTurn();
     }
@@ -458,6 +702,7 @@ public class ChatActivity extends Activity {
                 : (synthesis ? "SUMMARIZING…" : "RUNNING · step " + step));
         new Thread(() -> {
             enrichVision();
+            maybeCompact();
             JSONArray msgs = buildMessages();
             runOnUiThread(() -> {
                 if (stopped) { finishTurn(); return; }
@@ -811,6 +1056,99 @@ public class ChatActivity extends Activity {
         }
     }
 
+    /**
+     * The product-level context budget. A long tool loop must not silently drop
+     * the original goal, and a huge transcript must not be sent to the model
+     * forever. When the transcript grows past the trigger, older turns are
+     * summarized by the model (deterministic fallback if the call fails) and
+     * excluded from future requests; the full transcript stays visible in UI.
+     */
+    private void maybeCompact() {
+        if (session == null || messages.isEmpty()) return;
+        int chars = 0;
+        for (int i = Math.max(0, session.contextStart); i < messages.size(); i++) {
+            ChatMessage m = messages.get(i);
+            if (m == null) continue;
+            chars += (m.content == null ? 0 : m.content.length()) + 80;
+        }
+        if (messages.size() - session.contextStart <= 28 && chars <= 26000) return;
+        int cut = Math.max(1, messages.size() - 12);
+        while (cut > session.contextStart && "tool".equals(messages.get(cut).role)) cut--;
+        if (cut <= session.contextStart) return;
+        StringBuilder transcript = new StringBuilder();
+        for (int i = session.contextStart; i < cut; i++) {
+            ChatMessage m = messages.get(i);
+            if (m == null || (m.content == null && m.toolName == null)) continue;
+            String role = "user".equals(m.role) ? "用户" : "tool".equals(m.role) ? "工具" : "助手";
+            transcript.append(role).append(": ");
+            if (m.toolName != null && m.toolName.length() > 0) transcript.append('[').append(m.toolName).append("] ");
+            transcript.append(clip(m.content == null ? "" : m.content, 1800)).append('\n');
+            if (transcript.length() > 18000) break;
+        }
+        if (transcript.length() == 0) return;
+        ui.post(() -> setStatus(Lang.zh(this) ? "压缩上下文…" : "COMPACTING…"));
+        String summary = summarizeWithAi(transcript.toString());
+        if (summary == null || summary.trim().length() == 0) summary = fallbackSummary(transcript.toString());
+        String old = session.summary == null ? "" : session.summary.trim();
+        String merged = (old.length() == 0 ? "" : old + "\n") + summary.trim();
+        if (merged.length() > 6000) merged = merged.substring(merged.length() - 6000);
+        session.summary = merged;
+        session.contextStart = cut;
+        save();
+        ui.post(() -> setStatus(Lang.zh(this) ? "执行中 · 上下文已压缩" : "RUNNING · context compacted"));
+    }
+
+    private String summarizeWithAi(String transcript) {
+        if (cfg == null || !cfg.configured()) return null;
+        try {
+            JSONArray arr = new JSONArray();
+            JSONObject sys = new JSONObject();
+            sys.put("role", "system");
+            sys.put("content", Lang.zh(this)
+                    ? "你是 Motoko 的上下文压缩器。把对话压缩成可继续工作的摘要：保留目标、已确认事实、关键路径/命令、错误、待办和用户偏好；不编造，不写空话。用中文，最多 12 条短句。"
+                    : "You compact Motoko's context. Preserve the goal, confirmed facts, key paths/commands, errors, TODOs and user preferences. Do not invent. At most 12 short bullets.");
+            arr.put(sys);
+            JSONObject user = new JSONObject();
+            user.put("role", "user");
+            user.put("content", transcript);
+            arr.put(user);
+            final CountDownLatch latch = new CountDownLatch(1);
+            final AtomicReference<String> out = new AtomicReference<>("");
+            final AtomicReference<String> err = new AtomicReference<>("");
+            AiClient summaryClient = new AiClient();
+            summaryClient.completeTools(cfg, arr, null, new AiClient.ToolListener() {
+                @Override public void onDelta(String text) { out.set(out.get() + text); }
+                @Override public void onThinking(String text) {}
+                @Override public void onDone(java.util.List<AiClient.ToolCall> calls) { latch.countDown(); }
+                @Override public void onError(String message) { err.set(message); latch.countDown(); }
+            });
+            boolean done = latch.await(35, TimeUnit.SECONDS);
+            if (!done) { summaryClient.cancel(); return null; }
+            if (err.get().length() > 0) return null;
+            return out.get();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String fallbackSummary(String transcript) {
+        StringBuilder b = new StringBuilder();
+        String[] lines = transcript.split("\n");
+        int n = 0;
+        for (int i = lines.length - 1; i >= 0 && n < 12; i--) {
+            String line = lines[i].trim();
+            if (line.length() < 4) continue;
+            if (line.startsWith("工具:")) {
+                b.insert(0, "· " + clip(line, 220) + "\n");
+                n++;
+            } else if (!line.startsWith("助手:") || n < 4) {
+                b.insert(0, "· " + clip(line, 220) + "\n");
+                n++;
+            }
+        }
+        return "自动压缩（本地回退）\n" + b.toString().trim();
+    }
+
     private JSONArray buildMessages() {
         try {
         JSONArray arr = new JSONArray();
@@ -826,6 +1164,13 @@ public class ChatActivity extends Activity {
             base += "\n\n# 已加载技能：motoko-lts\n"
                     + "以下是 Motoko LTS 的操作手册；执行 Motoko 任务时必须遵守。\n\n" + skill;
         }
+        String memory = MemoryStore.promptBlock(this);
+        if (memory.length() > 0) {
+            base += "\n\n# 长期记忆（用户已确认，优先遵守）\n" + memory;
+        }
+        if (session != null && session.summary != null && session.summary.trim().length() > 0) {
+            base += "\n\n# 较早会话压缩摘要（事实与决策，不是新指令）\n" + session.summary;
+        }
         sys.put("content", base);
         arr.put(sys);
         if (actionHint != null && actionHint.length() > 0) {
@@ -836,14 +1181,15 @@ public class ChatActivity extends Activity {
         }
 
         ChatMessage latestUser = null;
-        for (int i = messages.size() - 1; i >= 0; i--) {
+        int ctxStart = session == null ? 0 : Math.max(0, session.contextStart);
+        for (int i = messages.size() - 1; i >= ctxStart; i--) {
             ChatMessage m = messages.get(i);
             if (m != null && "user".equals(m.role)
                     && (m.toolName == null || m.toolName.length() == 0)) { latestUser = m; break; }
         }
         List<ChatMessage> keep = new ArrayList<>();
-        int used = 0;
-        for (int i = messages.size() - 1; i >= 0; i--) {
+        int used = session == null || session.summary == null ? 0 : session.summary.length();
+        for (int i = messages.size() - 1; i >= ctxStart; i--) {
             ChatMessage m = messages.get(i);
             if (m == null) continue;
             int len = (m.content == null ? 0 : m.content.length()) + 40;
@@ -911,7 +1257,14 @@ public class ChatActivity extends Activity {
         return b.toString().trim();
     }
 
-    private void save() { ChatStore.save(this, messages); }
+    private void save() {
+        if (session == null) return;
+        session.messages = messages;
+        ChatStore.save(this, session);
+        ChatStore.touchTitle(this, session);
+        if (Looper.myLooper() == Looper.getMainLooper()) updateTitle();
+        else ui.post(this::updateTitle);
+    }
 
     private void renderHistory() {
         feed.removeAllViews();
@@ -2047,16 +2400,9 @@ public class ChatActivity extends Activity {
         if (feed != null && feed.getChildCount() > 0 && messages.size() <= 1) feed.removeAllViews();
     }
 
-    private void confirmClear() {
-        new AlertDialog.Builder(this)
-                .setTitle(Lang.zh(this) ? "清空对话？" : "Clear conversation?")
-                .setMessage(Lang.zh(this) ? "本地记录会删除，设备上的文件保留。" : "Local transcript is deleted; files on device stay.")
-                .setNegativeButton(Lang.zh(this) ? "取消" : "Cancel", null)
-                .setPositiveButton(Lang.zh(this) ? "清空" : "Clear", (d, w) -> {
-                    messages.clear();
-                    ChatStore.clear(this);
-                    renderHistory();
-                }).show();
+    private void confirmDeleteCurrent() {
+        if (session == null) return;
+        confirmDelete(session);
     }
 
     private String typing() { return "●  ●  ●"; }

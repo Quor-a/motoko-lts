@@ -50,7 +50,7 @@ motoko run     ->  mmk -> mmap ELF -> 跳 entry（不换内核）
 
 AI 调用的 `terminal_exec` 不是持久 SSH 会话，而是“一次调用 = 一次 proot 进程”：
 
-- 默认用户 `root`（proot 的 `-0` 假 root），默认目录 `/root`。
+- 默认用户 `root`（proot 的 `-0` 假 root），默认目录 `/root`；终端工作区是 `/workspace`（rootfs 内的独立目录，不是手机 `/sdcard`）。
 - 每次调用都重新启动 `proot + msh -lc`。**上一条命令里的 `cd`、`export`、`alias`、函数不会带到下一条命令。**
 - 需要连续状态时，把步骤写进同一条命令，用 `&&`、`;` 或子 shell 串起来。
 - 单条命令超时 **180 秒**；超时返回 `exit 124`，并提示进程已终止。
@@ -61,6 +61,18 @@ AI 调用的 `terminal_exec` 不是持久 SSH 会话，而是“一次调用 = �
 
 `msh` 是 Motoko 的统一入口，但当前实现仍是 bash 兼容层：`/bin/sh -> /usr/bin/msh`，`msh` 交互时 exec bash。不要把 `msh` 说成“从零写的 shell parser”。
 
+### 2.1 在终端里使用 Shizuku（`rish`）
+
+APK 已内置官方 Shizuku 的 `rish` 和 `rish_shizuku.dex`（`/opt/motoko/rish/`），终端里可以直接：
+
+```sh
+rish -c 'id'                 # 在 Shizuku 的 shell UID 下执行
+rish -c 'pm list packages | head'
+rish exec /system/bin/sh     # 用指定 shell
+```
+
+前提：Shizuku 正在运行，且本应用已被授权；没授权时 `rish` 会报 permission denied，不代表终端坏了。`rish` 走的是 Android Binder，不是 proot；所以它能看到 Android 系统路径。反过来，`terminal_exec` 里的 `id` 显示 `uid=0` 是 proot 的用户空间 root，不是 Android 内核 root，不能拿它去 `mount`、`insmod` 或改 Android 系统分区。
+
 ## 3. 路径模型与工具陷阱
 
 ### 3.1 Motoko 自己的路径
@@ -68,6 +80,7 @@ AI 调用的 `terminal_exec` 不是持久 SSH 会话，而是“一次调用 = �
 ```text
 /                  Motoko rootfs
 /root              Motoko 用户 home
+/workspace         终端工作区（rootfs 内，不是手机存储）
 /etc /usr /opt     Motoko rootfs 内
 /data              Motoko 用户数据（App 私有目录绑定，不是 Android /data）
 /sdcard            Android 共享存储（绑定）

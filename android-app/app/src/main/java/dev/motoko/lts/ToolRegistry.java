@@ -33,7 +33,7 @@ public final class ToolRegistry {
     }
     public static final String[] NAMES = {
             "terminal_exec", "shizuku_exec", "screenshot", "wireless_adb",
-            "read_file", "write_file", "list_dir", "send_file", "web_fetch"
+            "read_file", "write_file", "list_dir", "send_file", "web_fetch", "remember"
     };
 
     public static final class Result {
@@ -57,6 +57,7 @@ public final class ToolRegistry {
             case "list_dir": return "目录浏览";
             case "send_file": return "发送文件";
             case "web_fetch": return "网页读取";
+            case "remember": return "长期记忆";
             default: return name;
         }
     }
@@ -81,6 +82,8 @@ public final class ToolRegistry {
                 "path", "string", "绝对路径"));
         tools.put(fn("web_fetch", "抓取网页并返回纯文本（截断），用于查资料。",
                 "url", "string", "http/https 地址"));
+        tools.put(fn("remember", "写入一条跨会话长期记忆。只在用户明确要求记住、或确认了长期偏好/稳定事实时使用；不要保存密码、token 或一次性任务。",
+                "text", "string", "要记住的稳定事实或偏好"));
         return tools;
     }
 
@@ -128,6 +131,12 @@ public final class ToolRegistry {
                 case "list_dir": return list(ctx, args.optString("path", "/sdcard"));
                 case "send_file": return send(ctx, args.optString("path", ""));
                 case "web_fetch": return web(args.optString("url", ""));
+                case "remember": {
+                    String t = args.optString("text", "").trim();
+                    if (t.length() == 0) return new Result("text 为空", false);
+                    MemoryStore.add(ctx, t);
+                    return new Result("已写入长期记忆：" + t);
+                }
                 default: return new Result("未知工具：" + name, false);
             }
         } catch (Throwable t) {

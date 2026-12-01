@@ -212,6 +212,7 @@ public final class Bootstrap {
         new File(rootfs, "dev").mkdirs();
         new File(rootfs, "sys/fs/selinux").mkdirs();
         new File(rootfs, "run/motoko").mkdirs();
+        new File(rootfs, "workspace").mkdirs();
         new File(rootfs, "storage").mkdirs();
         new File(rootfs, "host-sys").mkdirs();
         new File(rootfs, "etc/motoko/network").mkdirs();

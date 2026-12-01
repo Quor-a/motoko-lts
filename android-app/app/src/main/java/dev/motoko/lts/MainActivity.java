@@ -2,6 +2,7 @@ package dev.motoko.lts;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -30,6 +31,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -64,6 +66,7 @@ public class MainActivity extends Activity {
 
     private Bootstrap bs;
     private ShellRunner runner;
+    private TermStore.Session termSession;
     private VmRunner vm;
     private volatile boolean vmMode;
     private volatile boolean busy;
@@ -92,8 +95,19 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(BG);
         buildUi();
         loadHistory();
+        termSession = TermStore.current(this);
+        if (termSession.history != null && !termSession.history.isEmpty()) {
+            history.clear();
+            history.addAll(termSession.history);
+            histPos = history.size();
+        }
+        if (termSession.cwd != null && termSession.cwd.length() > 0) cwd = termSession.cwd;
+        if (termSession.log != null && termSession.log.length() > 0) log.append(termSession.log);
+        String extra = getIntent().getStringExtra("cwd");
+        if (extra != null && extra.length() > 0) cwd = extra;
         bs = new Bootstrap(this);
         runner = new ShellRunner(this, bs);
+        runner.cwd = cwd;
         KeepAliveService.ensureChannel(this);
         if (Prefs.keepAlive(this)) KeepAliveService.start(this);
 
@@ -260,6 +274,8 @@ public class MainActivity extends Activity {
         brand.setGravity(Gravity.CENTER_VERTICAL);
         brand.setPadding(dp(2), 0, dp(8), 0);
         rail.addView(brand, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        rail.addView(actionLabel("SESS", CYAN, this::showTermSessions),
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
         MoIcon agentIcon = new MoIcon(this, MoIcon.SPARK, CYAN, dp(34));
         agentIcon.action(this::openAgent);
         rail.addView(agentIcon, new LinearLayout.LayoutParams(dp(36), dp(38)));
@@ -397,10 +413,92 @@ public class MainActivity extends Activity {
         input.setSelection(Math.max(0, Math.min(len, pos + delta)));
     }
 
+    @Override protected void onPause() {
+        saveTerm();
+        super.onPause();
+    }
+
+    private void saveTerm() {
+        if (termSession == null || log == null) return;
+        termSession.cwd = cwd;
+        termSession.log = log.toString();
+        termSession.history = new ArrayList<>(history);
+        TermStore.save(this, termSession);
+    }
+
+    private void showTermSessions() {
+        java.util.List<TermStore.Session> all = TermStore.list(this);
+        String[] labels = new String[all.size()];
+        for (int i = 0; i < all.size(); i++) {
+            TermStore.Session s = all.get(i);
+            labels[i] = (s.id.equals(termSession.id) ? "● " : "○ ") + s.title
+                    + "  ·  " + s.cwd + "  ·  " + (s.log.length() / 1024) + "KB";
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("终端会话")
+                .setItems(labels, (d, which) -> switchTermSession(all.get(which)))
+                .setPositiveButton("新会话", (d, w) -> newTermSession())
+                .setNegativeButton("关闭", null);
+        b.setNeutralButton("删除当前", (d, w) -> confirmDeleteTerm());
+        b.show();
+    }
+
+    private void switchTermSession(TermStore.Session s) {
+        if (s == null || s.id.equals(termSession.id)) return;
+        if (busy) { Toast.makeText(this, "先等待当前命令结束", Toast.LENGTH_SHORT).show(); return; }
+        saveTerm();
+        termSession = s;
+        cwd = s.cwd == null ? "/root" : s.cwd;
+        history.clear();
+        if (s.history != null) history.addAll(s.history);
+        histPos = history.size();
+        log.clear();
+        if (s.log != null) log.append(s.log);
+        if (runner != null) runner.cwd = cwd;
+        flushNow();
+        prompt.setText(promptText());
+        showPrompt(true);
+    }
+
+    private void newTermSession() {
+        if (busy) { Toast.makeText(this, "先等待当前命令结束", Toast.LENGTH_SHORT).show(); return; }
+        saveTerm();
+        termSession = TermStore.create(this);
+        cwd = "/workspace";
+        history.clear();
+        histPos = 0;
+        log.clear();
+        screen.setText("");
+        if (runner != null) runner.cwd = cwd;
+        prompt.setText(promptText());
+        showPrompt(true);
+        saveTerm();
+    }
+
+    private void confirmDeleteTerm() {
+        new AlertDialog.Builder(this)
+                .setTitle("删除当前终端会话？")
+                .setMessage(termSession.title)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (d, w) -> {
+                    TermStore.Session next = TermStore.delete(this, termSession.id);
+                    termSession = next;
+                    cwd = next.cwd == null ? "/root" : next.cwd;
+                    history.clear();
+                    if (next.history != null) history.addAll(next.history);
+                    log.clear();
+                    if (next.log != null) log.append(next.log);
+                    if (runner != null) runner.cwd = cwd;
+                    flushNow();
+                    prompt.setText(promptText());
+                    showPrompt(true);
+                }).show();
+    }
+
     private void boot() {
         boolean first = !bs.isReady();
         String arch = System.getProperty("os.arch");
-        appendLine(green("MoAgent 5.4.0"));
+        appendLine(green("MoAgent 5.5.0"));
         appendLine(dim("terminal agent · Motoko LTS 1.0 · " + arch + " · proot"));
         appendLine(dim("vm: 输入 vm 启动真实 Linux 内核 · vm x86_64 切换目标"));
         appendLine("");
@@ -537,6 +635,7 @@ public class MainActivity extends Activity {
                     }
                     cwd = newCwd;
                     prompt.setText(promptText());
+                    saveTerm();
                     flushNow();
                     showPrompt(true);
                     autoScroll = true;
