@@ -1,5 +1,5 @@
 /*
- * Motoko native prototype N2.2: x86_64 interpreter + Linux-shaped stack + VFS gate.
+ * Motoko native prototype N2.8: x86_64 interpreter + root-scoped VFS gate.
  *
  * Scope: one static ELF image, a small integer instruction subset, and a
  * write/exit syscall entry. The guest never execs and never issues a host
