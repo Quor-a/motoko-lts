@@ -47,6 +47,12 @@ public final class ShellRunner {
     }
 
     public int run(String command, Output out) throws IOException, InterruptedException {
+        // Bind sources and guest targets must exist before proot starts.
+        bs.data.mkdirs();
+        bs.security.mkdirs();
+        bs.selinuxfs.mkdirs();
+        new File(bs.rootfs, "data").mkdirs();
+        new File(bs.rootfs, "sys/fs/selinux").mkdirs();
         List<String> cmd = new ArrayList<>();
         cmd.add(new File(bs.prootDir, "proot").getAbsolutePath());
         cmd.add("--kill-on-exit");
