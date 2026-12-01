@@ -147,6 +147,12 @@ a64hello: a64mini tests/a64_hello.elf
 a64cat: a64mini tests/a64_cat.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./a64mini tests/a64_cat.elf
 
+tests/a64_ops.elf: tests/a64_ops.S
+	aarch64-linux-gnu-gcc -nostdlib -static -no-pie -o $@ $<
+
+a64ops: a64mini tests/a64_ops.elf
+	./a64mini tests/a64_ops.elf
+
 tests/a64_deny.elf: tests/a64_deny.S
 	aarch64-linux-gnu-gcc -nostdlib -static -no-pie -o $@ $<
 
@@ -156,4 +162,4 @@ a64deny: a64mini tests/a64_deny.elf
 clean:
 	rm -f mini a64mini tests/*.elf
 
-.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statfs sharedmap mremap statx pipe fsops linkops a64hello a64cat a64deny clean
+.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statfs sharedmap mremap statx pipe fsops linkops a64hello a64cat a64ops a64deny clean

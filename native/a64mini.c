@@ -254,6 +254,30 @@ static int do_syscall(a64cpu *c) {
     }
 }
 
+static uint64_t ror64(uint64_t v, int n) {
+    n &= 63;
+    return n ? (v >> n) | (v << (64 - n)) : v;
+}
+
+static int decode_bitmask(uint32_t insn, uint64_t *mask) {
+    int n = (insn >> 22) & 1;
+    int imms = (insn >> 10) & 0x3f;
+    int immr = (insn >> 16) & 0x3f;
+    int levels = (n << 6) | ((~imms) & 0x3f);
+    int len = 0;
+    for (int i = 6; i >= 0; i--) if (levels & (1 << i)) { len = i; break; }
+    if (len < 1) return -1;
+    int s = imms & ((1 << len) - 1);
+    int r = immr & ((1 << len) - 1);
+    uint64_t esize = 1ULL << len;
+    uint64_t ones = (s == 63) ? ~0ULL : ((1ULL << (s + 1)) - 1);
+    uint64_t welem = ror64(ones & ((esize == 64) ? ~0ULL : ((1ULL << esize) - 1)), r);
+    uint64_t out = 0;
+    for (uint64_t i = 0; i < 64; i += esize) out |= welem << i;
+    *mask = out;
+    return 0;
+}
+
 static int condition(a64cpu *c, uint32_t cond) {
     int n = (c->nzcv >> 31) & 1, z = (c->nzcv >> 30) & 1;
     int cy = (c->nzcv >> 29) & 1, v = (c->nzcv >> 28) & 1;
@@ -300,9 +324,9 @@ static int step(a64cpu *c) {
     if ((insn & 0xfffffc1fU) == 0xd65f0000U) { c->pc = c->x[(insn >> 5) & 31]; return 0; }
     if ((insn & 0xfffffc1fU) == 0xd61f0000U) { c->pc = c->x[(insn >> 5) & 31]; return 0; }
 
-    if ((insn & 0xff000000U) == 0x14000000U || (insn & 0xff000000U) == 0x94000000U) {
+    if ((insn & 0xfc000000U) == 0x14000000U || (insn & 0xfc000000U) == 0x94000000U) {
         uint64_t off = sx((insn & 0x03ffffffU) << 2, 28);
-        if ((insn & 0xff000000U) == 0x94000000U) c->x[30] = c->pc;
+        if ((insn & 0xfc000000U) == 0x94000000U) c->x[30] = c->pc;
         c->pc = pc + off;
         return 0;
     }
@@ -350,6 +374,62 @@ static int step(a64cpu *c) {
         c->x[insn & 31] = v;
         return 0;
     }
+    if ((insn & 0x1f000000U) == 0x0b000000U) { /* add/sub shifted or extended */
+        int sf = (insn >> 31) & 1;
+        int sub = (insn >> 30) & 1;
+        int setflags = (insn >> 29) & 1;
+        int rn = (insn >> 5) & 31, rd = insn & 31, rm = (insn >> 16) & 31;
+        uint64_t a = (rn == 31) ? c->sp : c->x[rn];
+        uint64_t b = (rm == 31) ? c->sp : c->x[rm];
+        if (!sf) { a &= 0xffffffffULL; b &= 0xffffffffULL; }
+        if ((insn >> 21) & 1) { /* extended register */
+            int option = (insn >> 13) & 7;
+            int shift = (insn >> 10) & 7;
+            switch (option) {
+            case 0: b &= 0xff; break;
+            case 1: b &= 0xffff; break;
+            case 2: b &= 0xffffffffULL; break;
+            case 4: b = (uint64_t)(int64_t)(int8_t)b; break;
+            case 5: b = (uint64_t)(int64_t)(int16_t)b; break;
+            case 6: b = (uint64_t)(int64_t)(int32_t)b; break;
+            case 7: break;
+            default: break;
+            }
+            b <<= shift;
+        } else {
+            int shift = (insn >> 22) & 3;
+            int amount = (insn >> 10) & 0x3f;
+            if (!sf) amount &= 31;
+            if (shift == 0) b <<= amount;
+            else if (shift == 1) b = amount ? (b >> amount) : b;
+            else if (shift == 2) b = (uint64_t)((int64_t)b >> amount);
+            else b = ror64(b, amount);
+        }
+        uint64_t r = sub ? a - b : a + b;
+        if (!sf) r &= 0xffffffffULL;
+        if (setflags) set_sub_flags(c, a, sub ? b : (~b + 1), r, sf);
+        if (rd == 31) { if (!setflags) c->sp = r; }
+        else c->x[rd] = r;
+        return 0;
+    }
+    if ((insn & 0x1f800000U) == 0x12000000U) { /* and/orr/eor/ands immediate */
+        int sf = (insn >> 31) & 1;
+        int opc = (insn >> 29) & 3;
+        uint64_t mask;
+        if (decode_bitmask(insn, &mask) != 0) { fprintf(stderr, "a64mini: bad bitmask\n"); return 127; }
+        if (!sf) mask &= 0xffffffffULL;
+        int rn = (insn >> 5) & 31, rd = insn & 31;
+        uint64_t a = (rn == 31) ? c->sp : c->x[rn];
+        uint64_t r = (opc == 0) ? (a & mask) : (opc == 1) ? (a | mask) : (a ^ mask);
+        if (!sf) r &= 0xffffffffULL;
+        if (opc == 3) {
+            int n = (r >> (sf ? 63 : 31)) & 1;
+            c->nzcv = (uint32_t)((n << 31) | ((r == 0) << 30));
+        }
+        if (rd == 31) { if (opc != 3) c->sp = r; }
+        else c->x[rd] = r;
+        return 0;
+    }
     if ((insn & 0x1f000000U) == 0x11000000U) { /* add/sub imm */
         int sf = (insn >> 31) & 1;
         int sub = (insn >> 30) & 1;
@@ -383,13 +463,67 @@ static int step(a64cpu *c) {
         c->x[insn & 31] = sf ? fetch64(c, addr) : (uint32_t)fetch32(c, addr);
         return 0;
     }
-    if ((insn & 0xffc00000U) == 0xa9000000U || (insn & 0xffc00000U) == 0xa8000000U) { /* stp/ldp */
+    if ((insn & 0x3b000000U) == 0x38000000U) { /* ldr/str indexed or unscaled */
+        int size = (insn >> 30) & 3;
+        int opc = (insn >> 22) & 3;
+        int load = (opc == 1);
+        int mode = (insn >> 10) & 3;
+        int rn = (insn >> 5) & 31, rt = insn & 31;
+        int64_t imm = sx((insn >> 12) & 0x1ff, 9);
+        uint64_t base = (rn == 31) ? c->sp : c->x[rn];
+        uint64_t addr = base + ((mode == 3) ? (uint64_t)imm : 0);
+        uint64_t v = 0;
+        if (load) {
+            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("load outside"); v = *p; }
+            else if (size == 1) { uint16_t x; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
+            else if (size == 2) { uint32_t x; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
+            else v = fetch64(c, addr);
+            c->x[rt] = (size == 3) ? v : (uint32_t)v;
+        } else {
+            v = c->x[rt];
+            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
+            else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
+            else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
+            else store64(c, addr, v);
+        }
+        if (mode == 1 || mode == 3) {
+            uint64_t nb = base + (uint64_t)imm;
+            if (rn == 31) c->sp = nb; else c->x[rn] = nb;
+        }
+        return 0;
+    }
+    if ((insn & 0xffc00000U) == 0xf9400000U || (insn & 0xffc00000U) == 0xf9000000U ||
+        (insn & 0xffc00000U) == 0xb9400000U || (insn & 0xffc00000U) == 0xb9000000U ||
+        (insn & 0xffc00000U) == 0x39400000U || (insn & 0xffc00000U) == 0x39000000U) { /* ldr/str imm */
+        int size = (insn >> 30) & 3;
+        int load = (insn >> 22) & 1;
+        int rn = (insn >> 5) & 31, rt = insn & 31;
+        uint64_t base = (rn == 31) ? c->sp : c->x[rn];
+        uint64_t off = (uint64_t)((insn >> 10) & 0xfff) * (1ULL << size);
+        uint64_t addr = base + off;
+        uint64_t v = 0;
+        if (load) {
+            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("load outside"); v = *p; }
+            else if (size == 1) { uint32_t x; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
+            else if (size == 2) { uint32_t x; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
+            else { v = fetch64(c, addr); }
+            c->x[rt] = (size == 3) ? v : (uint32_t)v;
+        } else {
+            v = c->x[rt];
+            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
+            else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
+            else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
+            else store64(c, addr, v);
+        }
+        return 0;
+    }
+    if ((insn & 0xff000000U) == 0xa9000000U || (insn & 0xff000000U) == 0xa8000000U) { /* stp/ldp */
         int load = (insn >> 22) & 1;
         int mode = (insn >> 23) & 3; /* 01 post, 10 offset, 11 pre */
         int64_t imm = sx((insn >> 15) & 0x7f, 7) * 8;
-        uint64_t base = c->x[(insn >> 5) & 31];
-        uint64_t addr = base;
-        if (mode == 3) addr += (uint64_t)imm;
+        int rn = (insn >> 5) & 31;
+        uint64_t base = (rn == 31) ? c->sp : c->x[rn];
+        uint64_t addr = base + ((mode == 2 || mode == 3) ? (uint64_t)imm : 0);
         uint64_t rt = c->x[insn & 31], rt2 = c->x[(insn >> 10) & 31];
         if (load) {
             rt = fetch64(c, addr);
@@ -398,11 +532,11 @@ static int step(a64cpu *c) {
             store64(c, addr, rt);
             store64(c, addr + 8, rt2);
         }
-        if (mode == 1) addr = base - (uint64_t)imm;
-        else if (mode == 3) addr = base + (uint64_t)imm;
-        else addr = base;
         if (load) { c->x[insn & 31] = rt; c->x[(insn >> 10) & 31] = rt2; }
-        if (mode != 2) c->x[(insn >> 5) & 31] = addr;
+        if (mode == 1 || mode == 3) {
+            uint64_t nb = base + (uint64_t)imm;
+            if (rn == 31) c->sp = nb; else c->x[rn] = nb;
+        }
         return 0;
     }
 

@@ -299,8 +299,9 @@ make a64hello a64cat
 `tests/a64_hello.S` is a hand-written `write`/`exit` program;
 `tests/a64_cat.S` opens `/hello.txt`, reads it and writes it to stdout;
 `tests/a64_deny.S` opens `/outside/passwd` and exits 0 only when the path gate
-rejects it. These prove the loader, decoder and path gate, not general AArch64
-program support.
+rejects it. `tests/a64_ops.S` exercises stack-pointer arithmetic, `ldr`/`str`
+immediate, bitmask `and`, extended `add` and `cmp`/`b.ne`. These prove the
+loader, decoder and path gate, not general AArch64 program support.
 
 ## Current limits, on purpose
 
