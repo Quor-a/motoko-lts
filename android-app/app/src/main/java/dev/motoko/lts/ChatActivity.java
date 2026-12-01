@@ -755,6 +755,7 @@ public class ChatActivity extends Activity {
             streamingView.setMarkdown(c);
         }
         collapseThinking(streaming);
+        if (liveActivity != null && streaming != null) renderActivity(liveActivity, streaming, liveTools, false);
         streaming = null;
         streamingView = null;
         liveActivity = null;
@@ -779,6 +780,7 @@ public class ChatActivity extends Activity {
             streamingView = addAssistantBubble(streaming, true);
         }
         collapseThinking(streaming);
+        if (liveActivity != null) renderActivity(liveActivity, streaming, liveTools, false);
         streaming.error = true;
         streaming.content = (streaming.content == null ? "" : streaming.content)
                 + (Lang.zh(this) ? "\n\n**连接失败**\n" : "\n\n**Connection failed**\n") + msg;
@@ -923,7 +925,7 @@ public class ChatActivity extends Activity {
                 List<ChatMessage> tools = new ArrayList<>();
                 int j = i + 1;
                 while (j < messages.size() && isToolMessage(messages.get(j))) { tools.add(messages.get(j)); j++; }
-                if (!tools.isEmpty()) addActivityBlock(tools, false);
+                addActivityBlock(m, tools, false);
                 i = j - 1;
             }
         }
@@ -1034,44 +1036,68 @@ public class ChatActivity extends Activity {
         box.setPadding(0, 0, 0, 0);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(3); lp.bottomMargin = dp(4);
+        lp.topMargin = dp(2); lp.bottomMargin = dp(3);
         box.setLayoutParams(lp);
 
-        // Zorv main-chat form: a one-line “思考了 N秒 ›” fold row after the
-        // turn, and a compact inline block with the latest 3 steps while thinking.
-        TextView fold = new TextView(this);
+        // Completed state: a single fold line in the answer, like an agent
+        // status row — "✦ 思考了 2.4秒 · 12 步 ›".
+        LinearLayout fold = new LinearLayout(this);
         fold.setTag("thinkfold-" + m.id);
-        fold.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        fold.setTextColor(0xFF6B7065);
-        fold.setPadding(0, dp(3), 0, dp(3));
+        fold.setOrientation(HORIZONTAL);
+        fold.setGravity(Gravity.CENTER_VERTICAL);
+        fold.setPadding(0, dp(4), 0, dp(4));
+        TextView fspark = new TextView(this);
+        fspark.setText("✦");
+        fspark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        fspark.setTextColor(COPPER);
+        fold.addView(fspark);
+        TextView flabel = new TextView(this);
+        flabel.setTag("thinkfoldlabel-" + m.id);
+        flabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        flabel.setTextColor(0xFF666C61);
+        flabel.setPadding(dp(6), 0, 0, 0);
+        fold.addView(flabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView fchev = new TextView(this);
+        fchev.setText("›");
+        fchev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        fchev.setTextColor(0xFF8E9388);
+        fold.addView(fchev);
         fold.setOnClickListener(v -> { MoUi.haptic(v); openThinkSheet(m); });
         box.addView(fold);
 
+        // Live state: a compact thinking card that shows the latest steps only.
         LinearLayout inline = new LinearLayout(this);
         inline.setTag("thinkinline-" + m.id);
         inline.setOrientation(VERTICAL);
-        inline.setPadding(dp(10), dp(8), dp(10), dp(8));
-        inline.setBackground(bg(0xFFF1ECE0, 10, LINE, 1));
+        inline.setPadding(dp(11), dp(9), dp(11), dp(8));
+        inline.setBackground(bg(0xFFF7F1E5, 12, 0xFFE2D6C2, 1));
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
+        View rail = new View(this);
+        rail.setBackground(bg(COPPER, 2, 0, 0));
+        head.addView(rail, new LinearLayout.LayoutParams(dp(3), dp(13)));
         TextView spark = new TextView(this);
-        spark.setText("✦");
-        spark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        spark.setTextColor(COPPER);
+        spark.setText("THINKING");
+        spark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        spark.setTextColor(0xFF8B6A43);
+        spark.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        spark.setLetterSpacing(0.10f);
+        spark.setPadding(dp(7), 0, 0, 0);
         head.addView(spark);
         TextView title = new TextView(this);
         title.setTag("thinkhead-" + m.id);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        title.setTextColor(ACCENT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        title.setTextColor(0xFF9B9182);
         title.setTypeface(Typeface.MONOSPACE);
-        title.setPadding(dp(5), 0, 0, 0);
+        title.setPadding(dp(7), 0, 0, 0);
         head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView more = new TextView(this);
-        more.setText("›");
-        more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        more.setTextColor(0xFF8E9388);
+        more.setText("实时  ›");
+        more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        more.setTextColor(COPPER);
+        more.setTypeface(Typeface.MONOSPACE);
         head.addView(more);
         head.setOnClickListener(v -> { MoUi.haptic(v); openThinkSheet(m); });
         inline.addView(head);
@@ -1079,18 +1105,24 @@ public class ChatActivity extends Activity {
         TextView body = new TextView(this);
         body.setTag("thinkbody-" + m.id);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        body.setTextColor(0xFF5D6357);
+        body.setTextColor(0xFF555C51);
         body.setLineSpacing(dp(3), 1.0f);
-        body.setPadding(0, dp(6), 0, 0);
+        body.setPadding(0, dp(7), 0, 0);
         inline.addView(body);
+
+        TextView foot = new TextView(this);
+        foot.setText(Lang.zh(this) ? "查看完整思考过程  ›" : "View full thinking  ›");
+        foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        foot.setTextColor(0xFF8B6A43);
+        foot.setTypeface(Typeface.MONOSPACE);
+        foot.setPadding(0, dp(7), 0, 0);
+        foot.setOnClickListener(v -> { MoUi.haptic(v); openThinkSheet(m); });
+        inline.addView(foot);
 
         box.addView(inline);
         String t = m.thinking == null ? "" : m.thinking.trim();
-        if (t.length() == 0) {
-            box.setVisibility(View.GONE);
-        } else {
-            updateThinking(m);
-        }
+        if (t.length() == 0) box.setVisibility(View.GONE);
+        else updateThinking(m);
         return box;
     }
 
@@ -1101,34 +1133,41 @@ public class ChatActivity extends Activity {
         String t = m.thinking == null ? "" : m.thinking.trim();
         if (t.length() == 0) { box.setVisibility(View.GONE); return; }
         box.setVisibility(View.VISIBLE);
-        TextView fold = feed.findViewWithTag("thinkfold-" + m.id);
+        LinearLayout fold = feed.findViewWithTag("thinkfold-" + m.id);
         LinearLayout inline = feed.findViewWithTag("thinkinline-" + m.id);
+        TextView flabel = feed.findViewWithTag("thinkfoldlabel-" + m.id);
         TextView head = feed.findViewWithTag("thinkhead-" + m.id);
         TextView body = feed.findViewWithTag("thinkbody-" + m.id);
-        String label = thinkLabel(m);
-        if (fold != null) fold.setText("✦ " + label + "  ›");
         List<String> steps = thinkSteps(t);
+        if (flabel != null) flabel.setText(thinkFoldText(m, steps.size()));
         if (head != null) {
-            head.setText((Lang.zh(this) ? "思考过程 · " : "THINKING · ") + steps.size()
-                    + (Lang.zh(this) ? " 步" : " steps"));
+            long ms = m.thinkStartedAt > 0 ? System.currentTimeMillis() - m.thinkStartedAt + m.thinkMs : m.thinkMs;
+            head.setText("· " + steps.size() + (Lang.zh(this) ? " 步" : " steps")
+                    + (ms > 0 ? " · " + durationText(ms) : ""));
         }
-        if (body != null)
-            body.setText(thinkInlineText(steps));
+        if (body != null) body.setText(thinkInlineText(steps));
         boolean live = busy && thinkingLive && m == streaming;
         if (inline != null) inline.setVisibility(live ? View.VISIBLE : View.GONE);
         if (fold != null) fold.setVisibility(live ? View.GONE : View.VISIBLE);
+    }
+
+    private String thinkFoldText(ChatMessage m, int steps) {
+        String label = thinkLabel(m);
+        return label + (steps > 1 ? " · " + steps + (Lang.zh(this) ? " 步" : " steps") : "");
     }
 
     private void collapseThinking(ChatMessage m) {
         if (m == null || feed == null) return;
         LinearLayout box = feed.findViewWithTag("thinkbox-" + m.id);
         if (box == null) return;
-        TextView fold = feed.findViewWithTag("thinkfold-" + m.id);
         LinearLayout inline = feed.findViewWithTag("thinkinline-" + m.id);
+        LinearLayout fold = feed.findViewWithTag("thinkfold-" + m.id);
+        TextView flabel = feed.findViewWithTag("thinkfoldlabel-" + m.id);
         if (inline != null) inline.setVisibility(View.GONE);
-        if (fold != null) {
-            fold.setText("✦ " + thinkLabel(m) + "  ›");
-            fold.setVisibility(View.VISIBLE);
+        if (fold != null) fold.setVisibility(View.VISIBLE);
+        if (flabel != null) {
+            String t = m.thinking == null ? "" : m.thinking.trim();
+            flabel.setText(thinkFoldText(m, thinkSteps(t).size()));
         }
     }
 
@@ -1183,9 +1222,9 @@ public class ChatActivity extends Activity {
     private View addToolCard(ChatMessage m) {
         liveTools.add(m);
         if (liveActivity == null) {
-            liveActivity = addActivityBlock(liveTools, true);
+            liveActivity = addActivityBlock(streaming, liveTools, true);
         } else {
-            renderActivity(liveActivity, liveTools, true);
+            renderActivity(liveActivity, streaming, liveTools, true);
         }
         return liveActivity == null ? new View(this) : liveActivity;
     }
@@ -1205,7 +1244,7 @@ public class ChatActivity extends Activity {
     }
 
     private void updateToolCard(ChatMessage m) {
-        if (liveActivity != null) renderActivity(liveActivity, liveTools, true);
+        if (liveActivity != null) renderActivity(liveActivity, streaming, liveTools, true);
     }
 
     // ── Zorv main-chat activity stream: summary + rows + detail sheet ─────
@@ -1216,11 +1255,22 @@ public class ChatActivity extends Activity {
         int repeat = 1;
         long durationMs;
         boolean failed;
+        boolean isThink;
         final List<String> results = new ArrayList<>();
     }
 
-    private List<ActivityItem> activityItems(List<ChatMessage> tools) {
+    private List<ActivityItem> activityItems(ChatMessage owner, List<ChatMessage> tools) {
         List<ActivityItem> out = new ArrayList<>();
+        if (owner != null && owner.thinking != null && owner.thinking.trim().length() > 0) {
+            ActivityItem think = new ActivityItem();
+            think.source = owner;
+            think.category = "think";
+            think.isThink = true;
+            int steps = thinkSteps(owner.thinking.trim()).size();
+            think.title = thinkLabel(owner) + (steps > 0 ? " · " + steps + (Lang.zh(this) ? " 步" : " steps") : "");
+            think.durationMs = owner.thinkMs;
+            out.add(think);
+        }
         for (ChatMessage m : tools) {
             String cat = activityCategory(m.toolName);
             String title = activityTitle(m, cat);
@@ -1248,31 +1298,83 @@ public class ChatActivity extends Activity {
         return out;
     }
 
-    private LinearLayout addActivityBlock(List<ChatMessage> tools, boolean animate) {
-        if (tools == null || tools.isEmpty()) return null;
+    private LinearLayout addActivityBlock(ChatMessage owner, List<ChatMessage> tools, boolean animate) {
+        boolean hasThink = owner != null && owner.thinking != null && owner.thinking.trim().length() > 0;
+        if ((tools == null || tools.isEmpty()) && !hasThink) return null;
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(VERTICAL);
         outer.setPadding(0, dp(2), 0, dp(9));
         outer.setTag(new boolean[]{true});
-        renderActivity(outer, tools, animate);
+        renderActivity(outer, owner, tools, animate);
         feed.addView(outer);
         if (animate) entrance(outer);
         return outer;
     }
 
-    private void renderActivity(LinearLayout outer, List<ChatMessage> tools, boolean live) {
+    private void renderActivity(LinearLayout outer, ChatMessage owner, List<ChatMessage> tools, boolean live) {
         if (outer == null) return;
-        List<ActivityItem> items = activityItems(tools);
+        List<ActivityItem> items = activityItems(owner, tools);
         boolean[] open = outer.getTag() instanceof boolean[] ? (boolean[]) outer.getTag() : new boolean[]{true};
         outer.removeAllViews();
+
+        int totalSteps = 0;
+        long totalMs = 0;
+        boolean anyFail = false;
+        for (ActivityItem it : items) {
+            totalSteps += Math.max(1, it.repeat);
+            totalMs = Math.max(totalMs, it.durationMs);
+            anyFail = anyFail || it.failed;
+        }
+        if (!live && stopped) anyFail = true;
+
+        // Agent run panel: a compact execution card rather than a bare text list.
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(9));
+        card.setBackground(bg(0xFFF8F4EB, 14, 0xFFE4DAC8, 1));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.bottomMargin = dp(7);
+        outer.addView(card, cardLp);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        View accent = new View(this);
+        accent.setBackground(bg(COPPER, 2, 0, 0));
+        header.addView(accent, new LinearLayout.LayoutParams(dp(3), dp(14)));
+        TextView brand = new TextView(this);
+        brand.setText("AGENT RUN");
+        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        brand.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        brand.setLetterSpacing(0.12f);
+        brand.setTextColor(0xFF8B6A43);
+        brand.setPadding(dp(7), 0, 0, 0);
+        header.addView(brand);
+        TextView meta = new TextView(this);
+        meta.setText("· " + totalSteps + (Lang.zh(this) ? " 步" : " steps")
+                + (totalMs >= 1000 ? " · " + durationText(totalMs) : ""));
+        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        meta.setTypeface(Typeface.MONOSPACE);
+        meta.setTextColor(0xFF9B9182);
+        meta.setPadding(dp(6), 0, 0, 0);
+        header.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView state = new TextView(this);
+        state.setText(anyFail ? "FAILED" : live ? "RUNNING" : "DONE");
+        state.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        state.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        state.setLetterSpacing(0.08f);
+        state.setTextColor(anyFail ? 0xFFC05A4B : live ? COPPER : 0xFF6F8A66);
+        header.addView(state);
+        card.addView(header);
 
         LinearLayout summaryRow = new LinearLayout(this);
         summaryRow.setOrientation(HORIZONTAL);
         summaryRow.setGravity(Gravity.CENTER_VERTICAL);
-        summaryRow.setPadding(dp(0), dp(3), dp(0), dp(3));
+        summaryRow.setPadding(0, dp(7), 0, dp(2));
         TextView summary = new TextView(this);
         summary.setText(activitySummary(items));
-        summary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        summary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         summary.setTextColor(0xFF5E645A);
         summary.setLineSpacing(dp(2), 1.0f);
         summary.setMaxLines(open[0] ? 3 : 1);
@@ -1287,59 +1389,81 @@ public class ChatActivity extends Activity {
         summaryRow.setOnClickListener(v -> {
             MoUi.haptic(v);
             open[0] = !open[0];
-            renderActivity(outer, tools, live);
+            renderActivity(outer, owner, tools, live);
         });
-        outer.addView(summaryRow);
+        card.addView(summaryRow);
 
         LinearLayout rows = new LinearLayout(this);
         rows.setOrientation(VERTICAL);
         int from = open[0] ? 0 : Math.max(0, items.size() - 3);
-        for (int i = from; i < items.size(); i++) rows.addView(activityRow(items.get(i)));
-        outer.addView(rows);
+        for (int i = from; i < items.size(); i++) rows.addView(activityRow(items.get(i), i + 1));
+        card.addView(rows);
 
         if (!open[0] && items.size() > 3) {
             TextView more = new TextView(this);
             more.setText((Lang.zh(this) ? "还有 " : "And ") + (items.size() - 3)
-                    + (Lang.zh(this) ? " 条…" : " more…"));
-            more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            more.setTextColor(0xFF8E9388);
-            more.setPadding(dp(24), dp(2), 0, dp(2));
-            more.setOnClickListener(v -> { MoUi.haptic(v); open[0] = true; renderActivity(outer, tools, live); });
-            outer.addView(more);
+                    + (Lang.zh(this) ? " 条 · 展开全部" : " more · show all"));
+            more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            more.setTextColor(0xFF8B6A43);
+            more.setPadding(dp(26), dp(3), 0, dp(2));
+            more.setOnClickListener(v -> { MoUi.haptic(v); open[0] = true; renderActivity(outer, owner, tools, live); });
+            card.addView(more);
         }
     }
 
-    private View activityRow(ActivityItem it) {
-        boolean running = it.results.isEmpty() || isRunningText(it.results.get(it.results.size() - 1));
+    private View activityRow(ActivityItem it, int step) {
+        boolean running = !it.isThink && (it.results.isEmpty() || isRunningText(it.results.get(it.results.size() - 1)));
+        int stateColor = it.failed ? 0xFFC05A4B : running ? COPPER : 0xFF6F8A66;
+
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(0), dp(3), dp(0), dp(3));
+        row.setPadding(dp(3), dp(6), dp(3), dp(6));
+        if (running) row.setBackground(bg(0xFFF1E7D8, 8, 0, 0));
+
+        TextView num = new TextView(this);
+        num.setText(it.isThink ? "✦" : String.format(Locale.US, "%02d", step));
+        num.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        num.setTypeface(Typeface.MONOSPACE);
+        num.setTextColor(it.isThink ? COPPER : 0xFF9B9182);
+        num.setGravity(Gravity.CENTER);
+        row.addView(num, new LinearLayout.LayoutParams(dp(20), ViewGroup.LayoutParams.WRAP_CONTENT));
+
         TextView glyph = new TextView(this);
-        glyph.setText(activityGlyph(it.category));
-        glyph.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        glyph.setText(it.isThink ? "✦" : activityGlyph(it.category));
+        glyph.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         glyph.setTypeface(Typeface.MONOSPACE);
-        glyph.setTextColor(it.failed ? 0xFFC05A4B : running ? COPPER : 0xFF6B7065);
+        glyph.setTextColor(stateColor);
         glyph.setGravity(Gravity.CENTER);
-        row.addView(glyph, new LinearLayout.LayoutParams(dp(18), ViewGroup.LayoutParams.WRAP_CONTENT));
+        glyph.setBackground(bg(it.failed ? 0xFFF6E2DF : running ? 0xFFEADDC8 : 0xFFECE4D5, 9, 0, 0));
+        row.addView(glyph, new LinearLayout.LayoutParams(dp(21), dp(21)));
+
         TextView text = new TextView(this);
         text.setText(it.title + (it.repeat > 1 ? " ×" + it.repeat : ""));
-        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         text.setTextColor(it.failed ? 0xFFC05A4B : running ? 0xFF7A5B3B : 0xFF3D443B);
         text.setLineSpacing(dp(2), 1.0f);
         text.setMaxLines(2);
         text.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        text.setPadding(dp(7), 0, 0, 0);
+        text.setPadding(dp(8), 0, dp(6), 0);
         row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView mark = new TextView(this);
+        mark.setText(it.failed ? "!" : running ? "…" : "✓");
+        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        mark.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        mark.setTextColor(stateColor);
+        mark.setGravity(Gravity.CENTER);
+        row.addView(mark, new LinearLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT));
+
         row.setOnClickListener(v -> { MoUi.haptic(v); openActivityDetail(it); });
         return row;
     }
 
     private String activitySummary(List<ActivityItem> items) {
         if (items.isEmpty()) return Lang.zh(this) ? "处理了步骤" : "Steps";
-        String[] order = {"command", "read", "write", "web", "screen", "system", "file", "tool"};
+        String[] order = {"think", "command", "read", "write", "web", "screen", "system", "file", "tool"};
         StringBuilder b = new StringBuilder();
-        long max = 0;
         for (String cat : order) {
             int n = 0;
             for (ActivityItem it : items) if (cat.equals(it.category)) n += it.repeat;
@@ -1347,14 +1471,13 @@ public class ChatActivity extends Activity {
             if (b.length() > 0) b.append(Lang.zh(this) ? "、" : ", ");
             b.append(activityCountLabel(cat, n));
         }
-        for (ActivityItem it : items) max = Math.max(max, it.durationMs);
-        if (max >= 1000) b.append(" · ").append(durationText(max));
         return b.toString();
     }
 
     private String activityCountLabel(String cat, int n) {
         boolean zh = Lang.zh(this);
         switch (cat) {
+            case "think": return zh ? "思考" : "thought";
             case "command": return zh ? "运行了 " + n + " 条命令" : "ran " + n + " command(s)";
             case "read": return zh ? "读取了 " + n + " 个文件" : "read " + n + " file(s)";
             case "write": return zh ? "写入了 " + n + " 个文件" : "wrote " + n + " file(s)";
@@ -1401,6 +1524,7 @@ public class ChatActivity extends Activity {
         }
         boolean zh = Lang.zh(this);
         switch (cat) {
+            case "think": return zh ? "思考" : "thought";
             case "command": {
                 String cmd = firstArg(a, "command", "cmd", "script", "commandLine", "code");
                 return cmd.length() > 0 ? (zh ? "运行命令：" : "Run: ") + shorten(cmd, 100) : ToolRegistry.label(m.toolName);
@@ -1502,10 +1626,10 @@ public class ChatActivity extends Activity {
         meta.setOrientation(HORIZONTAL);
         meta.setGravity(Gravity.CENTER_VERTICAL);
         meta.setPadding(0, dp(2), 0, dp(8));
-        TextView cat = label(item.category.toUpperCase(Locale.US), MUTED);
+        TextView cat = label(item.isThink ? "THINK" : item.category.toUpperCase(Locale.US), MUTED);
         meta.addView(cat);
         TextView state = label(statusText(item), item.failed ? 0xFFC05A4B
-                : isRunningText(item.results.isEmpty() ? "" : item.results.get(item.results.size() - 1)) ? COPPER : ACCENT);
+                : item.isThink || isRunningText(item.results.isEmpty() ? "" : item.results.get(item.results.size() - 1)) ? COPPER : ACCENT);
         state.setPadding(dp(10), 0, 0, 0);
         meta.addView(state);
         if (item.durationMs > 0) {
@@ -1525,7 +1649,22 @@ public class ChatActivity extends Activity {
         body.setPadding(0, dp(10), 0, dp(10));
         sc.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        if ("command".equals(item.category)) {
+        if (item.isThink) {
+            String think = item.source == null || item.source.thinking == null ? "" : item.source.thinking.trim();
+            body.addView(sectionLabel(Lang.zh(this) ? "完整推理" : "REASONING"));
+            TextView thinkText = new TextView(this);
+            thinkText.setText(think.length() == 0 ? (Lang.zh(this) ? "（暂无内容）" : "(empty)") : think);
+            thinkText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            thinkText.setTextColor(0xFF4D574C);
+            thinkText.setLineSpacing(dp(4), 1.0f);
+            thinkText.setTextIsSelectable(true);
+            thinkText.setPadding(dp(10), dp(8), dp(10), dp(8));
+            thinkText.setBackground(bg(0xFFF4EFE3, 9, 0, 0));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.bottomMargin = dp(8);
+            body.addView(thinkText, tlp);
+        } else if ("command".equals(item.category)) {
             String cwd = firstArg(jsonObject(item.source.toolArgs), "cwd", "workdir", "working_dir");
             if (cwd.length() > 0) body.addView(monoBlock(cwd, 12, MUTED));
             String cmd = firstArg(jsonObject(item.source.toolArgs), "command", "cmd", "script", "commandLine", "code");
@@ -1695,6 +1834,7 @@ public class ChatActivity extends Activity {
     }
 
     private String statusText(ActivityItem item) {
+        if (item.isThink) return item.durationMs > 0 ? "THOUGHT" : "THINKING";
         if (item.failed) return "FAILED";
         String last = item.results.isEmpty() ? "" : item.results.get(item.results.size() - 1);
         if (isRunningText(last) || (last.length() == 0 && item.source.toolElapsed == 0)) return "RUNNING";
@@ -1714,6 +1854,10 @@ public class ChatActivity extends Activity {
     }
 
     private String activityCopyText(ActivityItem item) {
+        if (item.isThink) {
+            String think = item.source == null || item.source.thinking == null ? "" : item.source.thinking.trim();
+            return item.title + "\n\n" + think;
+        }
         StringBuilder b = new StringBuilder();
         b.append(item.title).append("\n\n");
         b.append(Lang.zh(this) ? "参数：" : "Arguments:").append("\n")
