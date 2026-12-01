@@ -101,7 +101,7 @@ rish exec /system/bin/sh     # 用指定 shell
 
 `/data` 的来源是 Android App 私有目录 `filesDir/motoko/data`，由 proot 绑定到 `/data`。它独立于 rootfs，rootfs 升级不会删除；清除 App 数据会删除。它**不是** Android 系统 `/data`。
 
-proot 绑定了 `/dev`，但不保证 `/dev/shm` 可用。依赖 POSIX 共享内存、`multiprocessing.shared_memory`、Redis 共享段的程序可能直接失败；这是 proot 边界，不要说成“完整内核虚拟化”。需要真 `/dev/shm` 或独立内核视图时，才考虑终端页的 `vm`，不要用 proot 硬修。
+proot 绑定了 `/dev`，但 Android 不保证其中有 `/dev/shm`。源码层现在额外把 App 私有 `tmp/shm` 目录绑定到 guest `/dev/shm`（权限 1777），依赖 POSIX 共享内存、`multiprocessing.shared_memory`、Redis 共享段的程序可以使用；该绑定已在构建机用 proot 5.5 验证：guest 内可创建并读回 `/dev/shm/x`。这仍不是完整内核虚拟化，其他 `/dev` 设备仍共享 Android。
 
 ### 3.2 `read_file` / `write_file` / `list_dir` / `send_file` 的 `/data` 陷阱
 

@@ -2,6 +2,7 @@ package dev.motoko.lts;
 
 import android.content.Context;
 import android.os.Environment;
+import android.system.Os;
 
 import java.io.*;
 import java.util.*;
@@ -73,6 +74,11 @@ public final class ShellRunner {
         new File(bs.rootfs, "host-sys").mkdirs();
         new File(bs.rootfs, "etc/motoko/network").mkdirs();
         new File(bs.rootfs, "opt/motoko/proot").mkdirs();
+        // POSIX shared memory needs a real /dev/shm. Android does not always
+        // provide one, but proot can bind an app-private directory onto it.
+        File shm = new File(bs.tmp, "shm");
+        shm.mkdirs();
+        try { Os.chmod(shm.getAbsolutePath(), 01777); } catch (Exception ignored) {}
         for (String d : new String[]{"system", "vendor", "odm", "product", "system_ext", "apex"}) {
             new File(bs.rootfs, d).mkdirs();
         }
@@ -87,6 +93,9 @@ public final class ShellRunner {
         // A complete Linux user-space environment: rootfs + real Linux
         // /proc, /sys and /dev from the shared Android kernel.
         cmd.add("-b"); cmd.add("/dev");
+        // A writable POSIX shm mount. Tested with proot 5.5: binding a host
+        // directory onto a non-existent guest /dev/shm creates the mount point.
+        cmd.add("-b"); cmd.add(shm.getAbsolutePath() + ":/dev/shm");
         cmd.add("-b"); cmd.add("/sys");
         // Motoko's own /data: app-private host directory, not Android's /data.
         cmd.add("-b"); cmd.add(bs.data.getAbsolutePath() + ":/data");
