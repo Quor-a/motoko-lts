@@ -1,5 +1,2 @@
 /build/
 /app/src/main/assets/motoko-rootfs.tar.xz
-
-# VM runtime assets are built into the APK; fetch/build them from kernel-build and Termux QEMU packages.
-/app/src/main/assets/vm/

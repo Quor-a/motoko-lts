@@ -9,18 +9,15 @@ import android.util.Log;
 import org.tukaani.xz.XZInputStream;
 
 import java.io.*;
-import java.util.zip.GZIPInputStream;
 
 /** First-run setup: copy proot, unpack the ABI-matched Motoko LTS rootfs. */
 public final class Bootstrap {
     private static final String TAG = "MotokoBootstrap";
     public static final String ROOTFS_VERSION = "5.7";
     private static final String PROOT_VERSION = "5.0";
-    private static final String VM_VERSION = "1";
     private static final String TMUX_VERSION = "3.4-1build1-r2";
 
     public final File base, rootfs, prootDir, tmp, data, security, selinuxfs;
-    public final File vmDir, qemuDir;
     private final Context ctx;
 
     public Bootstrap(Context ctx) {
@@ -32,11 +29,20 @@ public final class Bootstrap {
         this.data = new File(base, "data");
         this.security = new File(data, "motoko/security");
         this.selinuxfs = new File(security, "selinuxfs");
-        this.vmDir = new File(base, "vm");
-        this.qemuDir = new File(base, "qemu");
     }
 
     public interface Progress { void onStep(String text); }
+
+    /** Remove QEMU/guest-kernel state left by 5.5.7 and earlier. */
+    private void cleanupLegacyVm() {
+        for (String name : new String[]{"vm", "qemu"}) {
+            File old = new File(base, name);
+            if (old.exists()) {
+                deleteTree(old);
+                Log.i(TAG, "removed legacy VM state: " + old);
+            }
+        }
+    }
 
     public boolean isReady() {
         return rootfsReady(ctx);
@@ -50,6 +56,7 @@ public final class Bootstrap {
     public synchronized void ensure(Progress p) throws IOException {
         base.mkdirs();
         tmp.mkdirs();
+        cleanupLegacyVm();
         ensureData();
         installProot(p);
         if (isReady()) {
@@ -511,35 +518,6 @@ public final class Bootstrap {
         } catch (Exception e) {
             Log.w(TAG, "figlet shim failed: " + e.getMessage());
         }
-    }
-
-    /**
-     * Lazy VM layer installation. QEMU is large, so it is copied only when the
-     * user actually starts a guest kernel, not on every app boot.
-     */
-    public synchronized void ensureVm(Progress p) throws IOException {
-        String abi = isArm() ? "arm64" : "x86_64";
-        String assetRoot = "vm/qemu/" + abi;
-        try {
-            if (ctx.getAssets().list(assetRoot) == null || ctx.getAssets().list(assetRoot).length == 0) {
-                throw new IOException("本 APK 没有打包 " + abi + " 的 QEMU 运行层");
-            }
-        } catch (IOException e) {
-            throw e;
-        }
-        File marker = new File(qemuDir, ".qemu-ok");
-        String have = marker.isFile() ? readText(marker).trim() : "";
-        if (VM_VERSION.equals(have) && new File(qemuDir, "bin").isDirectory()) return;
-
-        p.onStep("安装 VM 运行层（QEMU TCG，首次约 30–90 秒）…");
-        deleteTree(qemuDir);
-        qemuDir.mkdirs();
-        vmDir.mkdirs();
-        copyAssetTree(assetRoot, qemuDir, "");
-        copyAssetTree("vm/kernel", new File(vmDir, "kernel"), "");
-        copyAssetTree("vm/initramfs", new File(vmDir, "initramfs"), "");
-        writeText(marker, VM_VERSION);
-        p.onStep("VM 运行层就绪");
     }
 
     private void installProot(Progress p) throws IOException {

@@ -6,7 +6,7 @@ Motoko LTS 不是“一个 Android 终端皮肤”，也不是“另一个 Ubunt
 
 - 用户看到的是 **MoAgent 终端页**；AI 通过 **`terminal_exec`** 操作它。
 - 默认会话是 **proot 用户空间**，共享 Android 内核，不是虚拟机。
-- 5.4.0 另有一个 **`vm` 层**：从终端页输入 `vm`，启动真实 guest Linux 内核（QEMU TCG），但 AI 的工具不能启动它。
+- 5.5.7 起 **VM/QEMU 层已移除**；终端页不再有 `vm` 命令，不再打包 QEMU、guest kernel 或 initramfs。
 - `mmk`/`motoko run` 只是用户态 ELF 执行器，不是内核，也不是 VM。
 
 执行任何 Motoko 任务前，先判断当前在哪一层。层判断错，后面的命令全会错。
@@ -24,15 +24,14 @@ Motoko LTS 不是“一个 Android 终端皮肤”，也不是“另一个 Ubunt
 - 两者共享同一份 rootfs、`/data`、`/sdcard`，但**不共享 shell 状态**。AI 看不到终端页缓冲区，用户在终端页看到的输出不会自动进入聊天上下文；需要用户粘贴、截图，或 AI 自己用 `terminal_exec` 重新执行。
 - 因此不要说“我看到你终端里的输出”，也不要用聊天里的 `cd` 去影响终端页。
 
-实现映射（排障时用）：终端页 `MainActivity`；聊天工具 `ChatActivity -> ToolRegistry`；proot `ShellRunner`；VM `VmRunner`；首次解包与路径 `Bootstrap`；系统命令 `overlay-motoko/usr/bin/motoko`。
+实现映射（排障时用）：终端页 `MainActivity`；聊天工具 `ChatActivity -> ToolRegistry`；proot `ShellRunner`；首次解包与路径 `Bootstrap`；系统命令 `overlay-motoko/usr/bin/motoko`。
 
-## 1. 四层执行模型
+## 1. 执行模型
 
 | 层 | 入口 | 内核 | 隔离程度 | 适合做什么 | AI 能否直接用工具启动 |
 |---|---|---|---|---|---|
 | proot 用户空间 | `terminal_exec`；终端页默认提示符 `motoko@moagent:~$` | 共享 Android 内核 | 路径/uid 映射；无 PID/net/mount namespace | 日常 Linux 命令、包、文件、脚本、开发 | 是 |
 | Android 宿主 | `shizuku_exec` | Android 内核 | Android `shell` UID，`u:r:shell:s0` | `pm`、`am`、`settings`、截图、Android `/data` | 是，但需 Shizuku 已授权 |
-| VM 用户空间 | 终端页输入 `vm`；提示符 `motoko-vm #` | guest Linux 内核（QEMU TCG） | guest `/proc` `/sys` `/dev`；9p 共享 rootfs 与 `/data` | 需要独立内核视图、测试 guest 内核、隔离 Linux 环境 | **否**，只能由用户在终端页启动 |
 | MoKernel | `motoko kernel run` / `motoko run` | 仍用 Android 内核 | 无，用户态 ELF loader | 运行静态 ELF 测试程序 | 是，但不是虚拟机 |
 
 记法：
@@ -40,11 +39,10 @@ Motoko LTS 不是“一个 Android 终端皮肤”，也不是“另一个 Ubunt
 ```text
 terminal_exec  ->  proot  ->  msh -lc  ->  Motoko rootfs
 shizuku_exec   ->  Shizuku -> Android shell
-终端页 vm      ->  QEMU TCG -> guest kernel -> initramfs -> 9p rootfs -> guest shell
 motoko run     ->  mmk -> mmap ELF -> 跳 entry（不换内核）
 ```
 
-`motoko linux status` 描述的是 **proot 基础层**，输出里仍写“共享 Android 内核 / 非虚拟机”。不要拿这一条去否认终端页的 `vm` 层；两者是同一产品的不同入口。
+`motoko linux status` 描述的是 **proot 基础层**，输出里仍写“共享 Android 内核 / 非虚拟机”。这个产品版本没有 VM 层。
 
 ## 2. `terminal_exec` 的真实语义
 
@@ -279,47 +277,15 @@ motoko run /root/hello-static
 - 带 `PT_INTERP` 的动态 ELF：`motoko compat glibc run`，不要用 `motoko run` 硬跑。
 - `mmk` 是用户态 ELF 执行器，不是 Linux 内核；它不提供 syscall 虚拟化。
 
-## 7. VM 层：终端页的 `vm`
+## 7. VM/QEMU 已移除
 
-### 7.1 怎么进、怎么出
-
-在终端页默认提示符下输入：
+5.5.7 起，APK 不再包含 QEMU、guest kernel、initramfs，也不再提供 `vm` 命令或 `motoko-vm` 提示符。原因不是“QEMU 不好”，而是产品方向改为进程内用户态内核：
 
 ```text
-vm
-vm x86_64
+guest ELF -> interpreter -> kernel/mk -> host bridge -> Android
 ```
 
-进入后提示符变成：
-
-```text
-motoko-vm #
-```
-
-此时输入会写入 QEMU serial，由 guest shell 执行，不再经过 proot。退出：
-
-- 输入 `exit`：终端页拦截并停止 QEMU，回到 `motoko@moagent`。
-- 按工具栏 `^C`：同样停止 VM。
-- 不要在 guest 里期待 Android 的 `am`、`pm`、`settings`；guest 没有 Android framework。
-
-### 7.2 VM 到底是什么
-
-- QEMU TCG 软件虚拟化，不是 KVM/AVF 硬件加速。
-- guest 有独立 Linux 内核、独立 initramfs、独立 `/proc` `/sys` `/dev`。
-- rootfs 和 `/data` 通过 `virtio-9p` 共享：rootfs 是 Motoko 现有 rootfs，`/data` 是 App 私有 Motoko `/data`。
-- 默认内存 1024 MB、2 vCPU；无网络（`-net none`）；无 Android `/system` 绑定；无 `/sdcard`。
-- 首次 `vm` 会从 APK assets 复制约 90 MB QEMU 运行层，耗时取决于设备存储；不要重复点击。
-- guest 内没有 pty/job control，交互是串行行模式；不要在里面跑全屏 TUI 或依赖 `Ctrl-Z` 的任务。
-- guest 修改会写回共享 rootfs 和 `/data`；退出 VM 后仍在。不要在 proot 与 VM 同时写同一批文件。
-
-### 7.3 AI 的硬边界
-
-`vm` 是 **终端页内建命令**，不是 `motoko` 子命令，也不在 proot 的 `PATH` 里。
-
-- 不能用 `terminal_exec command="vm"` 启动 VM；那会在 proot 里得到 `vm: command not found` 或跑到别的程序。
-- AI 不能替用户按终端页的 `vm`。用户要求“启动 VM / 进 VM 看一下”时，明确告诉用户：在终端页输入 `vm` 或 `vm x86_64`，然后由用户把 guest 输出贴回来，或用户在终端里自己执行。
-- 不要声称“我已经进入 guest 内核”或“VM 已在真机验证”。当前发布是 arm64 APK，内含 aarch64 与 x86_64 guest 内核和 arm64 QEMU；x86_64 Android 设备没有对应发行 APK。宿主 QEMU 验证过 guest 启动，不等于 Android 设备内 QEMU 进程已验证。
-- `vm` 不是 Android 虚拟环境：不能安装/运行 APK，不能跑 GSI，不是 AndVM/gVisor 的复制品。
+AI 不能再让用户输入 `vm`，也不能声称“进入 guest 内核”。如果用户问 VM，直接说明：VM/QEMU 已从产品移除；当前终端仍是 proot 用户空间，原生内核路径还在开发中，尚未成为 APK 的执行入口。
 
 ## 8. 终端页操作
 
@@ -330,8 +296,8 @@ motoko-vm #
 - 默认提示符：`motoko@moagent:~$`；`/root` 显示为 `~`，其他路径原样。
 - 点击终端区域聚焦输入框；键盘上方有 `^C`、`TAB`、`↑`、`↓`、`←`、`→`、`/`、`|`、`~`、`HOME` 快捷键。
 - `↑`/`↓` 翻历史命令；历史会跨启动保留。
-- 内建命令只在终端页有效，不会进入 rootfs：`settings`、`agent`/`ai`、`sysinfo`、`about`、`clear`、`exit`、`vm`。
-- `^C` 在 proot 命令执行中取消当前命令；在 `motoko-vm #` 中停止 VM。
+- 内建命令只在终端页有效，不会进入 rootfs：`settings`、`agent`/`ai`、`sysinfo`、`about`、`clear`、`exit`。
+- `^C` 在 proot 命令执行中取消当前命令。
 - `exit` 在默认提示符退出应用；在 VM 提示符停止 guest。
 - `clear` 只清终端显示，不清 shell 状态或文件。
 
@@ -347,7 +313,6 @@ motoko-vm #
 | 读/写 Motoko `/data` | `terminal_exec` | 不要用 `read_file /data/...`、`write_file /data/...` |
 | 与用户交换文件 | `/sdcard` + `send_file` | 不要把 rootfs 文件直接当附件 |
 | 截屏 | `screenshot`（需 Shizuku） | 不要用 Motoko 的 `screencap` 猜 |
-| 启动 guest 内核 | 用户自己在终端页 `vm` | AI 不要用 `terminal_exec` 跑 `vm` |
 | 运行静态 ELF | `motoko run` / `motoko kernel run` | 不要说是“启动虚拟机” |
 | 运行动态 ELF | `motoko compat glibc run` | 不要用 `motoko run` |
 
@@ -375,11 +340,7 @@ motoko-vm #
 | `PT_INTERP` / `no such file or directory` 跑 ELF | 动态 ELF 缺 loader | `motoko compat glibc run <file>` |
 | `exit 124` | `terminal_exec` 180 秒超时 | 拆命令；避免交互式程序；加 `timeout` |
 | `read_file /data/...` 读不到 | 工具把 `/data` 当 Android | 用 `terminal_exec cat /data/...` |
-| `vm: command not found` | 在 proot shell 里输入了 `vm` | 回默认提示符再输入；AI 不要用工具启动 |
-| `vm: 缺少 qemu-system-*` | 当前 APK 没打包对应 QEMU | 停止，报告 APK/ABI 不匹配；不要伪造启动 |
-| `cannot set terminal process group` / `no job control` | VM serial 无 pty | 用非交互命令；不要跑全屏 TUI |
 | `Shizuku 未授权` | Android 工具不可用 | 提示用户去设置·权限中心授权；不要假装 root |
-| `motoko linux status` 写“非虚拟机” | 该命令只描述 proot 基础层 | 不要否认终端页 `vm`；用 `vm` 入口说明 |
 | `sestatus` 显示 Enforcing 但文件仍可写 | SELinux 是用户空间策略面 | 说明不接管内核 LSM；不要承诺强制拦截 |
 
 ## 12. 禁止事项
@@ -412,5 +373,5 @@ motoko-vm #
 motoko help all
 ```
 
-终端页内建（不是 shell 命令）：`vm`、`vm x86_64`、`exit`、`clear`、`settings`、`agent`。
+终端页内建（不是 shell 命令）：`exit`、`clear`、`settings`、`agent`、`sysinfo`、`about`。
 

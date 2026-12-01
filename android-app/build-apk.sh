@@ -11,6 +11,12 @@ NDK="${ANDROID_NDK_ROOT:-$SDK/ndk/29.0.14206865}"
 HOST_SRC="$ROOT/../kernel/host/host.c"
 JNI_SRC="$ROOT/app/src/main/cpp/host_jni.c"
 
+# Product rule: no QEMU / guest kernel / initramfs in the APK.
+if [ -d "$ROOT/app/src/main/assets/vm" ]; then
+  echo "error: assets/vm exists; this build must not ship QEMU" >&2
+  exit 1
+fi
+
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res"
 
