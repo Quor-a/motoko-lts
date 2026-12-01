@@ -41,35 +41,64 @@ The initial stack is 1 MiB. It contains `argc`, `argv`, a NULL-terminated
 pointer is on the guest stack, not in a host-side C array.
 
 The current syscall entry implements the calls a static musl startup and
-`puts` need: `read`, `write`, `writev`, `ioctl`, `mprotect`, `brk`,
-`arch_prctl` (`ARCH_SET_FS` / `ARCH_GET_FS`), `set_tid_address`,
-`set_robust_list`, `futex`, `rseq`, `openat`/`open`, `close`, `lseek` and
-`exit`/`exit_group`. `futex` is a single-threaded stub: it does not block and
-it clears a waiting lock so the prototype can make progress; it is not a real
-futex implementation.
+small file/directory programs need: `read`, `write`, `writev`, `ioctl`,
+`mprotect`, `brk`, `mmap`/`munmap` (anonymous only), `arch_prctl`
+(`ARCH_SET_FS` / `ARCH_GET_FS`), `set_tid_address`, `set_robust_list`, `futex`,
+`rseq`, `openat`/`open`, `close`, `lseek`, `fcntl`, `fstat`, `stat`/`lstat`,
+`newfstatat`, `getdents64`, `uname`, `getuid`/`geteuid`/`getgid`/`getegid`,
+`getpid`/`getppid`/`gettid` and `exit`/`exit_group`. `futex` is a
+single-threaded stub: it does not block and it clears a waiting lock so the
+prototype can make progress; it is not a real futex implementation.
 
-## N2 first slice: guest fd table and root-scoped paths
+## N2 second slice: fd table, directory traversal and stat
 
 Guest fds 0/1/2 map to the host stdin/stdout/stderr. `openat`/`open` assign
-fds 3..15, and `read`/`write`/`writev`/`close`/`lseek` go through that table.
-Absolute guest paths are prefixed with `MOTOKO_GUEST_ROOT`; `..` components are
-rejected before the host is called. This is a path prefix, not a complete VFS:
-symlink hardening, `getdents64`, `newfstatat` and directory-relative opens are
-still missing.
+fds 3..15, remember the host path of each descriptor, and
+`read`/`write`/`writev`/`close`/`lseek`/`fcntl` go through that table. Absolute
+guest paths are prefixed with `MOTOKO_GUEST_ROOT`; dirfd-relative paths are
+resolved against the opened descriptor's path; `..` components are rejected
+before the host is called.
+
+`newfstatat`/`fstat`/`stat`/`lstat` translate a guest `struct stat`, and
+`getdents64` runs the host directory read through the guest fd. Before a host
+open/stat, `realpath` resolves the path and requires the real target to remain
+under `MOTOKO_GUEST_ROOT`; `lstat` deliberately checks the parent without
+following the final symlink. Thus an in-root symlink is usable while a link
+whose target is `/etc` is rejected. `mmap` now supports anonymous private
+mappings in a guest VMA arena; file-backed mappings are not implemented. The decoder has enough integer, 16-bit, and byte-width
+memory forms for static musl `opendir`/`readdir`/`lstat`, including correct
+32-bit stores (writing 64 bits over adjacent struct fields was the bug that
+made `readdir` see an empty buffer).
 
 ```bash
-mkdir -p /tmp/motoko-guest-root
+mkdir -p /tmp/motoko-guest-root/dir1
 printf 'hello from guest rootfs\n' > /tmp/motoko-guest-root/hello.txt
-musl-gcc -static -O2 -o tests/readpath.elf tests/readpath.c
+printf 'nested\n' > /tmp/motoko-guest-root/dir1/nested.txt
 
-MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/readpath.elf /hello.txt
-# hello from guest rootfs
+make MUSL_CC=/tmp/musl/bin/musl-gcc tests/ls.elf tests/relopen.elf
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/ls.elf /
+# dir1 dir
+# hello.txt file
 # mini: guest exited 0
 
-MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/readpath.elf /../etc/passwd
-# DENIED
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/relopen.elf
+# nested
+# mini: guest exited 0
+
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/ls.elf /../etc
+# OPENDIRFAIL
 # mini: guest exited 2
+
+make MUSL_CC=/tmp/musl/bin/musl-gcc tests/symlink.elf
+ln -sfn /etc /tmp/motoko-guest-root/outside
+ln -sfn hello.txt /tmp/motoko-guest-root/alias
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/symlink.elf
+# hello from guest rootfs
+# mini: guest exited 0
 ```
+
+`tests/ls.c` is a small static-musl directory walker for the gate, not GNU
+`ls`. It prints a name and `dir`/`file`, not a full `ls` listing.
 
 ## Current limits, on purpose
 
@@ -78,14 +107,14 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/readpath.elf /../etc/passw
   by the current tests, not a full x86_64 ISA.
 - the guest image is still mapped RWX. W^X, a soft-MMU and per-guest VMA
   permissions come with N2/N5.
-- the path layer is a prefix check, not a VFS; symlink escape and directory
-  relative opens are not hardened yet.
-- no process model, signals, PTY or `getdents64`.
+- the path layer is a root-scoped prefix plus `realpath` hardening, not a VFS;
+  there is no inode table, mount table, `readlink` or `openat2` yet.
+- no process model, signals, PTY or working-directory model (`chdir`/`getcwd`).
 - no Android integration. `mini` has only run on the build host; there is no
   device or emulator result to report, and none should be claimed.
 - the host `write`/`read` implementations stand in for the syscall layer; guest
   code still cannot call the host kernel itself.
 
-The next gate is N2: a path-scoped `openat`/`read`/`close` table and a
-root-directory mapping, then a static `cat`, `ls` or `echo` that never sees
-Android's real `/data`.
+The next gate is N2.5: `openat2`/`readlink`, `chdir`/`getcwd`, a real static
+`cat`/`echo` command set, and then the same path layer on aarch64. Android
+integration remains N5; none of these host results are device results.

@@ -101,7 +101,28 @@ cd native && make run
 - `MOTOKO_GUEST_ROOT` 作为 guest `/` 的宿主前缀；绝对 guest 路径拼接前拒绝 `..`。
 - `tests/readpath.c` 的静态 musl 程序读 `/hello.txt` 成功；读 `/../etc/passwd` 返回 `DENIED` 且退出 2。
 
-还没有 `getdents64`、`newfstatat`、目录相对打开和完整的符号链接硬化，所以静态 `ls` 还没到验收；真正的 Android `/data` 隔离要等 N3/N5 接入。
+第二批（N2.2）继续落地：
+
+- 每个 guest fd 记住宿主路径；`openat` 支持 dirfd 相对路径，`AT_FDCWD` 以 guest root 为基准；`..` 在解析阶段拒绝。
+- `newfstatat`、`fstat`、`stat`/`lstat` 和 `getdents64` 走 guest fd 表；`fcntl` 的 `F_DUPFD`/`F_DUPFD_CLOEXEC` 也分配 guest fd。
+- 匿名 `mmap`/`munmap` 用独立的 guest VMA 记录，guest 地址不再等于宿主地址；文件映射、COW 尚未实现。
+- 解释器补了 32 位/16 位/8 位存储宽度。此前 32 位 `mov` 按 64 位写，覆盖了 `DIR` 的相邻字段，导致 `readdir` 只看到一个目录项；这是源码修复，不是测试绕过。
+- 新增 `tests/ls.c`（静态 musl 目录遍历）与 `tests/relopen.c`（dirfd 相对打开 + `..` 拒绝）。
+- 打开/stat 前用 `realpath` 解析并校验目标仍在 guest root 下；`lstat` 只校验父目录、不跟随最后一级符号链接。`/outside -> /etc` 的链接被拒绝，root 内的 `alias -> hello.txt` 正常读取。
+
+构建机验收：
+
+```text
+./mini tests/ls.elf /                dir1 dir, hello.txt file, exit 0
+./mini tests/ls.elf /dir1            nested.txt file, exit 0
+./mini tests/ls.elf /../etc          OPENDIRFAIL, exit 2
+./mini tests/relopen.elf             nested, exit 0
+./mini tests/symlink.elf             hello from guest rootfs, exit 0 (outside/passwd rejected)
+./mini tests/readpath.elf /hello.txt hello from guest rootfs, exit 0
+./mini tests/readpath.elf /../etc/passwd  DENIED, exit 2
+```
+
+`tests/ls.c` 是自建的静态 musl 目录遍历程序，不是 GNU `ls`；它只输出名字和 `dir`/`file`。`openat2`/`readlink`、`chdir`/`getcwd` 以及真正的 Android `/data` 隔离仍未完成。
 
 验收：静态 `cat`、`ls`、`echo` 能跑；路径不会泄漏到 Android 的真实 `/data`。
 
@@ -140,4 +161,4 @@ cd native && make run
 
 ## 5. 下一步
 
-N1/N1.5 的构建机 x86_64 验收已经完成。下一步做 N2 的最小 fd 表、`openat`/`read`/`close` 和 rootfs 根目录映射，先让静态 `cat`/`ls` 在 Motoko 自己的路径层里跑通；不同时接 Android。等路径层稳定，再把同一套 syscall 接口接到 aarch64 qemu。
+N1/N1.5/N2.2 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 和 `ls /../etc` 分别得到正常列表和拒绝结果。下一步做 N2.5：`openat2`/`readlink`、`chdir`/`getcwd`，以及一组真正的静态 `cat`/`echo` 命令；不同时接 Android。等路径层稳定，再把同一套 syscall 接口接到 aarch64 qemu。

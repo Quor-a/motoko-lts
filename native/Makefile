@@ -1,5 +1,6 @@
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra
+MUSL_CC ?= musl-gcc
 
 all: mini tests/hello.elf tests/argv.elf tests/argv_str.elf
 
@@ -17,14 +18,14 @@ tests/argv_str.elf: tests/argv_str.S
 
 # Optional: needs an x86_64 musl-gcc on PATH.
 tests/readpath.elf: tests/readpath.c
-	musl-gcc -static -O2 -o $@ $<
+	$(MUSL_CC) -static -O2 -o $@ $<
 
 run: mini tests/hello.elf
 	./mini tests/hello.elf
 
 # Optional: needs an x86_64 musl-gcc on PATH.
 tests/hello_musl.elf: tests/hello_musl.c
-	musl-gcc -static -O2 -o $@ $<
+	$(MUSL_CC) -static -O2 -o $@ $<
 
 musl: tests/hello_musl.elf
 	./mini tests/hello_musl.elf
@@ -32,7 +33,27 @@ musl: tests/hello_musl.elf
 readpath: tests/readpath.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/readpath.elf /hello.txt
 
+tests/ls.elf: tests/ls.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
+tests/relopen.elf: tests/relopen.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
+tests/symlink.elf: tests/symlink.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
+ls: tests/ls.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/ls.elf /
+
+relopen: tests/relopen.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/relopen.elf
+
+symlink: tests/symlink.elf
+	ln -sfn /etc $${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root}/outside
+	ln -sfn hello.txt $${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root}/alias
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/symlink.elf
+
 clean:
 	rm -f mini tests/*.elf
 
-.PHONY: all run musl readpath clean
+.PHONY: all run musl readpath ls relopen symlink clean
