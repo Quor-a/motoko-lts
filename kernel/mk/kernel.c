@@ -156,6 +156,34 @@ static int do_openat(cpu *c, int dirfd, const char *guest,
     return gfd;
 }
 
+/* Public path-stat helper shared by engines with a different struct stat
+ * layout.  The caller supplies an already-copied guest path. */
+int mk_stat_path(cpu *c, int dirfd, const char *name, int flags,
+                 struct stat *out) {
+    if (!name[0] && (flags & AT_EMPTY_PATH)) {
+        int hfd = guest_fd(c, dirfd);
+        if (hfd < 0) return -EBADF;
+        if (fstat(hfd, out) < 0) return -errno;
+        return 0;
+    }
+    char host[PATH_MAX], real[PATH_MAX];
+    int e = guest_path_at(c, dirfd, name, host, sizeof(host));
+    if (e != 0) return e;
+    int hflags = flags & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH);
+    e = secure_host_path(c, host, (hflags & AT_SYMLINK_NOFOLLOW) ? 0 : 1,
+                         real, sizeof(real));
+    if (e != 0) return e;
+    if (fstatat(AT_FDCWD, real, out, hflags) < 0) return -errno;
+    return 0;
+}
+
+int mk_fstat_fd(cpu *c, int gfd, struct stat *out) {
+    int hfd = guest_fd(c, gfd);
+    if (hfd < 0) return -EBADF;
+    if (fstat(hfd, out) < 0) return -errno;
+    return 0;
+}
+
 static int readlink_guest(cpu *c, int dirfd, const char *name,
                           uint8_t *buf, size_t len) {
     char host[PATH_MAX], real[PATH_MAX], target[PATH_MAX];

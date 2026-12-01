@@ -323,6 +323,54 @@ static void mk_sync_in(a64cpu *c, uint64_t nr) {
     }
 }
 
+int mk_stat_path(cpu *c, int dirfd, const char *name, int flags,
+                 struct stat *out);
+int mk_fstat_fd(cpu *c, int gfd, struct stat *out);
+
+static void a64_stat_put(uint8_t *p, const struct stat *st) {
+    memset(p, 0, 128);
+#define PUT64(off, v) do { uint64_t _v = (uint64_t)(v); memcpy(p + (off), &_v, 8); } while (0)
+#define PUT32(off, v) do { uint32_t _v = (uint32_t)(v); memcpy(p + (off), &_v, 4); } while (0)
+    PUT64(0, st->st_dev);
+    PUT64(8, st->st_ino);
+    PUT32(16, st->st_mode);
+    PUT32(20, st->st_nlink);
+    PUT32(24, st->st_uid);
+    PUT32(28, st->st_gid);
+    PUT64(32, st->st_rdev);
+    PUT64(48, st->st_size);
+    PUT32(56, st->st_blksize);
+    PUT64(64, st->st_blocks);
+    PUT64(72, st->st_atim.tv_sec); PUT64(80, st->st_atim.tv_nsec);
+    PUT64(88, st->st_mtim.tv_sec); PUT64(96, st->st_mtim.tv_nsec);
+    PUT64(104, st->st_ctim.tv_sec); PUT64(112, st->st_ctim.tv_nsec);
+#undef PUT64
+#undef PUT32
+}
+
+static int mk_stat_call(a64cpu *c, uint64_t nr) {
+    mk_init(c);
+    struct stat st;
+    uint8_t *p;
+    int e;
+    if (nr == 79) { /* newfstatat */
+        char name[PATH_MAX];
+        if (a64_guest_str(c, c->x[1], name, sizeof(name)) != 0) {
+            c->x[0] = (uint64_t)-ENAMETOOLONG; return 0;
+        }
+        e = mk_stat_path(&c->mk, (int)c->x[0], name, (int)c->x[3], &st);
+        p = a64_guest_ptr(c, c->x[2], 128);
+    } else { /* fstat */
+        e = mk_fstat_fd(&c->mk, (int)c->x[0], &st);
+        p = a64_guest_ptr(c, c->x[1], 128);
+    }
+    if (e != 0) { c->x[0] = (uint64_t)e; return 0; }
+    if (!p) { c->x[0] = (uint64_t)-EFAULT; return 0; }
+    a64_stat_put(p, &st);
+    c->x[0] = 0;
+    return 0;
+}
+
 static int mk_call(a64cpu *c, uint64_t nr) {
     mk_init(c);
     mk_sync_in(c, mk_nr(nr));
@@ -340,6 +388,7 @@ static int mk_call(a64cpu *c, uint64_t nr) {
 static int do_syscall(a64cpu *c) {
     uint64_t nr = c->x[8];
 #ifdef MOTOKO_MK_BRIDGE
+    if (nr == 79 || nr == 80) return mk_stat_call(c, nr);
     uint64_t bridged = mk_nr(nr);
     if (bridged != UINT64_MAX) return mk_call(c, nr);
 #endif

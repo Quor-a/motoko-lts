@@ -67,6 +67,17 @@ make -C native a64mk a64cwd A64_ASM_CC=$ANDROID_NDK/toolchains/llvm/prebuilt/lin
 MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/a64mk native/tests/a64_cwd.elf
 ```
 
+`newfstatat`/`fstat` 也通过 `mk` 的 root 门禁，但 AArch64 的 stat 布局与
+x86_64 不同：`a64mini.c` 把 `mk_stat_path()`/`mk_fstat_fd()` 得到的宿主
+`struct stat` 转成 AArch64 generic 布局（`st_size` 在 48、`st_mode` 在 16，
+时间戳在 72/88/104），不是把 x86 `struct stat` 原样 memcpy。`a64_stat.elf`
+验证了 `fstat` 和 `newfstatat` 读到 24 字节文件、mode 为普通文件：
+
+```bash
+make -C native a64stat A64_ASM_CC=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/a64mk native/tests/a64_stat.elf
+```
+
 
 This directory is the build-host lab for the staged runtime described in
 `docs/native-runtime-roadmap.md`. It is not installed in the APK and it does not
