@@ -1,5 +1,5 @@
 /*
- * Motoko native prototype N2.8: x86_64 interpreter + root-scoped VFS gate.
+ * Motoko native prototype N2.9: x86_64 interpreter + root-scoped VFS gate.
  *
  * Scope: one static ELF image, a small integer instruction subset, and a
  * write/exit syscall entry. The guest never execs and never issues a host
@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/time.h>
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
@@ -26,6 +27,7 @@
 typedef struct {
     uint64_t base, size;
     uint8_t *host;
+    int shared, prot;
 } guest_vma;
 
 typedef struct {
@@ -1894,6 +1896,41 @@ static int step(cpu *c) {
                 set_reg(c, 0, 0);
                 return 0;
             }
+            if (nr == 137 || nr == 138) { /* statfs / fstatfs */
+                struct statfs hs;
+                int hfd = -1;
+                if (nr == 138) {
+                    hfd = guest_fd(c, (int)reg(c, 7));
+                    if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                    if (fstatfs(hfd, &hs) != 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                } else {
+                    uint64_t pathva = reg(c, 7);
+                    char gp[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                    if (guest_str(c, pathva, gp, sizeof(gp)) != 0 ||
+                        guest_path(c, gp, host, sizeof(host)) != 0 ||
+                        secure_host_path(c, host, 1, real, sizeof(real)) != 0) {
+                        set_reg(c, 0, (uint64_t)-EFAULT); return 0;
+                    }
+                    if (statfs(real, &hs) != 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                }
+                uint8_t *out = guest_ptr(c, reg(c, 6), 120);
+                if (!out) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                memset(out, 0, 120);
+                uint64_t v;
+                v = (uint64_t)hs.f_type; memcpy(out + 0, &v, 8);
+                v = (uint64_t)hs.f_bsize; memcpy(out + 8, &v, 8);
+                v = (uint64_t)hs.f_blocks; memcpy(out + 16, &v, 8);
+                v = (uint64_t)hs.f_bfree; memcpy(out + 24, &v, 8);
+                v = (uint64_t)hs.f_bavail; memcpy(out + 32, &v, 8);
+                v = (uint64_t)hs.f_files; memcpy(out + 40, &v, 8);
+                v = (uint64_t)hs.f_ffree; memcpy(out + 48, &v, 8);
+                memcpy(out + 56, &hs.f_fsid, 8);
+                v = (uint64_t)hs.f_namelen; memcpy(out + 64, &v, 8);
+                v = (uint64_t)hs.f_frsize; memcpy(out + 72, &v, 8);
+                v = (uint64_t)hs.f_flags; memcpy(out + 80, &v, 8);
+                set_reg(c, 0, 0);
+                return 0;
+            }
             if (nr == 262) { /* newfstatat */
                 int dirfd = (int)reg(c, 7);
                 uint64_t pathva = reg(c, 6), stva = reg(c, 2);
@@ -1955,17 +1992,17 @@ static int step(cpu *c) {
             if (nr == 39) { set_reg(c, 0, 1); return 0; } /* getpid */
             if (nr == 110) { set_reg(c, 0, 0); return 0; } /* getppid */
             if (nr == 186) { set_reg(c, 0, 1); return 0; } /* gettid */
-            if (nr == 9) { /* mmap: private anonymous or private file mappings */
+            if (nr == 9) { /* mmap: anonymous, private snapshot, or shared file */
                 uint64_t addr = reg(c, 7), len = reg(c, 6);
                 int prot = (int)reg(c, 2);
-                (void)prot;
                 int flags = (int)reg(c, 10);
                 int gfd = (int)reg(c, 8);
                 uint64_t off = reg(c, 9);
                 (void)addr;
                 if (len == 0) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
                 if (flags & MAP_FIXED) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
-                if (flags & MAP_SHARED) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
+                int shared = !!(flags & MAP_SHARED);
+                if (shared && (flags & MAP_ANONYMOUS)) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
                 uint64_t rounded = (len + 4095ULL) & ~4095ULL;
                 if (rounded < len || rounded > (64ULL << 20)) {
                     set_reg(c, 0, (uint64_t)-ENOMEM); return 0;
@@ -1979,25 +2016,33 @@ static int step(cpu *c) {
                 if (c->nvma >= 32) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
                 if (c->map_top + rounded < c->map_top) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
                 uint64_t base = c->map_top;
-                uint8_t *host = mmap(NULL, rounded, PROT_READ | PROT_WRITE,
-                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-                if (host == MAP_FAILED) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
-                if (hfd >= 0) {
-                    size_t done = 0;
-                    while (done < rounded) {
-                        ssize_t n = pread(hfd, host + done, rounded - done, (off_t)(off + done));
-                        if (n < 0) {
-                            munmap(host, rounded);
-                            set_reg(c, 0, (uint64_t)-errno);
-                            return 0;
+                uint8_t *host;
+                if (shared) {
+                    host = mmap(NULL, rounded, prot, MAP_SHARED, hfd, (off_t)off);
+                    if (host == MAP_FAILED) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                } else {
+                    host = mmap(NULL, rounded, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    if (host == MAP_FAILED) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                    if (hfd >= 0) {
+                        size_t done = 0;
+                        while (done < rounded) {
+                            ssize_t n = pread(hfd, host + done, rounded - done, (off_t)(off + done));
+                            if (n < 0) {
+                                munmap(host, rounded);
+                                set_reg(c, 0, (uint64_t)-errno);
+                                return 0;
+                            }
+                            if (n == 0) break; /* short file: anonymous tail stays zero */
+                            done += (size_t)n;
                         }
-                        if (n == 0) break; /* short file: anonymous tail stays zero */
-                        done += (size_t)n;
                     }
                 }
                 c->vmas[c->nvma].base = base;
                 c->vmas[c->nvma].size = rounded;
                 c->vmas[c->nvma].host = host;
+                c->vmas[c->nvma].shared = shared;
+                c->vmas[c->nvma].prot = prot;
                 c->nvma++;
                 c->map_top += rounded;
                 set_reg(c, 0, base);
@@ -2011,6 +2056,54 @@ static int step(cpu *c) {
                         c->vmas[i] = c->vmas[c->nvma - 1];
                         c->nvma--;
                         set_reg(c, 0, 0);
+                        return 0;
+                    }
+                }
+                set_reg(c, 0, (uint64_t)-EINVAL);
+                return 0;
+            }
+            if (nr == 25) { /* mremap: anonymous/private resizing, MAYMOVE */
+                uint64_t oldaddr = reg(c, 7), oldlen = reg(c, 6), newlen = reg(c, 2);
+                int flags = (int)reg(c, 10);
+                if (flags & (MREMAP_FIXED | MREMAP_DONTUNMAP)) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
+                uint64_t nr = (newlen + 4095ULL) & ~4095ULL;
+                uint64_t orr = (oldlen + 4095ULL) & ~4095ULL;
+                if (nr < newlen || nr > (64ULL << 20)) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                for (int i = 0; i < c->nvma; i++) {
+                    guest_vma *v = &c->vmas[i];
+                    if (v->base != oldaddr || v->size != orr) continue;
+                    if (v->shared) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
+                    if (nr <= v->size) {
+                        v->size = nr;
+                        set_reg(c, 0, oldaddr);
+                        return 0;
+                    }
+                    if (!(flags & MREMAP_MAYMOVE)) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                    if (c->map_top + nr < c->map_top) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                    uint8_t *nh = mmap(NULL, nr, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    if (nh == MAP_FAILED) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                    memcpy(nh, v->host, v->size);
+                    uint64_t nb = c->map_top;
+                    munmap(v->host, v->size);
+                    v->host = nh;
+                    v->base = nb;
+                    v->size = nr;
+                    c->map_top += nr;
+                    set_reg(c, 0, nb);
+                    return 0;
+                }
+                set_reg(c, 0, (uint64_t)-EINVAL);
+                return 0;
+            }
+            if (nr == 26) { /* msync */
+                uint64_t addr = reg(c, 7), len = reg(c, 6);
+                int flags = (int)reg(c, 2);
+                for (int i = 0; i < c->nvma; i++) {
+                    guest_vma *v = &c->vmas[i];
+                    if (v->base == addr && (len == 0 || len == v->size)) {
+                        if (!v->shared) { set_reg(c, 0, 0); return 0; }
+                        int r = msync(v->host, len ? len : v->size, flags);
+                        set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
                         return 0;
                     }
                 }

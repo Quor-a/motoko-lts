@@ -20,3 +20,6 @@ releases/*/*.tar.zst
 
 # 原生运行时测试 ELF
 /native/tests/*.elf
+
+# AArch64 原型构建产物
+/native/a64mini

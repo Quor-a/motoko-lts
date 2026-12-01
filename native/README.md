@@ -42,7 +42,7 @@ pointer is on the guest stack, not in a host-side C array.
 
 The current syscall entry implements the calls a static musl startup and
 small file/directory programs need: `read`, `write`, `writev`, `ioctl`,
-`mprotect`, `brk`, `mmap`/`munmap` (anonymous and private file), `arch_prctl`
+`mprotect`, `brk`, `mmap`/`munmap`/`mremap` (anonymous, private snapshot and shared file), `msync`, `statfs`/`fstatfs`, `arch_prctl`
 (`ARCH_SET_FS` / `ARCH_GET_FS`), `set_tid_address`, `set_robust_list`, `futex`,
 `rseq`, `openat`/`open`, `close`, `lseek`, `fcntl`, `fstat`, `stat`/`lstat`,
 `newfstatat`, `getdents64`, `chdir`/`fchdir`/`getcwd`, `readlink`/`readlinkat`,
@@ -62,17 +62,17 @@ Guest fds 0/1/2 map to the host stdin/stdout/stderr. `openat`/`open` assign
 fds 3..15, remember the host path of each descriptor, and
 `read`/`write`/`writev`/`close`/`lseek`/`fcntl` go through that table. Absolute
 guest paths are prefixed with `MOTOKO_GUEST_ROOT`; dirfd-relative paths are
-resolved against the opened descriptor's path; `..` components are rejected
-before the host is called.
+resolved against the opened descriptor's path; `..` components are folded in
+the guest namespace and clamped at `/` before the host is called.
 
 `newfstatat`/`fstat`/`stat`/`lstat` translate a guest `struct stat`, and
 `getdents64` runs the host directory read through the guest fd. Before a host
 open/stat, `realpath` resolves the path and requires the real target to remain
 under `MOTOKO_GUEST_ROOT`; `lstat` deliberately checks the parent without
 following the final symlink. Thus an in-root symlink is usable while a link
-whose target is `/etc` is rejected. `mmap` now supports anonymous private
-mappings and read-only private file snapshots in a guest VMA arena; shared
-mappings, writeback and COW are not implemented. The decoder has enough integer, 16-bit, and byte-width
+whose target is `/etc` is rejected. `mmap` supports anonymous private
+mappings, private file snapshots and shared file mappings in a guest VMA
+arena; COW and enforced page permissions are still missing. The decoder has enough integer, 16-bit, and byte-width
 memory forms for static musl `opendir`/`readdir`/`lstat`, including correct
 32-bit stores (writing 64 bits over adjacent struct fields was the bug that
 made `readdir` see an empty buffer).
@@ -192,12 +192,10 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/misc.elf
 type/mode, size, blocks, inode, uid/gid, times and device numbers. It honours
 `AT_SYMLINK_NOFOLLOW` and a basic `AT_EMPTY_PATH`; the sync flags are ignored.
 
-`mmap` now accepts `MAP_PRIVATE` file mappings as well as anonymous ones. It
-allocates anonymous host memory and fills it with `pread` from the guest file
-descriptor; a short file leaves a zero-filled tail. This is a read-only private
-snapshot, not a real page cache: `MAP_SHARED`, writeback and COW are rejected or
-not modelled. `mprotect` still returns success without enforcing page
-permissions.
+`mmap` accepts `MAP_PRIVATE` file mappings by allocating anonymous host memory
+and filling it with `pread` from the guest file descriptor; a short file leaves
+a zero-filled tail. It is a private snapshot, not a real page cache. `mprotect`
+still returns success without enforcing page permissions.
 
 ```bash
 make MUSL_CC=/tmp/musl/bin/musl-gcc tests/statx.elf tests/mmapfile.elf
@@ -243,9 +241,72 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/fsops.elf
 absolute symlinks, read-through-link, hard link and cleanup. The decoder also
 gained byte/imm8 `cmp` forms (`0x38`, `0x3c`, `0x3d`) used by musl `strcmp`.
 
+## N2.9: shared file mappings, msync, mremap and statfs
+
+`MAP_SHARED` file mappings now use a host `mmap(MAP_SHARED)` at the requested
+file offset. A guest store through the mapping changes the backed file, and
+`msync` forwards to the host for writeback. Anonymous `MAP_SHARED` is still
+rejected because there is no process-sharing model. `MAP_PRIVATE` file mappings
+remain snapshots, so there is still no COW or page-cache writeback.
+
+`mremap` handles anonymous/private VMAs: shrinking updates the VMA size;
+growing with `MREMAP_MAYMOVE` allocates a new anonymous range, copies the old
+bytes, unmaps the old range and returns the new guest address. `MREMAP_FIXED`
+and `MREMAP_DONTUNMAP` are rejected, and shared file VMAs are not growable.
+
+`statfs`/`fstatfs` fill the 120-byte guest `struct statfs` from the host,
+including type, block size/counts, inode counts, fsid, namelen, frsize and
+flags.
+
+```bash
+make MUSL_CC=/tmp/musl/bin/musl-gcc tests/sharedmap.elf tests/mremap.elf tests/statfs.elf
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/sharedmap.elf
+# sharedmap ok
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/mremap.elf
+# mremap ok
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/statfs.elf
+# statfs ok
+```
+
+`sharedmap` creates `/shared.txt`, writes through a shared mapping, calls
+`msync`, reopens the file and verifies the byte landed. `mremap` checks a
+`MAYMOVE` grow preserves the old contents. `statfs` compares path and fd
+results.
+
+## N3.0: minimal AArch64 backend
+
+`a64mini` is a separate experimental backend. It loads a static little-endian
+`ET_EXEC` AArch64 ELF into a private guest arena, builds a guest stack, and
+treats `svc #0` as Motoko's syscall boundary. It is not a musl/glibc launcher
+and it is not the product runtime.
+
+The first decoder slice covers `movz`/`movk`/`movn`, `adr`/`adrp`,
+`add`/`sub` immediate (including `sp`), register `mov`, `b`/`bl`/`b.cond`,
+`cbz`/`cbnz`, literal `ldr`, `stp`/`ldp`, `svc`, `ret` and `br`. The syscall
+entry implements `write`, `read`, `openat` (absolute guest paths only),
+`close`, `uname`, `getpid`, `brk`, `set_tid_address`, `set_robust_list` and
+`exit`/`exit_group`. `openat` normalizes `..` in the guest namespace, prefixes
+`MOTOKO_GUEST_ROOT`, and uses `realpath` to reject a target outside the root.
+
+```bash
+make a64hello a64cat
+# aarch64 hello from Motoko
+# a64mini: guest exited 0
+# hello from guest rootfs
+# a64mini: guest exited 0
+```
+
+`tests/a64_hello.S` is a hand-written `write`/`exit` program;
+`tests/a64_cat.S` opens `/hello.txt`, reads it and writes it to stdout;
+`tests/a64_deny.S` opens `/outside/passwd` and exits 0 only when the path gate
+rejects it. These prove the loader, decoder and path gate, not general AArch64
+program support.
+
 ## Current limits, on purpose
 
-- x86_64 host and x86_64 guest only; there is no aarch64 backend yet.
+- `mini` is x86_64-only. `a64mini` is a minimal experimental AArch64
+  interpreter for hand-written static ELFs; it cannot start musl/glibc yet and
+  has no Android integration.
 - the instruction decoder is still sparse. It covers the instructions reached
   by the current tests, not a full x86_64 ISA.
 - the guest image is still mapped RWX. W^X, a soft-MMU and per-guest VMA
@@ -253,13 +314,13 @@ gained byte/imm8 `cmp` forms (`0x38`, `0x3c`, `0x3d`) used by musl `strcmp`.
 - the path layer is a root-scoped prefix plus `realpath` hardening, not a VFS;
   there is still no inode table, mount table or full `openat2` resolve policy.
 - no process model, signals or PTY. There is a single guest cwd, not one per
-  process. `mmap` has private file snapshots but no shared mappings, writeback,
-  COW or enforced page permissions.
+  process. `mmap` has private snapshots and shared file mappings, but no COW,
+  page-cache model, anonymous shared mapping or enforced page permissions.
 - no Android integration. `mini` has only run on the build host; there is no
   device or emulator result to report, and none should be claimed.
 - the host `write`/`read` implementations stand in for the syscall layer; guest
   code still cannot call the host kernel itself.
 
-The next gate is N2.9: COW/writeback and enforced `mprotect`, then a small
-aarch64 interpreter check and Android integration. Android integration remains
-N5; none of these host results are device results.
+The next gate is N3.1: grow the AArch64 decoder/syscall set toward a static
+musl startup, then COW and enforced `mprotect`, then Android integration. Android integration remains N5; none of these host results are
+device results.

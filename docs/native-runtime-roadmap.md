@@ -214,6 +214,22 @@ cd native && make run
 - 不在 N1 就追求 JIT；先把解释器和 syscall 边界跑通。
 - 不删除 proot。原生运行时通过验收前，APK 仍以 proot 启动。
 
+### N2.9：共享文件映射、msync、mremap 与 statfs
+
+- `MAP_SHARED` 文件映射改为宿主 `mmap(MAP_SHARED)`，guest 写入直接落回文件；`msync` 转发宿主写回。匿名 `MAP_SHARED` 仍拒绝，因为还没有进程共享模型。
+- `MAP_PRIVATE` 文件映射保持快照，不是页缓存；没有 COW，也没有写回。
+- `mremap` 支持匿名/私有 VMA 的缩小与 `MREMAP_MAYMOVE` 增长：新分配、拷贝、解除旧 VMA、返回新 guest 地址；`MREMAP_FIXED`/`MREMAP_DONTUNMAP` 拒绝。
+- `statfs`/`fstatfs` 填 120 字节 guest `struct statfs`，包含类型、块大小/数量、inode、fsid、namelen、frsize、flags。
+- 验收：`tests/sharedmap.c`、`tests/mremap.c`、`tests/statfs.c` 在构建机 exit 0。`mprotect` 仍是记录式成功，不强制页权限。
+
+### N3.0：最小 aarch64 解释器
+
+- 新增 `native/a64mini.c`：加载静态 AArch64 `ET_EXEC`，私有 guest 映像与栈，`svc #0` 进入 Motoko syscall 入口。
+- 解码首批：`movz`/`movk`/`movn`、`adr`/`adrp`、`add`/`sub` imm（含 `sp`）、寄存器 `mov`、`b`/`bl`/`b.cond`、`cbz`/`cbnz`、字面量 `ldr`、`stp`/`ldp`、`svc`、`ret`、`br`。
+- syscall：`write`、`read`、`openat`（仅绝对 guest 路径）、`close`、`uname`、`getpid`、`brk`、`set_tid_address`、`set_robust_list`、`exit`/`exit_group`。
+- `openat` 折叠 `..`、加 root 前缀，并用 `realpath` 拒绝 root 外目标；仍不是完整 aarch64 用户态。
+- 验收：`tests/a64_hello.S` 输出 `aarch64 hello from Motoko`；`tests/a64_cat.S` 读取 `/hello.txt` 并打印。两者均为手写汇编，不是 musl/glibc 启动。
+
 ## 5. 下一步
 
-N1/N1.5/N2.2/N2.5/N2.6/N2.7/N2.8 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N2.9：COW/回写、强制 `mprotect`，以及同一套路径层在 aarch64 上的最小解释器验证；不同时接 Android。
+N1/N1.5/N2.2/N2.5/N2.6/N2.7/N2.8/N2.9 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N3.1：把 aarch64 解码/syscall 推进到静态 musl 启动，再做 COW 与强制 `mprotect`；不同时接 Android。

@@ -7,6 +7,9 @@ all: mini tests/hello.elf tests/argv.elf tests/argv_str.elf
 mini: mini.c
 	$(CC) $(CFLAGS) -o $@ $<
 
+a64mini: a64mini.c
+	$(CC) $(CFLAGS) -o $@ $<
+
 tests/hello.elf: tests/hello.S
 	$(CC) -nostdlib -static -no-pie -o $@ $<
 
@@ -99,8 +102,26 @@ openat2: tests/openat2.elf
 misc: tests/misc.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/misc.elf
 
+tests/statfs.elf: tests/statfs.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
+tests/sharedmap.elf: tests/sharedmap.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
+tests/mremap.elf: tests/mremap.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
 mmapfile: tests/mmapfile.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/mmapfile.elf
+
+statfs: tests/statfs.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/statfs.elf
+
+sharedmap: tests/sharedmap.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/sharedmap.elf
+
+mremap: tests/mremap.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/mremap.elf
 
 statx: tests/statx.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/statx.elf
@@ -114,7 +135,25 @@ fsops: tests/fsops.elf
 linkops: tests/linkops.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/linkops.elf
 
-clean:
-	rm -f mini tests/*.elf
+tests/a64_hello.elf: tests/a64_hello.S
+	aarch64-linux-gnu-gcc -nostdlib -static -no-pie -o $@ $<
 
-.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statx pipe fsops linkops clean
+tests/a64_cat.elf: tests/a64_cat.S
+	aarch64-linux-gnu-gcc -nostdlib -static -no-pie -o $@ $<
+
+a64hello: a64mini tests/a64_hello.elf
+	./a64mini tests/a64_hello.elf
+
+a64cat: a64mini tests/a64_cat.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./a64mini tests/a64_cat.elf
+
+tests/a64_deny.elf: tests/a64_deny.S
+	aarch64-linux-gnu-gcc -nostdlib -static -no-pie -o $@ $<
+
+a64deny: a64mini tests/a64_deny.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./a64mini tests/a64_deny.elf
+
+clean:
+	rm -f mini a64mini tests/*.elf
+
+.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statfs sharedmap mremap statx pipe fsops linkops a64hello a64cat a64deny clean

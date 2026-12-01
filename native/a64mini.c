@@ -1,0 +1,424 @@
+/*
+ * Motoko native prototype N3.0: experimental AArch64 interpreter.
+ *
+ * This is a separate build-host lab backend. It loads a static ET_EXEC
+ * AArch64 ELF, keeps guest addresses in a private arena, and dispatches
+ * SVC instructions through Motoko's syscall entry. It is not a product
+ * runtime and it is not Android-verified.
+ */
+#define _GNU_SOURCE
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+#define IMAGE_LIMIT (64ULL << 20)
+#define STACK_SIZE  (1ULL << 20)
+
+typedef struct {
+    uint64_t x[31];
+    uint64_t sp, pc;
+    uint32_t nzcv;
+    uint8_t *image;
+    uint64_t image_base, image_size;
+    uint8_t *stack;
+    uint64_t stack_base;
+    int exited;
+    int exit_code;
+} a64cpu;
+
+static void die(const char *msg) {
+    fprintf(stderr, "a64mini: %s\n", msg);
+    exit(2);
+}
+
+static uint8_t *guest_ptr(a64cpu *c, uint64_t va, uint64_t len) {
+    if (va >= c->image_base && va + len >= va && va + len <= c->image_base + c->image_size)
+        return c->image + (va - c->image_base);
+    if (va >= c->stack_base && va + len >= va && va + len <= c->stack_base + STACK_SIZE)
+        return c->stack + (va - c->stack_base);
+    return NULL;
+}
+
+static uint32_t fetch32(a64cpu *c, uint64_t va) {
+    uint8_t *p = guest_ptr(c, va, 4);
+    if (!p) die("fetch outside guest image");
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static uint64_t fetch64(a64cpu *c, uint64_t va) {
+    uint8_t *p = guest_ptr(c, va, 8);
+    if (!p) die("load outside guest image");
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+static void store64(a64cpu *c, uint64_t va, uint64_t v) {
+    uint8_t *p = guest_ptr(c, va, 8);
+    if (!p) die("store outside guest image");
+    memcpy(p, &v, 8);
+}
+
+static int guest_str(a64cpu *c, uint64_t va, char *out, size_t cap) {
+    for (size_t i = 0; i < cap; i++) {
+        uint8_t *p = guest_ptr(c, va + i, 1);
+        if (!p) return -1;
+        out[i] = (char)*p;
+        if (!out[i]) return 0;
+    }
+    return -1;
+}
+
+static int under_root(const char *root, const char *path) {
+    size_t n = strlen(root);
+    return strncmp(path, root, n) == 0 && (path[n] == '/' || path[n] == 0);
+}
+
+/* Normalize an absolute guest path and resolve it under MOTOKO_GUEST_ROOT. */
+static int guest_path_host(const char *guest, char *out, size_t cap, int follow) {
+    const char *root = getenv("MOTOKO_GUEST_ROOT");
+    if (!root) root = "/tmp/motoko-guest-root";
+    if (guest[0] != '/') return -ENOENT;
+    char norm[PATH_MAX];
+    size_t used = 0;
+    norm[used++] = '/';
+    const char *p = guest;
+    while (*p) {
+        while (*p == '/') p++;
+        const char *q = p;
+        while (*q && *q != '/') q++;
+        size_t n = (size_t)(q - p);
+        if (n == 0) break;
+        if (n == 1 && p[0] == '.') { p = q; continue; }
+        if (n == 2 && p[0] == '.' && p[1] == '.') {
+            if (used > 1) {
+                if (norm[used - 1] == '/') used--;
+                while (used > 1 && norm[used - 1] != '/') used--;
+            }
+            p = q; continue;
+        }
+        if (used > 1 && norm[used - 1] != '/') norm[used++] = '/';
+        if (used + n >= sizeof(norm)) return -ENAMETOOLONG;
+        memcpy(norm + used, p, n); used += n;
+        p = q;
+    }
+    if (used == 0) norm[used++] = '/';
+    norm[used] = 0;
+    char host[PATH_MAX];
+    if (snprintf(host, sizeof(host), "%s%s", root, norm) >= (int)sizeof(host)) return -ENAMETOOLONG;
+    char real[PATH_MAX];
+    if (realpath(host, real) != NULL) {
+        if (!under_root(root, real)) return -EACCES;
+        if (strlen(real) >= cap) return -ENAMETOOLONG;
+        strcpy(out, real);
+        return 0;
+    }
+    if (follow) { /* target does not exist: verify the parent */
+        char parent[PATH_MAX];
+        snprintf(parent, sizeof(parent), "%s", host);
+        char *slash = strrchr(parent, '/');
+        if (!slash || slash == parent) snprintf(parent, sizeof(parent), "%s", root);
+        else *slash = 0;
+        if (realpath(parent, real) == NULL || !under_root(root, real)) return -EACCES;
+        if (strlen(host) >= cap) return -ENAMETOOLONG;
+        strcpy(out, host);
+        return 0;
+    }
+    return -ENOENT;
+}
+
+static uint64_t sx(uint64_t v, int bits) {
+    uint64_t m = 1ULL << (bits - 1);
+    v &= (bits == 64) ? ~0ULL : ((1ULL << bits) - 1);
+    return (v ^ m) - m;
+}
+
+static int load_elf(a64cpu *c, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror("open elf"); return -1; }
+    Elf64_Ehdr eh;
+    if (fread(&eh, sizeof(eh), 1, f) != 1) { fclose(f); return -1; }
+    if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != ELFCLASS64 ||
+        eh.e_ident[EI_DATA] != ELFDATA2LSB || eh.e_type != ET_EXEC ||
+        eh.e_machine != EM_AARCH64) {
+        fprintf(stderr, "a64mini: expected a static little-endian ET_EXEC AArch64 ELF\n");
+        fclose(f); return -1;
+    }
+    uint64_t lo = UINT64_MAX, hi = 0;
+    Elf64_Phdr ph;
+    for (int i = 0; i < eh.e_phnum; i++) {
+        if (fseek(f, (long)(eh.e_phoff + (uint64_t)i * eh.e_phentsize), SEEK_SET) != 0 ||
+            fread(&ph, sizeof(ph), 1, f) != 1) { fclose(f); return -1; }
+        if (ph.p_type != PT_LOAD || ph.p_memsz == 0) continue;
+        if (ph.p_vaddr < lo) lo = ph.p_vaddr;
+        if (ph.p_vaddr + ph.p_memsz > hi) hi = ph.p_vaddr + ph.p_memsz;
+    }
+    fclose(f);
+    if (lo == UINT64_MAX || hi <= lo || hi - lo > IMAGE_LIMIT) {
+        fprintf(stderr, "a64mini: bad load range\n"); return -1;
+    }
+    c->image_base = lo & ~0xfffULL;
+    c->image_size = (hi - c->image_base + 0xfffULL) & ~0xfffULL;
+    c->image = mmap(NULL, c->image_size, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (c->image == MAP_FAILED) { perror("mmap image"); return -1; }
+    memset(c->image, 0, c->image_size);
+
+    f = fopen(path, "rb");
+    if (!f) { perror("reopen elf"); return -1; }
+    for (int i = 0; i < eh.e_phnum; i++) {
+        if (fseek(f, (long)(eh.e_phoff + (uint64_t)i * eh.e_phentsize), SEEK_SET) != 0 ||
+            fread(&ph, sizeof(ph), 1, f) != 1) { fclose(f); return -1; }
+        if (ph.p_type != PT_LOAD || ph.p_filesz == 0) continue;
+        if (ph.p_filesz > ph.p_memsz) { fclose(f); return -1; }
+        uint8_t *dst = c->image + (ph.p_vaddr - c->image_base);
+        if (fseek(f, (long)ph.p_offset, SEEK_SET) != 0 || fread(dst, 1, ph.p_filesz, f) != ph.p_filesz) {
+            fclose(f); return -1;
+        }
+    }
+    fclose(f);
+    c->pc = eh.e_entry;
+    c->stack = mmap(NULL, STACK_SIZE, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (c->stack == MAP_FAILED) { perror("mmap stack"); return -1; }
+    c->stack_base = 0x00007fffff000000ULL;
+    c->sp = c->stack_base + STACK_SIZE - 16;
+    return 0;
+}
+
+static int guest_write(a64cpu *c, int fd, uint64_t va, uint64_t len) {
+    uint8_t *p = guest_ptr(c, va, len);
+    if (!p) return -EFAULT;
+    ssize_t n = write(fd, p, (size_t)len);
+    return n < 0 ? -errno : (int)n;
+}
+
+static int guest_read(a64cpu *c, int fd, uint64_t va, uint64_t len) {
+    uint8_t *p = guest_ptr(c, va, len);
+    if (!p) return -EFAULT;
+    ssize_t n = read(fd, p, (size_t)len);
+    return n < 0 ? -errno : (int)n;
+}
+
+static int do_syscall(a64cpu *c) {
+    uint64_t nr = c->x[8];
+    switch (nr) {
+    case 64: c->x[0] = (uint64_t)guest_write(c, (int)c->x[0], c->x[1], c->x[2]); return 0; /* write */
+    case 63: c->x[0] = (uint64_t)guest_read(c, (int)c->x[0], c->x[1], c->x[2]); return 0;  /* read */
+    case 56: { /* openat */
+        char gp[PATH_MAX], hp[PATH_MAX];
+        if (guest_str(c, c->x[1], gp, sizeof(gp)) != 0) { c->x[0] = (uint64_t)-EFAULT; return 0; }
+        int e = guest_path_host(gp, hp, sizeof(hp), 1);
+        if (e != 0) { c->x[0] = (uint64_t)e; return 0; }
+        int fd = openat(AT_FDCWD, hp, (int)c->x[2], (mode_t)c->x[3]);
+        c->x[0] = fd < 0 ? (uint64_t)-errno : (uint64_t)fd;
+        return 0;
+    }
+    case 57: { int r = close((int)c->x[0]); c->x[0] = r < 0 ? (uint64_t)-errno : 0; return 0; }
+    case 93: case 94: c->exit_code = (int)c->x[0]; c->exited = 1; return 0;
+    case 172: c->x[0] = 1; return 0; /* getpid */
+    case 214: c->x[0] = 0; return 0; /* brk stub */
+    case 96: { /* set_tid_address */
+        c->x[0] = 1; return 0;
+    }
+    case 99: c->x[0] = 0; return 0; /* set_robust_list */
+    case 160: { /* uname */
+        struct utsname u;
+        if (uname(&u) != 0) { c->x[0] = (uint64_t)-errno; return 0; }
+        uint8_t *p = guest_ptr(c, c->x[0], 390);
+        if (!p) { c->x[0] = (uint64_t)-EFAULT; return 0; }
+        memset(p, 0, 390);
+        memcpy(p + 0, u.sysname, sizeof(u.sysname));
+        memcpy(p + 65, u.nodename, sizeof(u.nodename));
+        memcpy(p + 130, u.release, sizeof(u.release));
+        memcpy(p + 195, u.version, sizeof(u.version));
+        memcpy(p + 260, u.machine, sizeof(u.machine));
+        c->x[0] = 0; return 0;
+    }
+    default:
+        fprintf(stderr, "a64mini: unimplemented syscall %" PRIu64 "\n", nr);
+        c->x[0] = (uint64_t)-ENOSYS;
+        return 0;
+    }
+}
+
+static int condition(a64cpu *c, uint32_t cond) {
+    int n = (c->nzcv >> 31) & 1, z = (c->nzcv >> 30) & 1;
+    int cy = (c->nzcv >> 29) & 1, v = (c->nzcv >> 28) & 1;
+    switch (cond & 15) {
+    case 0: return z;
+    case 1: return !z;
+    case 2: return cy;
+    case 3: return !cy;
+    case 4: return n;
+    case 5: return !n;
+    case 6: return v;
+    case 7: return !v;
+    case 8: return cy && !z;
+    case 9: return !cy || z;
+    case 10: return n == v;
+    case 11: return n != v;
+    case 12: return !z && n == v;
+    case 13: return z || n != v;
+    case 14: return 1;
+    default: return 0;
+    }
+}
+
+static void set_sub_flags(a64cpu *c, uint64_t a, uint64_t b, uint64_t r, int is64) {
+    int bits = is64 ? 64 : 32;
+    uint64_t sign = 1ULL << (bits - 1);
+    uint64_t mask = is64 ? ~0ULL : 0xffffffffULL;
+    int n = (r & sign) != 0;
+    int z = (r & mask) == 0;
+    int cy = a >= b;
+    uint64_t sa = a & sign, sb = b & sign, sr = r & sign;
+    int v = ((sa != sb) && (sr != sa));
+    c->nzcv = (uint32_t)((n << 31) | (z << 30) | (cy << 29) | (v << 28));
+}
+
+static int step(a64cpu *c) {
+    uint64_t pc = c->pc;
+    uint32_t insn = fetch32(c, pc);
+    c->pc = pc + 4;
+
+    if (insn == 0xd4000001) { return do_syscall(c); } /* svc #0 */
+    if (insn == 0xd503201f) return 0;                  /* nop */
+    if (insn == 0xd65f03c0) { c->pc = c->x[30]; return 0; } /* ret */
+    if ((insn & 0xfffffc1fU) == 0xd65f0000U) { c->pc = c->x[(insn >> 5) & 31]; return 0; }
+    if ((insn & 0xfffffc1fU) == 0xd61f0000U) { c->pc = c->x[(insn >> 5) & 31]; return 0; }
+
+    if ((insn & 0xff000000U) == 0x14000000U || (insn & 0xff000000U) == 0x94000000U) {
+        uint64_t off = sx((insn & 0x03ffffffU) << 2, 28);
+        if ((insn & 0xff000000U) == 0x94000000U) c->x[30] = c->pc;
+        c->pc = pc + off;
+        return 0;
+    }
+    if ((insn & 0xff000000U) == 0x54000000U) { /* b.cond */
+        uint64_t off = sx(((insn >> 5) & 0x7ffffU) << 2, 21);
+        if (condition(c, insn & 0xf)) c->pc = pc + off;
+        return 0;
+    }
+    if ((insn & 0x7e000000U) == 0x34000000U) { /* cbz/cbnz 32/64 */
+        int sf = (insn >> 31) & 1;
+        int nz = (insn >> 24) & 1;
+        uint64_t v = c->x[insn & 31];
+        if (!sf) v &= 0xffffffffULL;
+        uint64_t off = sx(((insn >> 5) & 0x7ffffU) << 2, 21);
+        if ((v == 0) != nz) c->pc = pc + off;
+        return 0;
+    }
+
+    if ((insn & 0xff800000U) == 0xd2800000U || (insn & 0x7f800000U) == 0x52800000U) { /* movz */
+        int sf = (insn >> 31) & 1;
+        uint64_t v = (uint64_t)((insn >> 5) & 0xffff) << (((insn >> 21) & 3) * 16);
+        c->x[insn & 31] = sf ? v : (uint32_t)v;
+        return 0;
+    }
+    if ((insn & 0xff800000U) == 0xf2800000U || (insn & 0x7f800000U) == 0x72800000U) { /* movk */
+        int sf = (insn >> 31) & 1;
+        int sh = ((insn >> 21) & 3) * 16;
+        uint64_t old = c->x[insn & 31];
+        if (!sf) old &= 0xffffffffULL;
+        uint64_t v = (old & ~(0xffffULL << sh)) | ((uint64_t)((insn >> 5) & 0xffff) << sh);
+        c->x[insn & 31] = sf ? v : (uint32_t)v;
+        return 0;
+    }
+    if ((insn & 0xff800000U) == 0x92800000U || (insn & 0x7f800000U) == 0x12800000U) { /* movn */
+        int sf = (insn >> 31) & 1;
+        uint64_t v = ~((uint64_t)((insn >> 5) & 0xffff) << (((insn >> 21) & 3) * 16));
+        c->x[insn & 31] = sf ? v : (uint32_t)v;
+        return 0;
+    }
+    if ((insn & 0x1f000000U) == 0x10000000U) { /* adr/adrp */
+        int adrp = (insn >> 31) & 1;
+        uint64_t imm = ((uint64_t)((insn >> 5) & 0x7ffff) << 2) | ((insn >> 29) & 3);
+        imm = sx(imm, 21);
+        uint64_t v = adrp ? ((pc & ~0xfffULL) + (imm << 12)) : (pc + imm);
+        c->x[insn & 31] = v;
+        return 0;
+    }
+    if ((insn & 0x1f000000U) == 0x11000000U) { /* add/sub imm */
+        int sf = (insn >> 31) & 1;
+        int sub = (insn >> 30) & 1;
+        int setflags = (insn >> 29) & 1;
+        uint64_t imm = (uint64_t)((insn >> 10) & 0xfff);
+        if ((insn >> 22) & 1) imm <<= 12;
+        int rn = (insn >> 5) & 31, rd = insn & 31;
+        uint64_t a = (rn == 31) ? c->sp : c->x[rn];
+        if (!sf) a &= 0xffffffffULL;
+        uint64_t b = imm;
+        uint64_t r = sub ? a - b : a + b;
+        if (!sf) r &= 0xffffffffULL;
+        if (setflags) set_sub_flags(c, a, sub ? b : (~b + 1), r, sf);
+        if (rd == 31) {
+            if (!setflags) c->sp = r;
+        } else {
+            c->x[rd] = r;
+        }
+        return 0;
+    }
+    if ((insn & 0xffe0ffe0U) == 0xaa0003e0U || (insn & 0x7fe0ffe0U) == 0x2a0003e0U) { /* mov reg */
+        int sf = (insn >> 31) & 1;
+        uint64_t v = c->x[(insn >> 16) & 31];
+        c->x[insn & 31] = sf ? v : (uint32_t)v;
+        return 0;
+    }
+    if ((insn & 0xff000000U) == 0x58000000U || (insn & 0xff000000U) == 0x18000000U) { /* ldr literal */
+        uint64_t off = sx(((insn >> 5) & 0x7ffff) << 2, 21);
+        uint64_t addr = pc + off;
+        int sf = (insn >> 31) & 1;
+        c->x[insn & 31] = sf ? fetch64(c, addr) : (uint32_t)fetch32(c, addr);
+        return 0;
+    }
+    if ((insn & 0xffc00000U) == 0xa9000000U || (insn & 0xffc00000U) == 0xa8000000U) { /* stp/ldp */
+        int load = (insn >> 22) & 1;
+        int mode = (insn >> 23) & 3; /* 01 post, 10 offset, 11 pre */
+        int64_t imm = sx((insn >> 15) & 0x7f, 7) * 8;
+        uint64_t base = c->x[(insn >> 5) & 31];
+        uint64_t addr = base;
+        if (mode == 3) addr += (uint64_t)imm;
+        uint64_t rt = c->x[insn & 31], rt2 = c->x[(insn >> 10) & 31];
+        if (load) {
+            rt = fetch64(c, addr);
+            rt2 = fetch64(c, addr + 8);
+        } else {
+            store64(c, addr, rt);
+            store64(c, addr + 8, rt2);
+        }
+        if (mode == 1) addr = base - (uint64_t)imm;
+        else if (mode == 3) addr = base + (uint64_t)imm;
+        else addr = base;
+        if (load) { c->x[insn & 31] = rt; c->x[(insn >> 10) & 31] = rt2; }
+        if (mode != 2) c->x[(insn >> 5) & 31] = addr;
+        return 0;
+    }
+
+    fprintf(stderr, "a64mini: unimplemented instruction %08x at %" PRIx64 "\n", insn, pc);
+    return 127;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) { fprintf(stderr, "usage: %s <aarch64-elf> [args...]\n", argv[0]); return 2; }
+    a64cpu c;
+    memset(&c, 0, sizeof(c));
+    if (load_elf(&c, argv[1]) != 0) return 2;
+    while (!c.exited) {
+        int r = step(&c);
+        if (r != 0) return r == 127 ? 2 : 0;
+    }
+    printf("a64mini: guest exited %d\n", c.exit_code);
+    return c.exit_code;
+}
