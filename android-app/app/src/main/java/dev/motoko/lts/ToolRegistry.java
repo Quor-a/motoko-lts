@@ -32,7 +32,7 @@ public final class ToolRegistry {
         if (r != null) r.cancel();
     }
     public static final String[] NAMES = {
-            "terminal_exec", "shizuku_exec", "screenshot", "wireless_adb",
+            "terminal_exec", "shizuku_exec", "android_api", "screenshot", "wireless_adb",
             "read_file", "write_file", "list_dir", "send_file", "web_fetch", "remember"
     };
 
@@ -50,6 +50,7 @@ public final class ToolRegistry {
         switch (name) {
             case "terminal_exec": return "终端·Motoko";
             case "shizuku_exec": return "Shizuku";
+            case "android_api": return "Android·宿主";
             case "screenshot": return "屏幕截图";
             case "wireless_adb": return "无线调试";
             case "read_file": return "读取文件";
@@ -68,6 +69,9 @@ public final class ToolRegistry {
                 "command", "string", "要执行的 Motoko shell 命令"));
         tools.put(fn("shizuku_exec", "通过 Shizuku 的 Android shell UID 执行宿主命令，拥有高于普通应用的权限。仅用于 Android 系统操作、/data、系统设置、截图；不是 Motoko 终端。",
                 "command", "string", "要执行的 shell 命令"));
+        tools.put(fn("android_api", "直接调用 Android 宿主 API（不经过 proot/Shizuku）：info、battery、display、packages、setting、storage、network、power、user、vibrate。只读优先；写 setting 需要对应权限，失败会明确返回。",
+                "action", "string", "info / battery / display / packages / setting / storage / network / power / user / vibrate",
+                "query", "string", "可选：setting 用 system:key 或 secure:key[=value]；packages 用过滤词；vibrate 用毫秒"));
         tools.put(fn("screenshot", "截取当前屏幕，返回一张 PNG 图片附件，可直接查看。无需参数。",
                 null, null, null));
         tools.put(fn("wireless_adb", "管理无线 ADB 调试：status / enable / disable。Android 11+ 才支持无线调试开关。",
@@ -124,6 +128,7 @@ public final class ToolRegistry {
             switch (name == null ? "" : name) {
                 case "terminal_exec": return terminal(ctx, args.optString("command", ""), false);
                 case "shizuku_exec": return terminal(ctx, args.optString("command", ""), true);
+                case "android_api": return new Result(HostApi.call(ctx, args.optString("action", "info"), args.optString("query", "")));
                 case "screenshot": return screenshot(ctx);
                 case "wireless_adb": return wireless(ctx, args.optString("action", "status"));
                 case "read_file": return read(ctx, args.optString("path", ""));
