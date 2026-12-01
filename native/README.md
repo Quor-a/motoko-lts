@@ -417,6 +417,21 @@ This is still a narrow smoke: `printf` format conversion currently emits a
 literal format, old `brk`-backed `malloc` returns null, threads, signals and
 most SIMD are not complete.
 
+## Dynamic PIE loader, working branch
+
+`wip/dynamic-loader` adds `PT_INTERP` / `ET_DYN` loading to the x86_64 engine.
+It maps `/lib/ld-musl-x86_64.so.1` at `0x70000000`, passes `AT_BASE`,
+`AT_PHDR`, `AT_ENTRY` and `AT_PHNUM`, and runs the interpreter entry. With the
+decoder fixes in `353d0e7`, the rootfs `busybox` reaches its applet dispatcher:
+
+    MOTOKO_GUEST_ROOT=/tmp/rfs-full ./native/mini /tmp/rfs-full/bin/busybox echo hello
+    hello
+
+`echo`, `true` and `false` work. `cat` / `id` currently reach the applet but
+fail before `open` with `applet: (null)`; that is an argv/getopt issue in the
+dynamic startup path, not a syscall result. This branch is not merged to
+`main` and is not in the APK.
+
 ## Current limits, on purpose
 
 - `mini` is x86_64-only. `a64mini` is a minimal experimental AArch64
