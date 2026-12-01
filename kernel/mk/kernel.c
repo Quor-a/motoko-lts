@@ -841,6 +841,10 @@ int mk_syscall(cpu *c) {
                 int gfd = (int)reg(c, 8);
                 uint64_t off = reg(c, 9);
                 (void)addr;
+                if (getenv("MK_MMAP_DEBUG"))
+                    fprintf(stderr, "mk mmap addr=%llx len=%llx prot=%x flags=%x fd=%lld off=%llx map_top=%llx\n",
+                            (unsigned long long)addr, (unsigned long long)len, prot, flags,
+                            (long long)gfd, (unsigned long long)off, (unsigned long long)c->map_top);
                 if (len == 0) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
                 if (flags & MAP_FIXED) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
                 int shared = !!(flags & MAP_SHARED);
