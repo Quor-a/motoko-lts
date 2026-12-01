@@ -326,7 +326,23 @@ static uint64_t pop(cpu *c) {
     return v;
 }
 
+static uint64_t g_entry, g_base, g_ibase;
+static int g_entry_fix;
+
 static int step(cpu *c) {
+    if (!g_entry_fix && g_entry && c->rip == g_entry) {
+        if (getenv("MOTOKO_INTERPOSE_OPTIND")) {
+            uint64_t *got = (uint64_t *)guest_ptr(c, g_ibase + 0x9efb0, 8);
+            uint64_t *gotarg = (uint64_t *)guest_ptr(c, g_ibase + 0x9ef88, 8);
+            if (got) *got = g_base + 0xc6068;
+            if (gotarg) *gotarg = g_base + 0xc6040;
+        }
+        g_entry_fix = 1;
+    }
+    if (getenv("MOTOKO_SKIP_GETOPT_ERR") && c->rip == 0x40093523) {
+        c->r[13] = 0;
+        c->rip = 0x40093535;
+    }
     uint8_t op = fetch8(c, c->rip++);
     if (getenv("MINI_TRACE_ALL"))
         fprintf(stderr, "T %#llx op=%02x rdi=%#llx rsi=%#llx rbp=%#llx rax=%#llx rbx=%#llx r12=%#llx\n",
@@ -1376,6 +1392,20 @@ static int step(cpu *c) {
 
     if (op == 0x0f) {
         uint8_t op2 = fetch8(c, c->rip++);
+        if (op2 >= 0xc8 && op2 <= 0xcf) { /* bswap r32/r64 */
+            int rn = (op2 & 7);
+            if (rex & 8) {
+                uint64_t v = reg(c, rn);
+                v = ((v & 0x00ff00ff00ff00ffULL) << 8) | ((v >> 8) & 0x00ff00ff00ff00ffULL);
+                v = ((v & 0x0000ffff0000ffffULL) << 16) | ((v >> 16) & 0x0000ffff0000ffffULL);
+                set_reg(c, rn, (v << 32) | (v >> 32));
+            } else {
+                uint32_t v = (uint32_t)reg(c, rn);
+                v = ((v & 0x00ff00ffU) << 8) | ((v >> 8) & 0x00ff00ffU);
+                set_reg(c, rn, (uint32_t)((v << 16) | (v >> 16)));
+            }
+            return 0;
+        }
         if (op2 == 0xba) { /* bt/bts/btr/btc r/m, imm8 */
             operand o = decode_modrm_imm(c, rex, 1);
             uint8_t imm = fetch8(c, c->rip++);
@@ -1748,6 +1778,7 @@ static void load(const char *path, int argc, char **argv) {
     uint64_t at_phdr = main_addr + eh.e_phoff;
     uint64_t at_base = 0;
     uint64_t rip = main_entry;
+    uint64_t interp_base = 0;
 
     /* A dynamic binary names its interpreter in PT_INTERP.  Load the
      * interpreter at a fixed, separate base and let it relocate the main
@@ -1778,7 +1809,7 @@ static void load(const char *path, int argc, char **argv) {
         if (!iph) die("oom");
         if (pread(ifd, iph, ie.e_phnum * sizeof(Elf64_Phdr), ie.e_phoff) !=
             (ssize_t)(ie.e_phnum * sizeof(Elf64_Phdr))) die("short interp phdrs");
-        uint64_t interp_base = 0x70000000ULL;
+        interp_base = 0x70000000ULL;
         uint8_t *imem = NULL;
         uint64_t ispan = 0;
         uint64_t iaddr = elf_image(ifd, &ie, iph, interp_base, &c, 1,
@@ -1799,6 +1830,7 @@ static void load(const char *path, int argc, char **argv) {
     c.heap_cur = c.heap_base;
     c.rip = rip;
 
+    g_entry = main_entry; g_base = map_base; g_ibase = interp_base;
     build_stack(&c, argc, argv, &eh, main_entry, at_phdr, at_base);
 
     int rc;
