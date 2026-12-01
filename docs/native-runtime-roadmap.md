@@ -230,6 +230,14 @@ cd native && make run
 - `openat` 折叠 `..`、加 root 前缀，并用 `realpath` 拒绝 root 外目标；仍不是完整 aarch64 用户态。
 - 验收：`tests/a64_hello.S` 输出 `aarch64 hello from Motoko`；`tests/a64_cat.S` 读取 `/hello.txt` 并打印。两者均为手写汇编，不是 musl/glibc 启动。
 
+### N3.1：aarch64 静态 musl 启动 smoke
+
+- 加载器构造 Linux 初始栈：`argc=1`、`argv[0..1]=NULL`、`envp[0]=NULL`。
+- 解码补 `csel`/`csinc`、`sbfm`/`ubfm` 位移别名、`madd`/`mul`、`ccmp`、`tpidr_el0` 的 `mrs`/`msr`、`blr`、寄存器偏移 `ldr`/`str`，以及 musl `memset` 用到的 NEON 子集（`dup`、`mov xD,vN.d[0]`、`str q`、`stur q`、`stp/ldp q`）。
+- syscall 继续是 `write`/`read`/`openat`/`close`/`exit` 等；`openat` 走 root 前缀 + `realpath`。
+- 验收：`tests/a64_hello_musl.c` 输出 `aarch64 musl hello`；`tests/a64_musl_cat.c` 读取 `/hello.txt` 并打印。均为构建机、静态 musl、窄路径，不是通用 libc。
+- 明确缺口：`mmap`/堆、线程、信号、stdio 和大部分 SIMD 尚未实现。
+
 ## 5. 下一步
 
-N1/N1.5/N2.2/N2.5/N2.6/N2.7/N2.8/N2.9 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N3.1：把 aarch64 解码/syscall 推进到静态 musl 启动，再做 COW 与强制 `mprotect`；不同时接 Android。
+N1/N1.5/N2.2/N2.5/N2.6/N2.7/N2.8/N2.9 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N3.2：把 aarch64 推进到 `mmap`/堆和一个真正的静态 musl 程序，再做 COW 与强制 `mprotect`；不同时接 Android。

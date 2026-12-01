@@ -303,11 +303,35 @@ rejects it. `tests/a64_ops.S` exercises stack-pointer arithmetic, `ldr`/`str`
 immediate, bitmask `and`, extended `add` and `cmp`/`b.ne`. These prove the
 loader, decoder and path gate, not general AArch64 program support.
 
+## N3.1: static musl startup on AArch64
+
+A static musl `main` can now reach `write` and exit. The loader builds a
+Linux-shaped initial stack (`argc=1`, `argv[0]=NULL`, `argv[1]=NULL`,
+`envp[0]=NULL`), and the decoder gained the pieces musl startup and `memset` hit:
+`csel`/`csinc`, `sbfm`/`ubfm` shift aliases, `madd`/`mul`, `ccmp`,
+`tpidr_el0` `mrs`/`msr`, `blr`, register-offset `ldr`/`str`, and a small NEON
+subset (`dup`, `mov xD,vN.d[0]`, `str q`, `stur q`, `stp/ldp q`).
+
+```bash
+# build-host only; needs a static AArch64 musl toolchain
+make A64_MUSL_CC=/tmp/musl-a64/bin/musl-gcc a64musl a64muslcat
+# aarch64 musl hello
+# a64mini: guest exited 0
+# hello from guest rootfs
+# a64mini: guest exited 0
+```
+
+`tests/a64_hello_musl.c` checks libc startup plus `write`; `tests/a64_musl_cat.c`
+checks static musl `open`/`read`/`write`/`close` through the guest path gate. This
+is a narrow smoke, not general libc support: `mmap`, heap allocation, threads,
+signals, `stdio` and most of musl's SIMD paths are still absent.
+
 ## Current limits, on purpose
 
 - `mini` is x86_64-only. `a64mini` is a minimal experimental AArch64
-  interpreter for hand-written static ELFs; it cannot start musl/glibc yet and
-  has no Android integration.
+  interpreter; it starts hand-written static ELFs and a narrow static-musl
+  `write`/`open`/`read` path, but not general musl/glibc, and has no Android
+  integration.
 - the instruction decoder is still sparse. It covers the instructions reached
   by the current tests, not a full x86_64 ISA.
 - the guest image is still mapped RWX. W^X, a soft-MMU and per-guest VMA
@@ -322,6 +346,7 @@ loader, decoder and path gate, not general AArch64 program support.
 - the host `write`/`read` implementations stand in for the syscall layer; guest
   code still cannot call the host kernel itself.
 
-The next gate is N3.1: grow the AArch64 decoder/syscall set toward a static
-musl startup, then COW and enforced `mprotect`, then Android integration. Android integration remains N5; none of these host results are
+The next gate is N3.2: grow the AArch64 syscall/decoder set toward mmap/heap
+and a real static musl program, then COW and enforced `mprotect`, then Android
+integration. Android integration remains N5; none of these host results are
 device results.

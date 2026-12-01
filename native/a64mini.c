@@ -1,5 +1,5 @@
 /*
- * Motoko native prototype N3.0: experimental AArch64 interpreter.
+ * Motoko native prototype N3.1: experimental AArch64 interpreter.
  *
  * This is a separate build-host lab backend. It loads a static ET_EXEC
  * AArch64 ELF, keeps guest addresses in a private arena, and dispatches
@@ -28,6 +28,8 @@ typedef struct {
     uint64_t x[31];
     uint64_t sp, pc;
     uint32_t nzcv;
+    uint8_t v[32][16];
+    uint64_t tpidr;
     uint8_t *image;
     uint64_t image_base, image_size;
     uint8_t *stack;
@@ -194,7 +196,14 @@ static int load_elf(a64cpu *c, const char *path) {
                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (c->stack == MAP_FAILED) { perror("mmap stack"); return -1; }
     c->stack_base = 0x00007fffff000000ULL;
-    c->sp = c->stack_base + STACK_SIZE - 16;
+    c->sp = c->stack_base + STACK_SIZE - 64;
+    memset(c->stack, 0, STACK_SIZE);
+    /* Linux-shaped initial stack: argc=1, argv[0]=NULL, argv[1]=NULL, envp[0]=NULL. */
+    uint64_t *st = (uint64_t *)(c->stack + STACK_SIZE - 64);
+    st[0] = 1;
+    st[1] = 0;
+    st[2] = 0;
+    st[3] = 0;
     return 0;
 }
 
@@ -316,13 +325,105 @@ static void set_sub_flags(a64cpu *c, uint64_t a, uint64_t b, uint64_t r, int is6
 static int step(a64cpu *c) {
     uint64_t pc = c->pc;
     uint32_t insn = fetch32(c, pc);
+    if (getenv("A64_DEBUG")) fprintf(stderr, "pc=%" PRIx64 " insn=%08x sp=%" PRIx64 " x0=%" PRIx64 " x1=%" PRIx64 " x2=%" PRIx64 " x19=%" PRIx64 "\n", pc, insn, c->sp, c->x[0], c->x[1], c->x[2], c->x[19]);
     c->pc = pc + 4;
 
+    if ((insn & 0x1fe00000U) == 0x1a800000U) { /* csel/csinc/csinv/csneg */
+        int sf = (insn >> 31) & 1;
+        int op = (insn >> 10) & 3;
+        int cond = (insn >> 12) & 0xf;
+        int rn = (insn >> 5) & 31, rd = insn & 31, rm = (insn >> 16) & 31;
+        uint64_t a = (rn == 31) ? 0 : c->x[rn];
+        uint64_t b = (rm == 31) ? 0 : c->x[rm];
+        uint64_t r;
+        if (condition(c, cond)) r = a;
+        else if (op == 0) r = b;
+        else if (op == 1) r = b + 1;
+        else if (op == 2) r = ~b;
+        else r = -b;
+        if (!sf) r &= 0xffffffffULL;
+        c->x[rd] = r;
+        return 0;
+    }
+    if ((insn & 0x7f400000U) == 0x7a400000U || (insn & 0x7f400000U) == 0x3a400000U) { /* ccmp/ccmn imm */
+        int sf = (insn >> 31) & 1;
+        int rn = (insn >> 5) & 31;
+        int cond = (insn >> 12) & 0xf;
+        int imm = (insn >> 16) & 0x1f;
+        uint64_t a = c->x[rn];
+        if (!sf) a &= 0xffffffffULL;
+        if (condition(c, cond)) set_sub_flags(c, a, (uint64_t)imm, a - imm, sf);
+        else c->nzcv = (uint32_t)(insn & 0xf);
+        return 0;
+    }
+    if ((insn & 0xffffffe0U) == 0xd53bd040U) { c->x[insn & 31] = c->tpidr; return 0; } /* mrs xN, tpidr_el0 */
+    if ((insn & 0xffffffe0U) == 0xd51bd040U) { c->tpidr = c->x[insn & 31]; return 0; } /* msr tpidr_el0, xN */
+    if ((insn & 0xfff00000U) == 0xd5300000U) { /* other mrs */
+        c->x[insn & 31] = 0;
+        return 0;
+    }
+    if (insn == 0xd50b7423U) return 0; /* dc zva */
+
+    if ((insn & 0x7f000000U) == 0x36000000U || (insn & 0x7f000000U) == 0x37000000U) { /* tbz/tbnz */
+        int nz = (insn & 0x01000000U) ? 1 : 0;
+        int bit = ((insn >> 19) & 0x1f) | (((insn >> 31) & 1) << 5);
+        uint64_t v = c->x[insn & 31];
+        uint64_t off = sx(((insn >> 5) & 0x3fff) << 2, 16);
+        if (((v >> bit) & 1) == (uint64_t)nz) c->pc = pc + off;
+        return 0;
+    }
+    if ((insn & 0xffe0fc00U) == 0x4e000c00U) { /* dup vD.16b, wN */
+        int rn = (insn >> 5) & 31, rd = insn & 31;
+        uint8_t b = (uint8_t)c->x[rn];
+        for (int i = 0; i < 16; i++) c->v[rd][i] = b;
+        return 0;
+    }
+    if ((insn & 0xffe0fc00U) == 0x4e003c00U) { /* mov xD, vN.d[0] */
+        int rn = (insn >> 5) & 31, rd = insn & 31;
+        memcpy(&c->x[rd], c->v[rn], 8);
+        return 0;
+    }
+    if ((insn & 0xffe00c00U) == 0x3d800000U) { /* str qN, [Xn, #imm] */
+        int rn = (insn >> 5) & 31, rt = insn & 31;
+        uint64_t base = (rn == 31) ? c->sp : c->x[rn];
+        uint64_t addr = base + (uint64_t)((insn >> 10) & 0xfff) * 16;
+        uint8_t *p = guest_ptr(c, addr, 16);
+        if (!p) die("store outside");
+        memcpy(p, c->v[rt], 16);
+        return 0;
+    }
+    if ((insn & 0xffe00c00U) == 0x3c800000U) { /* stur qN, [Xn, #imm9] */
+        int rn = (insn >> 5) & 31, rt = insn & 31;
+        int64_t imm = sx((insn >> 12) & 0x1ff, 9);
+        uint64_t base = (rn == 31) ? c->sp : c->x[rn];
+        uint8_t *p = guest_ptr(c, base + (uint64_t)imm, 16);
+        if (!p) die("store outside");
+        memcpy(p, c->v[rt], 16);
+        return 0;
+    }
+    if ((insn & 0xbf000000U) == 0xad000000U) { /* stp/ldp q, q */
+        int load = (insn >> 22) & 1;
+        int mode = (insn >> 23) & 3;
+        int64_t imm = sx((insn >> 15) & 0x7f, 7) * 16;
+        int rn = (insn >> 5) & 31, rt = insn & 31, rt2 = (insn >> 10) & 31;
+        uint64_t base = (rn == 31) ? c->sp : c->x[rn];
+        uint64_t addr = base + ((mode == 2 || mode == 3) ? (uint64_t)imm : 0);
+        uint8_t *p = guest_ptr(c, addr, 32);
+        if (!p) die("vector pair outside");
+        if (load) { memcpy(c->v[rt], p, 16); memcpy(c->v[rt2], p + 16, 16); }
+        else { memcpy(p, c->v[rt], 16); memcpy(p + 16, c->v[rt2], 16); }
+        if (mode == 1 || mode == 3) {
+            uint64_t nb = base + (uint64_t)imm;
+            if (rn == 31) c->sp = nb; else c->x[rn] = nb;
+        }
+        return 0;
+    }
     if (insn == 0xd4000001) { return do_syscall(c); } /* svc #0 */
     if (insn == 0xd503201f) return 0;                  /* nop */
     if (insn == 0xd65f03c0) { c->pc = c->x[30]; return 0; } /* ret */
     if ((insn & 0xfffffc1fU) == 0xd65f0000U) { c->pc = c->x[(insn >> 5) & 31]; return 0; }
     if ((insn & 0xfffffc1fU) == 0xd61f0000U) { c->pc = c->x[(insn >> 5) & 31]; return 0; }
+    if ((insn & 0xfffffc1fU) == 0xd63f0000U) { c->x[30] = c->pc; c->pc = c->x[(insn >> 5) & 31]; return 0; }
 
     if ((insn & 0xfc000000U) == 0x14000000U || (insn & 0xfc000000U) == 0x94000000U) {
         uint64_t off = sx((insn & 0x03ffffffU) << 2, 28);
@@ -379,8 +480,8 @@ static int step(a64cpu *c) {
         int sub = (insn >> 30) & 1;
         int setflags = (insn >> 29) & 1;
         int rn = (insn >> 5) & 31, rd = insn & 31, rm = (insn >> 16) & 31;
-        uint64_t a = (rn == 31) ? c->sp : c->x[rn];
-        uint64_t b = (rm == 31) ? c->sp : c->x[rm];
+        uint64_t a = (rn == 31) ? 0 : c->x[rn];
+        uint64_t b = (rm == 31) ? 0 : c->x[rm];
         if (!sf) { a &= 0xffffffffULL; b &= 0xffffffffULL; }
         if ((insn >> 21) & 1) { /* extended register */
             int option = (insn >> 13) & 7;
@@ -410,6 +511,67 @@ static int step(a64cpu *c) {
         if (setflags) set_sub_flags(c, a, sub ? b : (~b + 1), r, sf);
         if (rd == 31) { if (!setflags) c->sp = r; }
         else c->x[rd] = r;
+        return 0;
+    }
+    if ((insn & 0x7f000000U) == 0x1b000000U) { /* madd/msub/mul */
+        int sf = (insn >> 31) & 1;
+        int sub = (insn >> 15) & 1;
+        int rn = (insn >> 5) & 31, rd = insn & 31, rm = (insn >> 16) & 31, ra = (insn >> 10) & 31;
+        uint64_t a = c->x[rn], b = c->x[rm], acc = (ra == 31) ? 0 : c->x[ra];
+        if (!sf) { a &= 0xffffffffULL; b &= 0xffffffffULL; acc &= 0xffffffffULL; }
+        uint64_t r = sub ? (acc - a * b) : (acc + a * b);
+        if (!sf) r &= 0xffffffffULL;
+        c->x[rd] = r;
+        return 0;
+    }
+    if ((insn & 0x1f800000U) == 0x13000000U) { /* sbfm/bfm/ubfm (shift aliases) */
+        int sf = (insn >> 31) & 1;
+        int opc = (insn >> 29) & 3;
+        int bits = sf ? 64 : 32;
+        int immr = (insn >> 16) & 0x3f;
+        int imms = (insn >> 10) & 0x3f;
+        int rn = (insn >> 5) & 31, rd = insn & 31;
+        uint64_t a = c->x[rn];
+        if (!sf) a &= 0xffffffffULL;
+        uint64_t r;
+        if (immr == 0 && imms == 31 && bits == 64) {
+            r = (opc == 0) ? (uint64_t)(int64_t)(int32_t)a : (uint32_t)a;
+        } else if (imms == bits - 1) {
+            if (opc == 2) r = a >> immr;
+            else if (opc == 0) r = (uint64_t)((int64_t)a >> immr);
+            else r = a >> immr;
+        } else if (opc == 2 && imms + 1 < bits && immr < bits) {
+            uint64_t mask = ((1ULL << (imms + 1)) - 1);
+            r = (a & mask) >> immr;
+        } else {
+            fprintf(stderr, "a64mini: unsupported bitfield %08x\n", insn);
+            return 127;
+        }
+        if (!sf) r &= 0xffffffffULL;
+        c->x[rd] = r;
+        return 0;
+    }
+    if ((insn & 0x1f000000U) == 0x0a000000U) { /* and/orr/eor shifted register */
+        int sf = (insn >> 31) & 1;
+        int opc = (insn >> 29) & 3;
+        int shift = (insn >> 22) & 3;
+        int amount = (insn >> 10) & 0x3f;
+        if (!sf) amount &= 31;
+        int rn = (insn >> 5) & 31, rd = insn & 31, rm = (insn >> 16) & 31;
+        uint64_t a = (rn == 31) ? 0 : c->x[rn];
+        uint64_t b = (rm == 31) ? 0 : c->x[rm];
+        if (!sf) { a &= 0xffffffffULL; b &= 0xffffffffULL; }
+        if (shift == 0) b <<= amount;
+        else if (shift == 1) b >>= amount;
+        else if (shift == 2) b = (uint64_t)((int64_t)b >> amount);
+        else b = ror64(b, amount);
+        uint64_t r = (opc == 0) ? (a & b) : (opc == 1) ? (a | b) : (a ^ b);
+        if (!sf) r &= 0xffffffffULL;
+        if (opc == 3) {
+            int n = (r >> (sf ? 63 : 31)) & 1;
+            c->nzcv = (uint32_t)((n << 31) | ((r == 0) << 30));
+        }
+        if (rd != 31) c->x[rd] = r;
         return 0;
     }
     if ((insn & 0x1f800000U) == 0x12000000U) { /* and/orr/eor/ands immediate */
@@ -461,6 +623,35 @@ static int step(a64cpu *c) {
         uint64_t addr = pc + off;
         int sf = (insn >> 31) & 1;
         c->x[insn & 31] = sf ? fetch64(c, addr) : (uint32_t)fetch32(c, addr);
+        return 0;
+    }
+    if ((insn & 0x3b000000U) == 0x38000000U && ((insn >> 21) & 1)) { /* ldr/str register offset */
+        int size = (insn >> 30) & 3;
+        int opc = (insn >> 22) & 3;
+        int load = (opc == 1);
+        int option = (insn >> 13) & 7;
+        int scale = (insn >> 12) & 1;
+        int rn = (insn >> 5) & 31, rt = insn & 31, rm = (insn >> 16) & 31;
+        uint64_t idx = c->x[rm];
+        if (option == 2) idx = (uint32_t)idx;
+        else if (option == 6) idx = (uint64_t)(int64_t)(int32_t)idx;
+        if (scale) idx <<= size;
+        uint64_t base = (rn == 31) ? c->sp : c->x[rn];
+        uint64_t addr = base + idx;
+        uint64_t v = 0;
+        if (load) {
+            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("load outside"); v = *p; }
+            else if (size == 1) { uint16_t x; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("load outside"); memcpy(&x, p, 2); v = x; }
+            else if (size == 2) { uint32_t x; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("load outside"); memcpy(&x, p, 4); v = x; }
+            else v = fetch64(c, addr);
+            c->x[rt] = (size == 3) ? v : (uint32_t)v;
+        } else {
+            v = c->x[rt];
+            if (size == 0) { uint8_t *p = guest_ptr(c, addr, 1); if (!p) die("store outside"); *p = (uint8_t)v; }
+            else if (size == 1) { uint16_t x = (uint16_t)v; uint8_t *p = guest_ptr(c, addr, 2); if (!p) die("store outside"); memcpy(p, &x, 2); }
+            else if (size == 2) { uint32_t x = (uint32_t)v; uint8_t *p = guest_ptr(c, addr, 4); if (!p) die("store outside"); memcpy(p, &x, 4); }
+            else store64(c, addr, v);
+        }
         return 0;
     }
     if ((insn & 0x3b000000U) == 0x38000000U) { /* ldr/str indexed or unscaled */
@@ -549,6 +740,7 @@ int main(int argc, char **argv) {
     a64cpu c;
     memset(&c, 0, sizeof(c));
     if (load_elf(&c, argv[1]) != 0) return 2;
+    if (getenv("A64_DEBUG")) fprintf(stderr, "loaded sp=%" PRIx64 " entry=%" PRIx64 "\n", c.sp, c.pc);
     while (!c.exited) {
         int r = step(&c);
         if (r != 0) return r == 127 ? 2 : 0;
