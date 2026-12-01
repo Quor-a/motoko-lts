@@ -2,11 +2,13 @@ package dev.motoko.lts;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -20,11 +22,13 @@ import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -40,7 +44,9 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
@@ -68,6 +74,13 @@ public class ChatActivity extends Activity {
     private ScrollView scroll;
     private EditText input;
     private MoIcon sendIcon;
+    private TextView traceFab;
+    private Dialog traceDialog;
+    private LinearLayout traceBody;
+    private ScrollView traceScroll;
+    private TextView traceSummary;
+    private final TextView[] traceTabs = new TextView[3];
+    private int traceTab = 0;
     private TextView modelChip, statusChip;
     private RichView streamingView;
     private ChatMessage streaming;
@@ -130,13 +143,33 @@ public class ChatActivity extends Activity {
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         feed = new LinearLayout(this);
         feed.setOrientation(LinearLayout.VERTICAL);
-        feed.setPadding(dp(16), dp(10), dp(16), dp(20));
+        feed.setPadding(dp(16), dp(10), dp(16), dp(58));
         scroll.addView(feed, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
             int max = Math.max(1, ((ScrollView) v).getChildAt(0).getHeight() - v.getHeight());
             autoStick = (max - y) < dp(100);
         });
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        FrameLayout stage = new FrameLayout(this);
+        stage.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        traceFab = new TextView(this);
+        traceFab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        traceFab.setTypeface(Typeface.MONOSPACE);
+        traceFab.setTextColor(0xFFF5F1E6);
+        traceFab.setLetterSpacing(0.06f);
+        traceFab.setGravity(Gravity.CENTER);
+        traceFab.setPadding(dp(12), dp(7), dp(12), dp(7));
+        traceFab.setBackground(bg(0xFF2E5B4E, 999, 0, 0));
+        traceFab.setElevation(dp(4));
+        traceFab.setVisibility(View.GONE);
+        traceFab.setOnClickListener(v -> { MoUi.haptic(v); openTrace(); });
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END);
+        flp.rightMargin = dp(14); flp.bottomMargin = dp(12);
+        stage.addView(traceFab, flp);
+
+        root.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         root.addView(composer());
         setContentView(root);
@@ -464,6 +497,8 @@ public class ChatActivity extends Activity {
                         if (seq != runSeq || stopped || streaming == null) return;
                         streaming.thinking = (streaming.thinking == null ? "" : streaming.thinking) + text;
                         updateThinking(streaming);
+                        updateTraceFab();
+                        scheduleTraceRefresh();
                     }
                     @Override public void onDone(List<AiClient.ToolCall> calls) {
                         ui.post(() -> { if (seq == runSeq) handleDone(calls); });
@@ -740,6 +775,8 @@ public class ChatActivity extends Activity {
         streaming = null;
         streamingView = null;
         setStatus(Lang.zh(this) ? "空闲" : "IDLE");
+        updateTraceFab();
+        scheduleTraceRefresh();
         save();
         updateSend();
         scrollBottom();
@@ -763,6 +800,8 @@ public class ChatActivity extends Activity {
                 + (Lang.zh(this) ? "\n\n**连接失败**\n" : "\n\n**Connection failed**\n") + msg;
         streamingView.setMarkdown(streaming.content);
         setStatus(Lang.zh(this) ? "连接失败" : "FAILED");
+        updateTraceFab();
+        scheduleTraceRefresh();
         save();
         scrollBottom();
         streaming = null;
@@ -895,6 +934,7 @@ public class ChatActivity extends Activity {
         feed.removeAllViews();
         if (messages.isEmpty()) { showEmpty(); return; }
         for (ChatMessage m : messages) addMessageView(m, false);
+        updateTraceFab();
         scrollBottom();
     }
 
@@ -986,6 +1026,7 @@ public class ChatActivity extends Activity {
         block.addView(body);
         feed.addView(block);
         if (animate) entrance(block);
+        updateTraceFab();
         return rv;
     }
 
@@ -1129,6 +1170,8 @@ public class ChatActivity extends Activity {
         if (!m.attachments.isEmpty()) addAttachments(col, m.attachments, false);
         outer.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         feed.addView(outer);
+        updateTraceFab();
+        scheduleTraceRefresh();
         return outer;
     }
 
@@ -1147,6 +1190,8 @@ public class ChatActivity extends Activity {
     }
 
     private void updateToolCard(ChatMessage m) {
+        updateTraceFab();
+        scheduleTraceRefresh();
         View v = feed.findViewWithTag("msg-" + m.id);
         if (v == null) return;
         // Rebuild in place: compact cards are cheap and keep state truthful.
@@ -1155,6 +1200,512 @@ public class ChatActivity extends Activity {
         View fresh = addToolCard(m);
         feed.removeView(fresh);
         feed.addView(fresh, Math.min(idx, feed.getChildCount()));
+    }
+
+    // ── Zorv-style trace drawer: thinking / tools / raw output ────────────
+    private final Runnable traceRefresh = () -> { if (traceDialog != null && traceDialog.isShowing()) refreshTrace(); };
+
+    private void scheduleTraceRefresh() {
+        if (traceDialog == null || !traceDialog.isShowing()) return;
+        ui.removeCallbacks(traceRefresh);
+        ui.postDelayed(traceRefresh, 220);
+    }
+
+    private ChatMessage currentAssistant() {
+        if (streaming != null) return streaming;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            ChatMessage m = messages.get(i);
+            if ("assistant".equals(m.role)) return m;
+        }
+        return null;
+    }
+
+    private List<ChatMessage> traceTools() {
+        List<ChatMessage> out = new ArrayList<>();
+        long since = 0;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            ChatMessage m = messages.get(i);
+            String c = m.content == null ? "" : m.content;
+            if ("user".equals(m.role) && (m.toolName == null || m.toolName.length() == 0) && !c.startsWith("[")) {
+                since = m.time;
+                break;
+            }
+        }
+        for (ChatMessage m : messages) {
+            if (m.toolName != null && m.toolName.length() > 0 && !"assistant".equals(m.role) && m.time >= since) out.add(m);
+        }
+        return out;
+    }
+
+    private int traceStepCount(ChatMessage cur, List<ChatMessage> tools) {
+        int n = tools.size();
+        if (cur != null && cur.thinking != null && cur.thinking.trim().length() > 0) n++;
+        if (cur != null && cur.content != null && cur.content.trim().length() > 0) n++;
+        return n;
+    }
+
+    private void updateTraceFab() {
+        if (traceFab == null) return;
+        ChatMessage cur = currentAssistant();
+        int n = traceStepCount(cur, traceTools());
+        if (busy) {
+            traceFab.setVisibility(View.VISIBLE);
+            traceFab.setText(n > 0
+                    ? "● " + (Lang.zh(this) ? "思考 · " + n : "TRACE · " + n)
+                    : "● " + (Lang.zh(this) ? "思考中…" : "THINKING…"));
+        } else if (n > 0) {
+            traceFab.setVisibility(View.VISIBLE);
+            traceFab.setText((Lang.zh(this) ? "思考 · " : "TRACE · ") + n);
+        } else {
+            traceFab.setVisibility(View.GONE);
+        }
+    }
+
+    private void openTrace() {
+        if (traceDialog != null && traceDialog.isShowing()) { refreshTrace(); return; }
+        Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(VERTICAL);
+        sheet.setBackground(topBg(CARD, 22));
+        sheet.setPadding(0, dp(6), 0, 0);
+
+        View grab = new View(this);
+        grab.setBackground(bg(0xFFD8D1C2, 3, 0, 0));
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(dp(38), dp(4));
+        glp.gravity = Gravity.CENTER_HORIZONTAL;
+        glp.topMargin = dp(4); glp.bottomMargin = dp(8);
+        sheet.addView(grab, glp);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(18), 0, dp(12), dp(6));
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(VERTICAL);
+        titles.addView(label("AGENT TRACE", COPPER));
+        TextView title = new TextView(this);
+        title.setText(Lang.zh(this) ? "思考与执行" : "Thinking & Execution");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        title.setTypeface(Typeface.create("serif", Typeface.BOLD));
+        title.setTextColor(INK);
+        title.setIncludeFontPadding(false);
+        title.setPadding(0, dp(3), 0, dp(3));
+        titles.addView(title);
+        traceSummary = new TextView(this);
+        traceSummary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        traceSummary.setTextColor(MUTED);
+        traceSummary.setTypeface(Typeface.MONOSPACE);
+        titles.addView(traceSummary);
+        head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(icon(MoIcon.CLOSE, MUTED, () -> { Dialog dd = traceDialog; if (dd != null) dd.dismiss(); }));
+        sheet.addView(head);
+
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(HORIZONTAL);
+        tabs.setPadding(dp(14), dp(4), dp(14), 0);
+        String[] names = Lang.zh(this)
+                ? new String[]{"思考过程", "工具调用", "原始输出"}
+                : new String[]{"THINKING", "TOOLS", "RAW"};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView tab = new TextView(this);
+            tab.setText(names[i]);
+            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(0, dp(9), 0, dp(9));
+            tab.setOnClickListener(v -> { MoUi.haptic(v); switchTraceTab(idx); });
+            traceTabs[i] = tab;
+            tabs.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        sheet.addView(tabs);
+        View tabLine = new View(this);
+        tabLine.setBackgroundColor(LINE);
+        sheet.addView(tabLine, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        traceScroll = new ScrollView(this);
+        traceScroll.setFillViewport(false);
+        traceScroll.setClipToPadding(false);
+        traceScroll.setVerticalScrollBarEnabled(false);
+        traceBody = new LinearLayout(this);
+        traceBody.setOrientation(VERTICAL);
+        traceBody.setPadding(dp(16), dp(12), dp(16), dp(22));
+        traceScroll.addView(traceBody, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sheet.addView(traceScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        d.setContentView(sheet);
+        d.setOnDismissListener(dd -> {
+            traceDialog = null; traceBody = null; traceScroll = null; traceSummary = null;
+        });
+        traceDialog = d;
+        d.show();
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    Math.max(dp(360), (int) (getResources().getDisplayMetrics().heightPixels * 0.82f)));
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            w.setDimAmount(0.42f);
+        }
+        switchTraceTab(0);
+    }
+
+    private void switchTraceTab(int idx) {
+        traceTab = idx;
+        for (int i = 0; i < 3; i++) {
+            TextView t = traceTabs[i];
+            if (t == null) continue;
+            boolean on = i == idx;
+            t.setTextColor(on ? ACCENT : MUTED);
+            t.setTypeface(Typeface.MONOSPACE, on ? Typeface.BOLD : Typeface.NORMAL);
+            t.setBackground(on ? bg(0xFFEDF2ED, 0, 0, 0) : null);
+        }
+        refreshTrace();
+    }
+
+    private void refreshTrace() {
+        if (traceBody == null || traceDialog == null || !traceDialog.isShowing()) return;
+        int keepY = traceScroll == null ? 0 : traceScroll.getScrollY();
+        traceBody.removeAllViews();
+        ChatMessage cur = currentAssistant();
+        List<ChatMessage> tools = traceTools();
+        if (traceSummary != null) {
+            int n = traceStepCount(cur, tools);
+            traceSummary.setText((busy ? (Lang.zh(this) ? "执行中" : "RUNNING") : (Lang.zh(this) ? "本轮完成" : "COMPLETE"))
+                    + " · " + n + (Lang.zh(this) ? " 步" : " steps"));
+        }
+        if (traceTab == 0) traceThoughtTab(cur, tools);
+        else if (traceTab == 1) traceToolsTab(tools);
+        else traceRawTab(cur, tools);
+        if (traceScroll != null) {
+            final int y = keepY;
+            traceScroll.post(() -> traceScroll.scrollTo(0, y));
+        }
+    }
+
+    private void traceThoughtTab(ChatMessage cur, List<ChatMessage> tools) {
+        String thinking = cur == null || cur.thinking == null ? "" : cur.thinking.trim();
+        String answer = cur == null || cur.content == null ? "" : cur.content.trim();
+        int total = traceStepCount(cur, tools);
+        if (total == 0) {
+            traceBody.addView(traceEmpty(Lang.zh(this) ? "本轮还没有思考或工具记录。" : "No thinking or tool records yet."));
+            return;
+        }
+        int done = 0;
+        for (ChatMessage t : tools) if (!isToolRunning(t)) done++;
+        if (thinking.length() > 0 && !busy) done++;
+        if (answer.length() > 0 && !busy) done++;
+        traceBody.addView(traceChainHeader(done, total, busy));
+
+        if (thinking.length() > 0) {
+            traceBody.addView(traceStepCard("THINK", Lang.zh(this) ? "模型推理" : "Model reasoning",
+                    thinking, busy ? 1 : 2, null, false));
+        }
+        for (ChatMessage t : tools) {
+            String body = isToolRunning(t)
+                    ? (Lang.zh(this) ? "执行中…" : "Running…")
+                    : (t.content == null ? "" : t.content);
+            traceBody.addView(traceStepCard("TOOL" + (t.toolStep > 0 ? " " + String.format(Locale.US, "%02d", t.toolStep) : ""),
+                    ToolRegistry.label(t.toolName), body, t.error ? 3 : (isToolRunning(t) ? 1 : 2), t, false));
+        }
+        if (answer.length() > 0) {
+            traceBody.addView(traceStepCard("OUTPUT", Lang.zh(this) ? "最终回答" : "Final answer",
+                    answer, busy ? 1 : 2, null, false));
+        }
+    }
+
+    private void traceToolsTab(List<ChatMessage> tools) {
+        if (tools.isEmpty()) {
+            traceBody.addView(traceEmpty(Lang.zh(this) ? "本轮还没有工具调用。" : "No tool calls this turn."));
+            return;
+        }
+        traceBody.addView(traceSmallLabel(Lang.zh(this)
+                ? "共 " + tools.size() + " 次调用 · 点击展开参数与结果"
+                : tools.size() + " calls · tap to expand arguments and result"));
+        for (ChatMessage t : tools) traceBody.addView(traceToolRecord(t));
+    }
+
+    private void traceRawTab(ChatMessage cur, List<ChatMessage> tools) {
+        StringBuilder b = new StringBuilder();
+        if (cur != null && cur.thinking != null && cur.thinking.trim().length() > 0) {
+            b.append("[thinking]\n").append(cur.thinking.trim()).append("\n\n");
+        }
+        if (cur != null && cur.content != null && cur.content.trim().length() > 0) {
+            b.append("[assistant]\n").append(cur.content.trim()).append("\n\n");
+        }
+        for (ChatMessage t : tools) {
+            b.append("[").append(t.toolName).append("] STEP ")
+                    .append(String.format(Locale.US, "%02d", Math.max(1, t.toolStep))).append("\n");
+            String cmd = toolCommand(t.toolArgs);
+            if (cmd.length() > 0) b.append("$ ").append(cmd).append("\n");
+            if (t.toolArgs != null && t.toolArgs.trim().length() > 0) b.append(prettyArgs(t.toolArgs)).append("\n");
+            b.append(t.content == null ? "" : t.content).append("\n\n");
+        }
+        if (b.length() == 0) {
+            traceBody.addView(traceEmpty(Lang.zh(this) ? "本轮没有原始输出。" : "No raw output this turn."));
+            return;
+        }
+        TextView raw = new TextView(this);
+        raw.setText(b.toString());
+        raw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        raw.setTypeface(Typeface.MONOSPACE);
+        raw.setTextColor(0xFF4D544B);
+        raw.setLineSpacing(dp(2), 1.0f);
+        raw.setTextIsSelectable(true);
+        raw.setPadding(dp(11), dp(10), dp(11), dp(10));
+        raw.setBackground(bg(0xFFF0EADB, 10, LINE, 1));
+        traceBody.addView(raw);
+    }
+
+    private View traceChainHeader(int done, int total, boolean running) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setBackground(bg(0xFFEDF2ED, 12, 0, 0));
+        TextView spark = new TextView(this);
+        spark.setText("✦");
+        spark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        spark.setTextColor(COPPER);
+        spark.setGravity(Gravity.CENTER);
+        card.addView(spark, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(VERTICAL);
+        col.setPadding(dp(7), 0, 0, 0);
+        TextView title = new TextView(this);
+        title.setText(Lang.zh(this) ? "Agent 思考链" : "Agent thought chain");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(INK);
+        col.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText(done + "/" + total + (Lang.zh(this) ? " 步 · " : " steps · ")
+                + (running ? (Lang.zh(this) ? "进行中" : "running") : (Lang.zh(this) ? "已完成" : "complete")));
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        sub.setTextColor(MUTED);
+        sub.setPadding(0, dp(2), 0, 0);
+        col.addView(sub);
+        card.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private View traceStepCard(String code, String title, String body, int status, ChatMessage tool, boolean raw) {
+        int dot = status == 3 ? 0xFFC05A4B : status == 1 ? COPPER : ACCENT;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(VERTICAL);
+        card.setPadding(dp(11), dp(9), dp(11), dp(9));
+        card.setBackground(bg(0xFFFBF8F0, 10, LINE, 1));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(6);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView statusDot = new TextView(this);
+        statusDot.setText(status == 2 ? "●" : status == 3 ? "●" : "●");
+        statusDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        statusDot.setTextColor(dot);
+        head.addView(statusDot, new LinearLayout.LayoutParams(dp(14), ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView codeView = label(code, MUTED);
+        head.addView(codeView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView titleView = new TextView(this);
+        titleView.setText(title == null ? "" : title);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setTextColor(status == 3 ? 0xFFC05A4B : INK);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleView.setPadding(dp(8), 0, 0, 0);
+        head.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView state = label(status == 1 ? "RUNNING" : status == 3 ? "FAILED" : "OK", dot);
+        head.addView(state);
+        card.addView(head);
+
+        if (tool != null) {
+            String cmd = toolCommand(tool.toolArgs);
+            if (cmd.length() > 0) {
+                TextView c = new TextView(this);
+                c.setText("$ " + cmd);
+                c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                c.setTypeface(Typeface.MONOSPACE);
+                c.setTextColor(0xFF536B5F);
+                c.setPadding(0, dp(5), 0, 0);
+                c.setSingleLine(false);
+                c.setMaxLines(2);
+                c.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                card.addView(c);
+            }
+        }
+
+        TextView bodyView = new TextView(this);
+        String text = body == null ? "" : body.trim();
+        bodyView.setText(text);
+        bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, raw ? 10 : 11);
+        bodyView.setTypeface(raw ? Typeface.MONOSPACE : Typeface.DEFAULT);
+        bodyView.setTextColor(0xFF5D6357);
+        bodyView.setLineSpacing(dp(2), 1.0f);
+        bodyView.setTextIsSelectable(true);
+        bodyView.setPadding(0, dp(5), 0, 0);
+        bodyView.setMaxLines(6);
+        bodyView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(bodyView);
+
+        TextView hint = label(Lang.zh(this) ? "展开全文" : "EXPAND", 0xFF9A9486);
+        hint.setPadding(0, dp(5), 0, 0);
+        card.addView(hint);
+        card.setOnClickListener(v -> {
+            MoUi.haptic(v);
+            boolean full = bodyView.getMaxLines() != Integer.MAX_VALUE;
+            bodyView.setMaxLines(full ? Integer.MAX_VALUE : 6);
+            bodyView.setEllipsize(full ? null : android.text.TextUtils.TruncateAt.END);
+            hint.setText(full ? (Lang.zh(this) ? "收起" : "COLLAPSE") : (Lang.zh(this) ? "展开全文" : "EXPAND"));
+        });
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private View traceToolRecord(ChatMessage m) {
+        boolean running = isToolRunning(m);
+        int color = m.error ? 0xFFC05A4B : running ? COPPER : ACCENT;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(VERTICAL);
+        card.setPadding(dp(11), dp(9), dp(11), dp(9));
+        card.setBackground(bg(CARD, 10, LINE, 1));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(6);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView badge = new TextView(this);
+        badge.setText(m.error ? "×" : running ? "•" : "✓");
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        badge.setGravity(Gravity.CENTER);
+        badge.setTextColor(0xFFFFFFFF);
+        badge.setBackground(bg(color, 999, 0, 0));
+        head.addView(badge, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(VERTICAL);
+        col.setPadding(dp(8), 0, dp(6), 0);
+        TextView name = new TextView(this);
+        name.setText(ToolRegistry.label(m.toolName));
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTextColor(INK);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(name);
+        TextView meta = label("STEP " + String.format(Locale.US, "%02d", Math.max(1, m.toolStep)) + " · "
+                + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(m.time)), MUTED);
+        meta.setPadding(0, dp(2), 0, 0);
+        col.addView(meta);
+        head.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        String state = running ? "RUNNING" : m.error ? "FAILED" : "OK";
+        if (!running && m.toolElapsed > 0) state += String.format(Locale.US, " · %.1fs", m.toolElapsed / 1000.0);
+        head.addView(label(state, color));
+        card.addView(head);
+
+        TextView hint = label(Lang.zh(this) ? "展开参数与结果" : "EXPAND ARGS & RESULT", 0xFF9A9486);
+        hint.setPadding(0, dp(6), 0, 0);
+        card.addView(hint);
+
+        LinearLayout detail = new LinearLayout(this);
+        detail.setOrientation(VERTICAL);
+        detail.setVisibility(View.GONE);
+        detail.setPadding(0, dp(7), 0, 0);
+        String cmd = toolCommand(m.toolArgs);
+        if (cmd.length() > 0) {
+            detail.addView(traceSmallLabel("COMMAND"));
+            TextView cv = new TextView(this);
+            cv.setText("$ " + cmd);
+            cv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            cv.setTypeface(Typeface.MONOSPACE);
+            cv.setTextColor(0xFF536B5F);
+            cv.setTextIsSelectable(true);
+            cv.setPadding(dp(8), dp(6), dp(8), dp(6));
+            cv.setBackground(bg(0xFFEFE9DA, 7, 0, 0));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.bottomMargin = dp(6);
+            detail.addView(cv, clp);
+        }
+        detail.addView(traceSmallLabel(Lang.zh(this) ? "参数" : "ARGUMENTS"));
+        TextView args = new TextView(this);
+        args.setText(prettyArgs(m.toolArgs));
+        args.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        args.setTypeface(Typeface.MONOSPACE);
+        args.setTextColor(0xFF5D6357);
+        args.setTextIsSelectable(true);
+        args.setPadding(dp(8), dp(6), dp(8), dp(6));
+        args.setBackground(bg(0xFFEFE9DA, 7, 0, 0));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.bottomMargin = dp(6);
+        detail.addView(args, alp);
+        detail.addView(traceSmallLabel(Lang.zh(this) ? "结果" : "RESULT"));
+        TextView result = new TextView(this);
+        result.setText(running ? (Lang.zh(this) ? "执行中…" : "Running…") : (m.content == null ? "" : m.content));
+        result.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        result.setTypeface(Typeface.MONOSPACE);
+        result.setTextColor(m.error ? 0xFFC05A4B : 0xFF5D6357);
+        result.setTextIsSelectable(true);
+        result.setPadding(dp(8), dp(6), dp(8), dp(6));
+        result.setBackground(bg(0xFFEFE9DA, 7, 0, 0));
+        detail.addView(result);
+        card.addView(detail);
+        card.setOnClickListener(v -> {
+            MoUi.haptic(v);
+            boolean show = detail.getVisibility() != View.VISIBLE;
+            detail.setVisibility(show ? View.VISIBLE : View.GONE);
+            hint.setText(show ? (Lang.zh(this) ? "收起参数与结果" : "COLLAPSE ARGS & RESULT")
+                    : (Lang.zh(this) ? "展开参数与结果" : "EXPAND ARGS & RESULT"));
+            if (show) scheduleTraceRefresh();
+        });
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private TextView traceSmallLabel(String text) {
+        TextView t = label(text, 0xFF8A8478);
+        t.setPadding(0, dp(1), 0, dp(3));
+        return t;
+    }
+
+    private View traceEmpty(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        t.setTextColor(MUTED);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(8), dp(36), dp(8), dp(36));
+        return t;
+    }
+
+    private boolean isToolRunning(ChatMessage m) {
+        String c = m.content == null ? "" : m.content;
+        return c.startsWith("执行中") || c.startsWith("Running");
+    }
+
+    private String prettyArgs(String raw) {
+        if (raw == null || raw.trim().length() == 0) return "-";
+        String out = raw;
+        try {
+            String t = raw.trim();
+            if (t.startsWith("{")) out = new JSONObject(t).toString(2);
+            else if (t.startsWith("[")) out = new JSONArray(t).toString(2);
+        } catch (Exception ignored) {}
+        if (out.length() > 16000) out = out.substring(0, 16000) + "\n[参数已截断]";
+        return out;
+    }
+
+    private GradientDrawable topBg(int color, float radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        float r = dp(radius);
+        g.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        return g;
     }
 
     private void addAttachments(LinearLayout parent, List<Attachment> list, boolean onDark) {
