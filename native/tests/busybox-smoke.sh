@@ -11,16 +11,19 @@ ERR=${TMPDIR:-/tmp}/motoko-busybox-smoke.err
     echo "busybox smoke: missing mini, dynamic busybox, or static busybox" >&2
     exit 2
 }
+printf 'hello from mk vfs\n' >"$ROOT/hello.txt"
 
-MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$STATIC" echo hello >"$OUT" 2>"$ERR"
-grep -qx hello "$OUT"
-MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$STATIC" cat /hello.txt >"$OUT" 2>"$ERR"
-grep -qx 'hello from mk vfs' "$OUT"
-MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$DYNAMIC" cat /hello.txt >"$OUT" 2>"$ERR"
-grep -qx 'hello from mk vfs' "$OUT"
-MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$STATIC" ls / >"$OUT" 2>"$ERR"
-grep -qx bin "$OUT"
-grep -qx etc "$OUT"
-grep -qx hello.txt "$OUT"
+for BOX in "$STATIC" "$DYNAMIC"; do
+    MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$BOX" echo hello >"$OUT" 2>"$ERR"
+    grep -qx hello "$OUT"
+    MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$BOX" cat /hello.txt >"$OUT" 2>"$ERR"
+    grep -qx 'hello from mk vfs' "$OUT"
+    MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$BOX" ls / >"$OUT" 2>"$ERR"
+    grep -qx bin "$OUT"
+    grep -qx etc "$OUT"
+    grep -qx hello.txt "$OUT"
+    MOTOKO_GUEST_ROOT=$ROOT "$MINI" "$BOX" id >"$OUT" 2>"$ERR"
+    grep -qx 'uid=1000 gid=1000 groups=1000' "$OUT"
+done
 
-echo "busybox-smoke: ok (static echo/cat/ls; dynamic cat)"
+echo "busybox-smoke: ok (static+dynamic echo/cat/ls/id)"

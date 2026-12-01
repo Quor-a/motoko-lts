@@ -26,7 +26,7 @@ typedef struct {
     char fdpath[16][PATH_MAX];
     char root[PATH_MAX];
     char cwd[PATH_MAX];
-    guest_vma vmas[32];
+    guest_vma vmas[2048];
     int nvma;
     uint64_t map_top;
     int zf;
@@ -34,7 +34,19 @@ typedef struct {
     int sf;
     int of;
     int exit_code;
+    int pid, ppid;
+    uint64_t img_entry, img_base, img_ibase;
+    int img_fix_pending;
 } cpu;
+
+/* cooperative process scheduler (mk task layer) */
+int  mk_task_fork(cpu *c);
+int  mk_task_exec(cpu *c, const char *hostpath, char **argv, char **envp);
+int  mk_task_wait(cpu *c, int pid, int *status);
+int  mk_task_block(cpu *c);
+int  mk_task_exit(cpu *c, int status);
+void mk_task_wake_all(void);
+int  mk_task_should_retry(cpu *c);
 
 static inline uint64_t reg(cpu *c, int n) { return c->r[n]; }
 static inline void set_reg(cpu *c, int n, uint64_t v) { c->r[n] = v; }
