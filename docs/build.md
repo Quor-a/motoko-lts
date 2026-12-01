@@ -69,6 +69,17 @@ $CC -O2 -static -no-pie -o hello-arm64-exec hello_static.c
 
 arm64 的 `mmk` 固定在高地址（0x100000000），避免和测试/业务 ET_EXEC（通常 0x400000）冲突。
 
+## Native runtime prototype (development only)
+
+The staged runtime lab lives in `native/`. It is not part of the rootfs or the
+APK. The first milestone is an x86_64 interpreter that runs one hand-written
+static ELF without libc and handles only `write`/`exit`:
+
+```bash
+cd native
+make run
+```
+
 ## MoKernel syscall trace (development only)
 
 `mmtrace` runs `mmk <guest>` under ptrace on the build host and logs every syscall

@@ -13,3 +13,7 @@ releases/*/*.tar.zst
 
 # 本地诊断工具二进制（源码在 kernel/mmtrace.c）
 /kernel/mmtrace
+
+# 原生运行时构建产物
+/native/mini
+/native/tests/hello.elf

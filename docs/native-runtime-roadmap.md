@@ -57,14 +57,15 @@ Motoko 已有的 `mmk` 只完成了其中第一步：解析 ELF、`mmap` 映像�
 - 先只实现 `write`、`exit`、`exit_group`、`mmap`、`munmap`、`mprotect`、`brk`。
 - 第一个 guest 是手写 `_start` 的 hello，不依赖 libc；第二个才是静态 musl hello。
 
-验收：
+第一个里程碑已经落地（构建机 x86_64）：`native/mini.c` 加载一个手写静态 ELF，解释执行 `mov`/`lea`/`xor`/`syscall`，由 Motoko 的 syscall 入口处理 `write` 和 `exit`，guest 不 exec、不直接打宿主 syscall。
 
-```text
-./motoko-native ./hello-static
-MoKernel cell ok
+```bash
+cd native && make run
+# native hello from Motoko interpreter
+# mini: guest exited 0
 ```
 
-并且 `mmtrace` 看到的是 Motoko 自己的 syscall 入口，而不是 guest 直接打宿主。
+这还不是 libc 可用的运行时：没有初始栈、没有 `brk`/`mmap`/`openat`，映像仍是 RWX。下一道验收是给 guest 构造 Linux 初始栈，跑静态 musl `hello`，再跑只读 `openat`/`read`；`mmtrace` 用来确认 guest 的 syscall 没有绕过 Motoko 入口。
 
 ### N2：最小用户态内核
 
