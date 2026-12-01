@@ -9,6 +9,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +29,8 @@ typedef struct {
     uint64_t heap_base, heap_size, heap_cur;
     uint64_t fs_base;
     int fs_prefix;
+    int fds[16];
+    char root[PATH_MAX];
     int zf;
     int cf;
     int sf;
@@ -38,6 +41,72 @@ typedef struct {
 static uint64_t reg(cpu *c, int n) { return c->r[n]; }
 static void set_reg(cpu *c, int n, uint64_t v) { c->r[n] = v; }
 static void die(const char *s) { fprintf(stderr, "mini: %s\n", s); _exit(127); }
+static uint8_t *guest_ptr(cpu *c, uint64_t va, uint64_t len);
+
+static int guest_fd(cpu *c, int fd) {
+    if (fd < 0 || fd >= 16) return -1;
+    return c->fds[fd];
+}
+
+static int alloc_fd(cpu *c, int host_fd) {
+    for (int i = 3; i < 16; i++) {
+        if (c->fds[i] < 0) { c->fds[i] = host_fd; return i; }
+    }
+    return -1;
+}
+
+static int guest_str(cpu *c, uint64_t va, char *out, size_t cap) {
+    for (size_t i = 0; i < cap; i++) {
+        uint8_t *p = guest_ptr(c, va + i, 1);
+        if (!p) return -1;
+        out[i] = (char)*p;
+        if (!out[i]) return 0;
+    }
+    return -1;
+}
+
+/* Map an absolute guest path under the configured guest root. */
+static int guest_path(cpu *c, const char *guest, char *out, size_t cap) {
+    if (guest[0] != '/') return -ENOENT;
+    const char *p = guest;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *q = p;
+        while (*q && *q != '/') q++;
+        size_t n = (size_t)(q - p);
+        if (n == 2 && p[0] == '.' && p[1] == '.') return -ENOENT;
+        p = q;
+    }
+    /* walk again and copy components, rejecting dot-dot */
+    size_t used = strlen(c->root);
+    if (used >= cap) return -ENAMETOOLONG;
+    memcpy(out, c->root, used);
+    p = guest;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *q = p;
+        while (*q && *q != '/') q++;
+        if (q - p == 2 && p[0] == '.' && p[1] == '.') return -ENOENT;
+        if (q - p == 1 && p[0] == '.') { p = q; continue; }
+        if (used == 0 || out[used - 1] != '/') {
+            if (used + 1 >= cap) return -ENAMETOOLONG;
+            out[used++] = '/';
+        }
+        size_t n = (size_t)(q - p);
+        if (used + n >= cap) return -ENAMETOOLONG;
+        memcpy(out + used, p, n);
+        used += n;
+        p = q;
+    }
+    if (used == 0) {
+        if (cap < 2) return -ENAMETOOLONG;
+        out[used++] = '/';
+    }
+    out[used] = 0;
+    return 0;
+}
 
 static uint8_t *guest_ptr(cpu *c, uint64_t va, uint64_t len) {
     if (va >= c->base && va + len <= c->base + c->size)
@@ -169,7 +238,14 @@ static void alu64(cpu *c, int op, int rmreg, uint64_t v) {
         c->of = (((old ^ v) & (old ^ a)) >> 63) & 1;
         break;
     }
-    case 7: c->zf = (a == v); c->cf = (a < v); return;
+    case 7: {
+        uint64_t r = a - v;
+        c->zf = (r == 0);
+        c->cf = (a < v);
+        c->sf = ((int64_t)r < 0);
+        c->of = (((a ^ v) & (a ^ r)) >> 63) & 1;
+        return;
+    }
     default: fprintf(stderr, "alu op=%d\n", op); die("unsupported ALU op");
     }
     set_reg(c, rmreg, a);
@@ -186,7 +262,14 @@ static void alu8_mem(cpu *c, int op, operand *o, uint8_t v) {
         case 4: a &= v; set_reg(c, o->rm, a); c->zf = (a == 0); break;
         case 5: c->cf = (a < v); a -= v; set_reg(c, o->rm, a); c->zf = (a == 0); break;
         case 6: a ^= v; set_reg(c, o->rm, a); c->zf = (a == 0); break;
-        case 7: c->zf = (a == v); c->cf = (a < v); break;
+        case 7: {
+            uint8_t r = a - v;
+            c->zf = (r == 0);
+            c->cf = (a < v);
+            c->sf = ((int8_t)r < 0);
+            c->of = (((a ^ v) & (a ^ r)) >> 7) & 1;
+            break;
+        }
         default: fprintf(stderr, "alu8 op=%d\n", op); die("unsupported ALU8 op");
         }
         return;
@@ -751,9 +834,14 @@ static int step(cpu *c) {
         uint64_t r = a & reg(c, o.reg);
         if (!(rex & 8)) r = (uint32_t)r;
         c->zf = (r == 0);
-        c->sf = ((int64_t)r < 0);
+        c->sf = (rex & 8) ? ((int64_t)r < 0) : ((int32_t)r < 0);
         c->cf = 0;
         c->of = 0;
+        return 0;
+    }
+
+    if (op == 0x6a) {
+        push(c, (uint64_t)(int64_t)(int8_t)fetch8(c, c->rip++));
         return 0;
     }
 
@@ -786,7 +874,10 @@ static int step(cpu *c) {
         return 0;
     }
     if (op >= 0x78 && op <= 0x7f) { /* signed short jumps */
-        int8_t rel = (int8_t)fetch8(c, c->rip++);
+        uint64_t base = c->rip;
+        uint8_t rb = fetch8(c, base);
+        c->rip = base + 1;
+        int8_t rel = (int8_t)rb;
         int take;
         switch (op) {
         case 0x78: take = c->sf; break;                     /* js */
@@ -837,15 +928,61 @@ static int step(cpu *c) {
                     for (uint64_t i = 0; i < len && i < 8; i++) fprintf(stderr, "%02x ", p[i]);
                     fprintf(stderr, "\n");
                 }
-                ssize_t n = write((int)fd, p, (size_t)len);
+                int hfd = guest_fd(c, (int)fd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                ssize_t n = write(hfd, p, (size_t)len);
                 set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
+                return 0;
+            }
+            if (nr == 257 || nr == 2) { /* openat / open */
+                int dirfd = (int)reg(c, 7);
+                uint64_t pathva = reg(c, 6);
+                if (nr == 2) { dirfd = AT_FDCWD; pathva = reg(c, 7); }
+                char guest[PATH_MAX], host[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (dirfd != AT_FDCWD && guest[0] != '/') {
+                    set_reg(c, 0, (uint64_t)-ENOTSUP); return 0;
+                }
+                if (getenv("MINI_DEBUG")) fprintf(stderr, "open guest=%s\n", guest);
+                int e = guest_path(c, guest, host, sizeof(host));
+                if (e != 0) { if (getenv("MINI_DEBUG")) fprintf(stderr, "path err %d\n", e); set_reg(c, 0, (uint64_t)e); return 0; }
+                if (getenv("MINI_DEBUG")) fprintf(stderr, "open host=%s flags=%#x\n", host, (unsigned)reg(c,2));
+                int flags = (int)reg(c, 2);
+                mode_t mode = (mode_t)reg(c, 10);
+                if (nr == 2) { flags = (int)reg(c, 6); mode = (mode_t)reg(c, 2); }
+                int fd = open(host, flags | O_CLOEXEC, mode);
+                if (fd < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                int gfd = alloc_fd(c, fd);
+                if (gfd < 0) { close(fd); set_reg(c, 0, (uint64_t)-EMFILE); return 0; }
+                set_reg(c, 0, (uint64_t)gfd);
+                return 0;
+            }
+            if (nr == 3) { /* close */
+                int gfd = (int)reg(c, 7);
+                int hfd = guest_fd(c, gfd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                int r = close(hfd);
+                c->fds[gfd] = -1;
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 8) { /* lseek */
+                int gfd = (int)reg(c, 7);
+                int hfd = guest_fd(c, gfd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                off_t r = lseek(hfd, (off_t)(int64_t)reg(c, 6), (int)reg(c, 2));
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : (uint64_t)r);
                 return 0;
             }
             if (nr == 0) { /* read */
                 uint64_t fd = reg(c, 7), buf = reg(c, 6), len = reg(c, 2);
                 uint8_t *p = guest_ptr(c, buf, len);
                 if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
-                ssize_t n = read((int)fd, p, (size_t)len);
+                int hfd = guest_fd(c, (int)fd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                ssize_t n = read(hfd, p, (size_t)len);
                 set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
                 return 0;
             }
@@ -886,7 +1023,9 @@ static int step(cpu *c) {
                     memcpy(&len, q + 8, 8);
                     uint8_t *p = guest_ptr(c, base, len);
                     if (!p) break;
-                    ssize_t n = write(fd, p, (size_t)len);
+                    int hfd = guest_fd(c, fd);
+                    if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                    ssize_t n = write(hfd, p, (size_t)len);
                     if (n < 0) { if (total) break; set_reg(c, 0, (uint64_t)-errno); return 0; }
                     total += (uint64_t)n;
                     if ((uint64_t)n < len) break;
@@ -1147,6 +1286,10 @@ static void load(const char *path, int argc, char **argv) {
     if (p == MAP_FAILED) { perror("mmap guest"); _exit(127); }
 
     cpu c = {0};
+    for (int i = 0; i < 16; i++) c.fds[i] = -1;
+    c.fds[0] = 0; c.fds[1] = 1; c.fds[2] = 2;
+    const char *root = getenv("MOTOKO_GUEST_ROOT");
+    snprintf(c.root, sizeof(c.root), "%s", root && *root ? root : "/tmp/motoko-guest-root");
     c.mem = p; c.base = lo; c.size = span; c.rip = eh.e_entry;
     for (int i = 0; i < eh.e_phnum; i++) {
         if (ph[i].p_type != PT_LOAD) continue;

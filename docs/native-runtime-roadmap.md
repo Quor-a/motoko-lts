@@ -95,6 +95,14 @@ cd native && make run
 - `brk`/`mmap` 的 VMA 记录；先不做 COW。
 - `uname`、`getuid`、`geteuid` 等身份 syscall 返回 Motoko 自己的值。
 
+第一批已落地（构建机原型）：
+
+- guest fd 表：0/1/2 映射宿主标准流，3..15 由 `openat`/`open` 分配；`read`/`write`/`writev`/`close`/`lseek` 都经该表。
+- `MOTOKO_GUEST_ROOT` 作为 guest `/` 的宿主前缀；绝对 guest 路径拼接前拒绝 `..`。
+- `tests/readpath.c` 的静态 musl 程序读 `/hello.txt` 成功；读 `/../etc/passwd` 返回 `DENIED` 且退出 2。
+
+还没有 `getdents64`、`newfstatat`、目录相对打开和完整的符号链接硬化，所以静态 `ls` 还没到验收；真正的 Android `/data` 隔离要等 N3/N5 接入。
+
 验收：静态 `cat`、`ls`、`echo` 能跑；路径不会泄漏到 Android 的真实 `/data`。
 
 ### N3：进程、线程、信号、PTY

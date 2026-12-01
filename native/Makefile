@@ -15,6 +15,10 @@ tests/argv.elf: tests/argv.S
 tests/argv_str.elf: tests/argv_str.S
 	$(CC) -nostdlib -static -no-pie -o $@ $<
 
+# Optional: needs an x86_64 musl-gcc on PATH.
+tests/readpath.elf: tests/readpath.c
+	musl-gcc -static -O2 -o $@ $<
+
 run: mini tests/hello.elf
 	./mini tests/hello.elf
 
@@ -25,7 +29,10 @@ tests/hello_musl.elf: tests/hello_musl.c
 musl: tests/hello_musl.elf
 	./mini tests/hello_musl.elf
 
+readpath: tests/readpath.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/readpath.elf /hello.txt
+
 clean:
 	rm -f mini tests/*.elf
 
-.PHONY: all run musl clean
+.PHONY: all run musl readpath clean
