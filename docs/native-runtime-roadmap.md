@@ -238,6 +238,19 @@ cd native && make run
 - 验收：`tests/a64_hello_musl.c` 输出 `aarch64 musl hello`；`tests/a64_musl_cat.c` 读取 `/hello.txt` 并打印。均为构建机、静态 musl、窄路径，不是通用 libc。
 - 明确缺口：`printf` 的格式转换/stdio 缓冲仍未对齐，旧 `brk` 分配器的 `malloc` 仍返回 null；线程、信号和大部分 SIMD 尚未跑通；`mmap` 只有最小匿名实现。
 
+### N3.2：engine / kernel 分层（本轮）
+
+- `native/mini.c` 只保留 x86_64 解释器、寄存器/内存映射、ELF 加载和 `step`。
+- `kernel/mk/kernel.c` 接管 syscall 入口、fd 表、guest 路径、rootfs 门禁和
+  `openat`/`read`/`write`/`stat`/`getdents64`/`chdir` 等语义；`native/mini.h`
+  定义 `cpu` 与 guest 访存接口。
+- guest `syscall` 由 `mk_syscall(c)` 直接服务，不经过 ptrace，不使用 QEMU。
+- 回归：`cat`、`ls`、`cwdread`、`symlink`、`openat2`、`statx`、`mmapfile`、
+  `sharedmap`、`mremap`、`statfs`、`pipe`、`fsops` 在构建机退出 0；
+  `/outside -> /etc` 被拒绝。
+- 明确缺口：rootfs 仍是宿主目录而非对象存储；没有进程/信号/PTY/COW；
+  不是安全沙箱。
+
 ## 5. 下一步
 
 N1/N1.5/N2.2/N2.5/N2.6/N2.7/N2.8/N2.9 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N3.2：把 aarch64 推进到 `mmap`/堆和一个真正的静态 musl 程序，再做 COW 与强制 `mprotect`；不同时接 Android。

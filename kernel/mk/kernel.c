@@ -1,0 +1,983 @@
+/* Motoko user-space kernel: path, fd table, and syscall service.
+ * Compiled with the x86_64 interpreter; it never pokes host registers. */
+#define _GNU_SOURCE
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/time.h>
+#include <sys/utsname.h>
+#include <sys/sysmacros.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+#include "../../native/mini.h"
+
+static int guest_fd(cpu *c, int fd) {
+    if (fd < 0 || fd >= 16) return -1;
+    return c->fds[fd];
+}
+
+static int alloc_fd(cpu *c, int host_fd, const char *host_path) {
+    for (int i = 3; i < 16; i++) {
+        if (c->fds[i] < 0) {
+            c->fds[i] = host_fd;
+            snprintf(c->fdpath[i], sizeof(c->fdpath[i]), "%s", host_path);
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int guest_path(cpu *c, const char *guest, char *out, size_t cap);
+static int under_root(cpu *c, const char *path);
+
+/* Normalize an absolute guest path without touching the host. `..` folds
+ * within the guest namespace and is clamped at `/`, so it can never climb
+ * above the guest root. */
+static int guest_abs(const char *in, char *out, size_t cap) {
+    if (in[0] != '/') return -EINVAL;
+    size_t used = 0;
+    const char *p = in;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *q = p;
+        while (*q && *q != '/') q++;
+        size_t n = (size_t)(q - p);
+        if (n == 1 && p[0] == '.') { p = q; continue; }
+        if (n == 2 && p[0] == '.' && p[1] == '.') {
+            while (used > 1 && out[used - 1] != '/') used--;
+            if (used > 1) used--;
+            p = q;
+            continue;
+        }
+        if (used + 1 + n >= cap) return -ENAMETOOLONG;
+        out[used++] = '/';
+        memcpy(out + used, p, n);
+        used += n;
+        p = q;
+    }
+    if (used == 0) {
+        if (cap < 2) return -ENAMETOOLONG;
+        out[used++] = '/';
+    }
+    out[used] = 0;
+    return 0;
+}
+
+/* Resolve an absolute or dirfd-relative guest path to a host path. */
+static int guest_path_at(cpu *c, int dirfd, const char *name, char *out, size_t cap) {
+    if (!name[0]) return -ENOENT;
+    char base[PATH_MAX], joined[PATH_MAX], norm[PATH_MAX];
+    if (name[0] == '/') {
+        int e = guest_abs(name, norm, sizeof(norm));
+        if (e != 0) return e;
+    } else {
+        if (dirfd == AT_FDCWD) {
+            snprintf(base, sizeof(base), "%s", c->cwd);
+        } else {
+            if (dirfd < 0 || dirfd >= 16 || c->fds[dirfd] < 0 || !c->fdpath[dirfd][0])
+                return -EBADF;
+            const char *hp = c->fdpath[dirfd];
+            size_t rl = strlen(c->root);
+            if (!under_root(c, hp)) return -EBADF;
+            if (strlen(hp) == rl) snprintf(base, sizeof(base), "/");
+            else snprintf(base, sizeof(base), "%s", hp + rl);
+        }
+        size_t bl = strlen(base), nl = strlen(name);
+        if (bl + 1 + nl >= sizeof(joined)) return -ENAMETOOLONG;
+        memcpy(joined, base, bl);
+        joined[bl] = '/';
+        memcpy(joined + bl + 1, name, nl + 1);
+        int e = guest_abs(joined, norm, sizeof(norm));
+        if (e != 0) return e;
+    }
+    return guest_path(c, norm, out, cap);
+}
+
+static int under_root(cpu *c, const char *path) {
+    size_t rl = strlen(c->root);
+    if (rl == 1 && c->root[0] == '/') return path[0] == '/';
+    return strncmp(path, c->root, rl) == 0 && (!path[rl] || path[rl] == '/');
+}
+
+/* Resolve symlinks, then require the real target to stay below guest root.
+ * For a create, the final component may not exist, so check its parent. */
+static int secure_host_path(cpu *c, const char *host,
+                            int follow_final, char *out, size_t cap) {
+    char rp[PATH_MAX];
+    if (follow_final && realpath(host, rp) != NULL) {
+        if (!under_root(c, rp)) return -EACCES;
+        if (strlen(rp) >= cap) return -ENAMETOOLONG;
+        snprintf(out, cap, "%s", rp);
+        return 0;
+    }
+    if (follow_final && errno != ENOENT) return -errno;
+
+    char parent[PATH_MAX], base[PATH_MAX];
+    if (strlen(host) >= sizeof(parent)) return -ENAMETOOLONG;
+    snprintf(parent, sizeof(parent), "%s", host);
+    char *slash = strrchr(parent, '/');
+    if (!slash) return -ENOENT;
+    snprintf(base, sizeof(base), "%s", slash + 1);
+    if (slash == parent) slash[1] = 0;
+    else *slash = 0;
+    if (realpath(parent, rp) == NULL) return -errno;
+    if (!under_root(c, rp)) return -EACCES;
+    size_t used = strlen(rp), bl = strlen(base);
+    if (used + 1 + bl >= cap) return -ENAMETOOLONG;
+    memcpy(out, rp, used);
+    if (used == 0 || rp[used - 1] != '/') out[used++] = '/';
+    memcpy(out + used, base, bl + 1);
+    return 0;
+}
+
+static int do_openat(cpu *c, int dirfd, const char *guest,
+                     int flags, mode_t mode) {
+    char host[PATH_MAX], real[PATH_MAX];
+    int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
+    if (e != 0) return e;
+    int follow = (flags & O_NOFOLLOW) ? 0 : 1;
+    e = secure_host_path(c, host, follow, real, sizeof(real));
+    if (e != 0) return e;
+    int fd = open(real, flags | O_CLOEXEC, mode);
+    if (fd < 0) return -errno;
+    int gfd = alloc_fd(c, fd, real);
+    if (gfd < 0) { close(fd); return -EMFILE; }
+    return gfd;
+}
+
+static int readlink_guest(cpu *c, int dirfd, const char *name,
+                          uint8_t *buf, size_t len) {
+    char host[PATH_MAX], real[PATH_MAX], target[PATH_MAX];
+    int e = guest_path_at(c, dirfd, name, host, sizeof(host));
+    if (e != 0) return e;
+    e = secure_host_path(c, host, 0, real, sizeof(real));
+    if (e != 0) return e;
+    ssize_t n = readlink(real, target, sizeof(target) - 1);
+    if (n < 0) return -errno;
+    target[n] = 0;
+    if (target[0] == '/') {
+        if (!under_root(c, target)) return -EACCES;
+        size_t rl = strlen(c->root);
+        if (strlen(target) == rl) snprintf(target, sizeof(target), "/");
+        else snprintf(target, sizeof(target), "%s", target + rl);
+    } else {
+        char resolved[PATH_MAX];
+        if (realpath(real, resolved) == NULL || !under_root(c, resolved)) return -EACCES;
+    }
+    n = (ssize_t)strlen(target);
+    size_t copy = (size_t)n < len ? (size_t)n : len;
+    if (copy) memcpy(buf, target, copy);
+    return (int)n;
+}
+
+static int guest_str(cpu *c, uint64_t va, char *out, size_t cap) {
+    for (size_t i = 0; i < cap; i++) {
+        uint8_t *p = guest_ptr(c, va + i, 1);
+        if (!p) return -1;
+        out[i] = (char)*p;
+        if (!out[i]) return 0;
+    }
+    return -1;
+}
+
+/* Map an absolute guest path under the configured guest root. */
+static int guest_path(cpu *c, const char *guest, char *out, size_t cap) {
+    char norm[PATH_MAX];
+    int e = guest_abs(guest, norm, sizeof(norm));
+    if (e != 0) return e;
+    size_t rl = strlen(c->root);
+    if (rl >= cap) return -ENAMETOOLONG;
+    memcpy(out, c->root, rl);
+    size_t used = rl;
+    if (strcmp(norm, "/") != 0) {
+        if (used + strlen(norm) >= cap) return -ENAMETOOLONG;
+        memcpy(out + used, norm, strlen(norm) + 1);
+        used += strlen(norm);
+    } else {
+        out[used] = 0;
+    }
+    return 0;
+}
+
+
+static void sb_put16(uint8_t *p, size_t off, uint16_t v) { memcpy(p + off, &v, 2); }
+static void sb_put32(uint8_t *p, size_t off, uint32_t v) { memcpy(p + off, &v, 4); }
+static void sb_put64(uint8_t *p, size_t off, uint64_t v) { memcpy(p + off, &v, 8); }
+static void sb_time(uint8_t *p, size_t off, const struct timespec *ts) {
+    sb_put64(p, off, (uint64_t)ts->tv_sec);
+    sb_put64(p, off + 8, (uint64_t)ts->tv_nsec);
+}
+
+
+int mk_syscall(cpu *c) {
+            uint64_t nr = reg(c, 0);
+            if (nr == 1) {
+                uint64_t fd = reg(c, 7), buf = reg(c, 6), len = reg(c, 2);
+                uint8_t *p = guest_ptr(c, buf, len);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                if (getenv("MINI_DEBUG")) {
+                    fprintf(stderr, "mini: write fd=%llu buf=%#llx len=%llu bytes=",
+                            (unsigned long long)fd, (unsigned long long)buf,
+                            (unsigned long long)len);
+                    for (uint64_t i = 0; i < len && i < 8; i++) fprintf(stderr, "%02x ", p[i]);
+                    fprintf(stderr, "\n");
+                }
+                int hfd = guest_fd(c, (int)fd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                ssize_t n = write(hfd, p, (size_t)len);
+                set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
+                return 0;
+            }
+            if (nr == 257 || nr == 2) { /* openat / open */
+                int dirfd = (int)reg(c, 7);
+                uint64_t pathva = reg(c, 6);
+                int flags = (int)reg(c, 2);
+                mode_t mode = (mode_t)reg(c, 10);
+                if (nr == 2) { dirfd = AT_FDCWD; pathva = reg(c, 7); flags = (int)reg(c, 6); mode = (mode_t)reg(c, 2); }
+                char guest[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int r = do_openat(c, dirfd, guest, flags, mode);
+                set_reg(c, 0, (uint64_t)r);
+                return 0;
+            }
+            if (nr == 437) { /* openat2 */
+                int dirfd = (int)reg(c, 7);
+                uint64_t pathva = reg(c, 6), howva = reg(c, 2), sz = reg(c, 10);
+                char guest[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (sz < 24) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
+                uint8_t *hp = guest_ptr(c, howva, 24);
+                if (!hp) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                uint64_t how[3];
+                memcpy(how, hp, sizeof(how));
+                int flags = (int)how[0];
+                mode_t mode = (mode_t)how[1];
+                uint64_t resolve = how[2];
+                /* We already enforce RESOLVE_IN_ROOT/BENEATH semantics by
+                 * confining every path to the guest root; reject unknown bits. */
+                if (resolve & ~0x3fULL) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
+                int r = do_openat(c, dirfd, guest, flags, mode);
+                set_reg(c, 0, (uint64_t)r);
+                return 0;
+            }
+            if (nr == 32) { /* dup */
+                int gfd = (int)reg(c, 7);
+                int hfd = guest_fd(c, gfd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                int nh = dup(hfd);
+                if (nh < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                int ng = alloc_fd(c, nh, c->fdpath[gfd]);
+                if (ng < 0) { close(nh); set_reg(c, 0, (uint64_t)-EMFILE); return 0; }
+                set_reg(c, 0, (uint64_t)ng);
+                return 0;
+            }
+            if (nr == 33 || nr == 292) { /* dup2 / dup3 */
+                int oldfd = (int)reg(c, 7), newfd = (int)reg(c, 6);
+                int hfd = guest_fd(c, oldfd);
+                if (hfd < 0 || newfd < 0 || newfd >= 16) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                if (newfd == oldfd) { set_reg(c, 0, (uint64_t)newfd); return 0; }
+                int nh = dup(hfd);
+                if (nh < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                if (c->fds[newfd] >= 0) close(c->fds[newfd]);
+                c->fds[newfd] = nh;
+                snprintf(c->fdpath[newfd], sizeof(c->fdpath[newfd]), "%s", c->fdpath[oldfd]);
+                set_reg(c, 0, (uint64_t)newfd);
+                return 0;
+            }
+            if (nr == 22 || nr == 293) { /* pipe / pipe2 */
+                int p[2];
+                if (pipe(p) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                int g0 = alloc_fd(c, p[0], "");
+                int g1 = (g0 < 0) ? -1 : alloc_fd(c, p[1], "");
+                if (g0 < 0 || g1 < 0) {
+                    if (g0 >= 0) { close(c->fds[g0]); c->fds[g0] = -1; c->fdpath[g0][0] = 0; }
+                    close(p[0]); close(p[1]);
+                    set_reg(c, 0, (uint64_t)-EMFILE);
+                    return 0;
+                }
+                uint8_t *out = guest_ptr(c, reg(c, 7), 8);
+                if (!out) {
+                    close(p[0]); close(p[1]);
+                    c->fds[g0] = -1; c->fds[g1] = -1;
+                    set_reg(c, 0, (uint64_t)-EFAULT);
+                    return 0;
+                }
+                int32_t fds[2] = { g0, g1 };
+                memcpy(out, fds, 8);
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 72) { /* fcntl */
+                int gfd = (int)reg(c, 7);
+                int cmd = (int)reg(c, 6);
+                long arg = (long)reg(c, 2);
+                int hfd = guest_fd(c, gfd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+                    int nh = fcntl(hfd, cmd, arg);
+                    if (nh < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                    int ngfd = alloc_fd(c, nh, c->fdpath[gfd]);
+                    if (ngfd < 0) {
+                        close(nh);
+                        set_reg(c, 0, (uint64_t)-EMFILE);
+                        return 0;
+                    }
+                    set_reg(c, 0, (uint64_t)ngfd);
+                    return 0;
+                }
+                long r = fcntl(hfd, cmd, arg);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : (uint64_t)r);
+                return 0;
+            }
+            if (nr == 88 || nr == 266) { /* symlink / symlinkat */
+                int newdir = (nr == 266) ? (int)reg(c, 6) : AT_FDCWD;
+                uint64_t tgtva = reg(c, 7);
+                uint64_t linkva = (nr == 266) ? reg(c, 2) : reg(c, 6);
+                char target[PATH_MAX], linkg[PATH_MAX], linkh[PATH_MAX], linkr[PATH_MAX], thost[PATH_MAX];
+                if (guest_str(c, tgtva, target, sizeof(target)) != 0 ||
+                    guest_str(c, linkva, linkg, sizeof(linkg)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (target[0] == '/') {
+                    int e = guest_path(c, target, thost, sizeof(thost));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                } else {
+                    snprintf(thost, sizeof(thost), "%s", target);
+                }
+                int e = guest_path_at(c, newdir, linkg, linkh, sizeof(linkh));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, linkh, 0, linkr, sizeof(linkr));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = (nr == 266) ? symlinkat(thost, AT_FDCWD, linkr) : symlink(thost, linkr);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 86 || nr == 265) { /* link / linkat */
+                int olddir = (nr == 265) ? (int)reg(c, 7) : AT_FDCWD;
+                int newdir = (nr == 265) ? (int)reg(c, 2) : AT_FDCWD;
+                uint64_t oldva = (nr == 265) ? reg(c, 6) : reg(c, 7);
+                uint64_t newva = (nr == 265) ? reg(c, 10) : reg(c, 6);
+                int flags = (nr == 265) ? (int)reg(c, 8) : 0;
+                char g1[PATH_MAX], g2[PATH_MAX], h1[PATH_MAX], h2[PATH_MAX], r1[PATH_MAX], r2[PATH_MAX];
+                if (guest_str(c, oldva, g1, sizeof(g1)) != 0 || guest_str(c, newva, g2, sizeof(g2)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, olddir, g1, h1, sizeof(h1));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = guest_path_at(c, newdir, g2, h2, sizeof(h2));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, h1, (flags & AT_SYMLINK_FOLLOW) ? 1 : 0, r1, sizeof(r1));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, h2, 0, r2, sizeof(r2));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = link(r1, r2);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 83 || nr == 258) { /* mkdir / mkdirat */
+                int dirfd = (nr == 258) ? (int)reg(c, 7) : AT_FDCWD;
+                uint64_t pathva = (nr == 258) ? reg(c, 6) : reg(c, 7);
+                mode_t mode = (mode_t)((nr == 258) ? reg(c, 2) : reg(c, 6));
+                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, host, 0, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = mkdir(real, mode);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 84) { /* rmdir */
+                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, reg(c, 7), guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, AT_FDCWD, guest, host, sizeof(host));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, host, 0, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = rmdir(real);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 87 || nr == 263) { /* unlink / unlinkat */
+                int dirfd = (nr == 263) ? (int)reg(c, 7) : AT_FDCWD;
+                uint64_t pathva = (nr == 263) ? reg(c, 6) : reg(c, 7);
+                int flags = (nr == 263) ? (int)reg(c, 2) : 0;
+                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, host, 0, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = unlinkat(AT_FDCWD, real, flags);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 82 || nr == 264) { /* rename / renameat */
+                int olddir = (nr == 264) ? (int)reg(c, 7) : AT_FDCWD;
+                int newdir = (nr == 264) ? (int)reg(c, 2) : AT_FDCWD;
+                uint64_t oldva = (nr == 264) ? reg(c, 6) : reg(c, 7);
+                uint64_t newva = (nr == 264) ? reg(c, 10) : reg(c, 6);
+                char g1[PATH_MAX], g2[PATH_MAX], h1[PATH_MAX], h2[PATH_MAX], r1[PATH_MAX], r2[PATH_MAX];
+                if (guest_str(c, oldva, g1, sizeof(g1)) != 0 || guest_str(c, newva, g2, sizeof(g2)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, olddir, g1, h1, sizeof(h1));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = guest_path_at(c, newdir, g2, h2, sizeof(h2));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, h1, 0, r1, sizeof(r1));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = secure_host_path(c, h2, 0, r2, sizeof(r2));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = rename(r1, r2);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 80) { /* chdir */
+                uint64_t pathva = reg(c, 7);
+                char name[PATH_MAX], joined[PATH_MAX], guest[PATH_MAX], host[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (name[0] == '/') {
+                    if (strlen(name) >= sizeof(joined)) { set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0; }
+                    snprintf(joined, sizeof(joined), "%s", name);
+                } else {
+                    size_t cl = strlen(c->cwd), nl = strlen(name);
+                    if (cl + 1 + nl >= sizeof(joined)) { set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0; }
+                    memcpy(joined, c->cwd, cl);
+                    joined[cl] = '/';
+                    memcpy(joined + cl + 1, name, nl + 1);
+                }
+                int e = guest_abs(joined, guest, sizeof(guest));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = guest_path(c, guest, host, sizeof(host));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                char real[PATH_MAX];
+                e = secure_host_path(c, host, 1, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                struct stat st;
+                if (stat(real, &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                if (!S_ISDIR(st.st_mode)) { set_reg(c, 0, (uint64_t)-ENOTDIR); return 0; }
+                snprintf(c->cwd, sizeof(c->cwd), "%s", guest);
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 81) { /* fchdir */
+                int gfd = (int)reg(c, 7);
+                int hfd = guest_fd(c, gfd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                const char *hp = c->fdpath[gfd];
+                size_t rl = strlen(c->root);
+                if (!under_root(c, hp)) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                char guest[PATH_MAX];
+                if (strlen(hp) == rl) snprintf(guest, sizeof(guest), "/");
+                else snprintf(guest, sizeof(guest), "%s", hp + rl);
+                struct stat st;
+                if (fstat(hfd, &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                if (!S_ISDIR(st.st_mode)) { set_reg(c, 0, (uint64_t)-ENOTDIR); return 0; }
+                snprintf(c->cwd, sizeof(c->cwd), "%s", guest);
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 79) { /* getcwd */
+                uint64_t buf = reg(c, 7), size = reg(c, 6);
+                size_t n = strlen(c->cwd);
+                if (size < n + 1) { set_reg(c, 0, (uint64_t)-ERANGE); return 0; }
+                uint8_t *p = guest_ptr(c, buf, size);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                memcpy(p, c->cwd, n + 1);
+                set_reg(c, 0, n);
+                return 0;
+            }
+            if (nr == 332) { /* statx */
+                int dirfd = (int)reg(c, 7);
+                uint64_t pathva = reg(c, 6), flags = reg(c, 2), bufva = reg(c, 8);
+                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int follow = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1;
+                struct stat st;
+                if ((flags & AT_EMPTY_PATH) && guest[0] == 0) {
+                    if (dirfd < 0 || dirfd >= 16 || !c->fdpath[dirfd][0]) {
+                        set_reg(c, 0, (uint64_t)-EBADF); return 0;
+                    }
+                    snprintf(real, sizeof(real), "%s", c->fdpath[dirfd]);
+                    if (stat(real, &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                } else {
+                    int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                    e = secure_host_path(c, host, follow, real, sizeof(real));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                    if ((follow ? stat(real, &st) : lstat(real, &st)) < 0) {
+                        set_reg(c, 0, (uint64_t)-errno); return 0;
+                    }
+                }
+                uint8_t *p = guest_ptr(c, bufva, 256);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                memset(p, 0, 256);
+                sb_put32(p, 0, 0x7ff); /* STATX_BASIC_STATS */
+                sb_put32(p, 4, (uint32_t)st.st_blksize);
+                sb_put32(p, 16, (uint32_t)st.st_nlink);
+                sb_put32(p, 20, (uint32_t)st.st_uid);
+                sb_put32(p, 24, (uint32_t)st.st_gid);
+                sb_put16(p, 28, (uint16_t)st.st_mode);
+                sb_put64(p, 32, (uint64_t)st.st_ino);
+                sb_put64(p, 40, (uint64_t)st.st_size);
+                sb_put64(p, 48, (uint64_t)st.st_blocks);
+                sb_time(p, 64, &st.st_atim);
+                sb_time(p, 96, &st.st_ctim);
+                sb_time(p, 112, &st.st_mtim);
+                sb_put32(p, 128, (uint32_t)major(st.st_rdev));
+                sb_put32(p, 132, (uint32_t)minor(st.st_rdev));
+                sb_put32(p, 136, (uint32_t)major(st.st_dev));
+                sb_put32(p, 140, (uint32_t)minor(st.st_dev));
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 21 || nr == 269 || nr == 439) { /* access / faccessat / faccessat2 */
+                int dirfd = (nr == 21) ? AT_FDCWD : (int)reg(c, 7);
+                uint64_t pathva = (nr == 21) ? reg(c, 7) : reg(c, 6);
+                int mode = (int)((nr == 21) ? reg(c, 6) : reg(c, 2));
+                int flags = (nr == 21) ? 0 : (int)reg(c, 10);
+                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int follow = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1;
+                e = secure_host_path(c, host, follow, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                int r = faccessat(AT_FDCWD, real, mode, flags);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 318) { /* getrandom */
+                uint64_t buf = reg(c, 7), len = reg(c, 6), flags = reg(c, 2);
+                if (len == 0) { set_reg(c, 0, 0); return 0; }
+                uint8_t *p = guest_ptr(c, buf, len);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                long r = syscall(SYS_getrandom, p, len, flags);
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : (uint64_t)r);
+                return 0;
+            }
+            if (nr == 228) { /* clock_gettime */
+                int clk = (int)reg(c, 7);
+                uint64_t tp = reg(c, 6);
+                uint8_t *p = guest_ptr(c, tp, 16);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                struct timespec ts;
+                if (clock_gettime(clk, &ts) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                memcpy(p, &ts, 16);
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 96) { /* gettimeofday */
+                uint64_t tv = reg(c, 7);
+                uint8_t *p = guest_ptr(c, tv, 16);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                struct timeval t;
+                if (gettimeofday(&t, NULL) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                memcpy(p, &t, 16);
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 201) { /* time */
+                uint64_t loc = reg(c, 7);
+                time_t t = time(NULL);
+                if (loc) {
+                    uint8_t *p = guest_ptr(c, loc, 8);
+                    if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                    memcpy(p, &t, 8);
+                }
+                set_reg(c, 0, (uint64_t)t);
+                return 0;
+            }
+            if (nr == 24) { set_reg(c, 0, 0); return 0; } /* sched_yield */
+            if (nr == 3) { /* close */
+                int gfd = (int)reg(c, 7);
+                int hfd = guest_fd(c, gfd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                int r = close(hfd);
+                c->fds[gfd] = -1;
+                c->fdpath[gfd][0] = 0;
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                return 0;
+            }
+            if (nr == 8) { /* lseek */
+                int gfd = (int)reg(c, 7);
+                int hfd = guest_fd(c, gfd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                off_t r = lseek(hfd, (off_t)(int64_t)reg(c, 6), (int)reg(c, 2));
+                set_reg(c, 0, r < 0 ? (uint64_t)-errno : (uint64_t)r);
+                return 0;
+            }
+            if (nr == 0) { /* read */
+                uint64_t fd = reg(c, 7), buf = reg(c, 6), len = reg(c, 2);
+                uint8_t *p = guest_ptr(c, buf, len);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                int hfd = guest_fd(c, (int)fd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                ssize_t n = read(hfd, p, (size_t)len);
+                set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
+                return 0;
+            }
+            if (nr == 89 || nr == 267) { /* readlink / readlinkat */
+                int dirfd = (nr == 267) ? (int)reg(c, 7) : AT_FDCWD;
+                uint64_t pathva = (nr == 267) ? reg(c, 6) : reg(c, 7);
+                uint64_t bufva = (nr == 267) ? reg(c, 2) : reg(c, 6);
+                uint64_t len = (nr == 267) ? reg(c, 10) : reg(c, 2);
+                char name[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                uint8_t *p = guest_ptr(c, bufva, len);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                int r = readlink_guest(c, dirfd, name, p, (size_t)len);
+                set_reg(c, 0, (uint64_t)(int64_t)r);
+                return 0;
+            }
+            if (nr == 4 || nr == 6) { /* stat / lstat */
+                uint64_t pathva = reg(c, 7), stva = reg(c, 6);
+                char name[PATH_MAX], host[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (guest_path_at(c, AT_FDCWD, name, host, sizeof(host)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENOENT); return 0;
+                }
+                uint8_t *p = guest_ptr(c, stva, sizeof(struct stat));
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                char real[PATH_MAX];
+                int se = secure_host_path(c, host, (nr == 6) ? 0 : 1, real, sizeof(real));
+                if (se != 0) { set_reg(c, 0, (uint64_t)se); return 0; }
+                struct stat st;
+                int r = (nr == 6) ? lstat(real, &st) : stat(real, &st);
+                if (r < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                memcpy(p, &st, sizeof(st));
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 5) { /* fstat */
+                int gfd = (int)reg(c, 7);
+                int hfd = guest_fd(c, gfd);
+                uint64_t stva = reg(c, 6);
+                uint8_t *p = guest_ptr(c, stva, sizeof(struct stat));
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                struct stat st;
+                if (fstat(hfd, &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                memcpy(p, &st, sizeof(st));
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 137 || nr == 138) { /* statfs / fstatfs */
+                struct statfs hs;
+                int hfd = -1;
+                if (nr == 138) {
+                    hfd = guest_fd(c, (int)reg(c, 7));
+                    if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                    if (fstatfs(hfd, &hs) != 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                } else {
+                    uint64_t pathva = reg(c, 7);
+                    char gp[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                    if (guest_str(c, pathva, gp, sizeof(gp)) != 0 ||
+                        guest_path(c, gp, host, sizeof(host)) != 0 ||
+                        secure_host_path(c, host, 1, real, sizeof(real)) != 0) {
+                        set_reg(c, 0, (uint64_t)-EFAULT); return 0;
+                    }
+                    if (statfs(real, &hs) != 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                }
+                uint8_t *out = guest_ptr(c, reg(c, 6), 120);
+                if (!out) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                memset(out, 0, 120);
+                uint64_t v;
+                v = (uint64_t)hs.f_type; memcpy(out + 0, &v, 8);
+                v = (uint64_t)hs.f_bsize; memcpy(out + 8, &v, 8);
+                v = (uint64_t)hs.f_blocks; memcpy(out + 16, &v, 8);
+                v = (uint64_t)hs.f_bfree; memcpy(out + 24, &v, 8);
+                v = (uint64_t)hs.f_bavail; memcpy(out + 32, &v, 8);
+                v = (uint64_t)hs.f_files; memcpy(out + 40, &v, 8);
+                v = (uint64_t)hs.f_ffree; memcpy(out + 48, &v, 8);
+                memcpy(out + 56, &hs.f_fsid, 8);
+                v = (uint64_t)hs.f_namelen; memcpy(out + 64, &v, 8);
+                v = (uint64_t)hs.f_frsize; memcpy(out + 72, &v, 8);
+                v = (uint64_t)hs.f_flags; memcpy(out + 80, &v, 8);
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 262) { /* newfstatat */
+                int dirfd = (int)reg(c, 7);
+                uint64_t pathva = reg(c, 6), stva = reg(c, 2);
+                int flags = (int)reg(c, 10);
+                char name[PATH_MAX], host[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                uint8_t *p = guest_ptr(c, stva, sizeof(struct stat));
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                struct stat st;
+                if (!name[0] && (flags & AT_EMPTY_PATH)) {
+                    int hfd = guest_fd(c, dirfd);
+                    if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                    if (fstat(hfd, &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                } else {
+                    int e = guest_path_at(c, dirfd, name, host, sizeof(host));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                    int hflags = flags & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH);
+                    char real[PATH_MAX];
+                    int se = secure_host_path(c, host, (hflags & AT_SYMLINK_NOFOLLOW) ? 0 : 1,
+                                              real, sizeof(real));
+                    if (se != 0) { set_reg(c, 0, (uint64_t)se); return 0; }
+                    if (fstatat(AT_FDCWD, real, &st, hflags) < 0) {
+                        set_reg(c, 0, (uint64_t)-errno); return 0;
+                    }
+                }
+                memcpy(p, &st, sizeof(st));
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 217) { /* getdents64 */
+                int gfd = (int)reg(c, 7);
+                uint64_t buf = reg(c, 6), len = reg(c, 2);
+                int hfd = guest_fd(c, gfd);
+                uint8_t *p = guest_ptr(c, buf, len);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                long n = syscall(SYS_getdents64, hfd, p, (size_t)len);
+                set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
+                return 0;
+            }
+            if (nr == 63) { /* uname */
+                uint8_t *p = guest_ptr(c, reg(c, 7), sizeof(struct utsname));
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                struct utsname u;
+                memset(&u, 0, sizeof(u));
+                snprintf(u.sysname, sizeof(u.sysname), "Motoko");
+                snprintf(u.nodename, sizeof(u.nodename), "motoko-native");
+                snprintf(u.release, sizeof(u.release), "N2");
+                snprintf(u.version, sizeof(u.version), "Motoko native runtime");
+                snprintf(u.machine, sizeof(u.machine), "x86_64");
+                memcpy(p, &u, sizeof(u));
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 102 || nr == 107) { set_reg(c, 0, 1000); return 0; } /* getuid/geteuid */
+            if (nr == 104 || nr == 108) { set_reg(c, 0, 1000); return 0; } /* getgid/getegid */
+            if (nr == 39) { set_reg(c, 0, 1); return 0; } /* getpid */
+            if (nr == 110) { set_reg(c, 0, 0); return 0; } /* getppid */
+            if (nr == 186) { set_reg(c, 0, 1); return 0; } /* gettid */
+            if (nr == 9) { /* mmap: anonymous, private snapshot, or shared file */
+                uint64_t addr = reg(c, 7), len = reg(c, 6);
+                int prot = (int)reg(c, 2);
+                int flags = (int)reg(c, 10);
+                int gfd = (int)reg(c, 8);
+                uint64_t off = reg(c, 9);
+                (void)addr;
+                if (len == 0) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
+                if (flags & MAP_FIXED) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
+                int shared = !!(flags & MAP_SHARED);
+                if (shared && (flags & MAP_ANONYMOUS)) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
+                uint64_t rounded = (len + 4095ULL) & ~4095ULL;
+                if (rounded < len || rounded > (64ULL << 20)) {
+                    set_reg(c, 0, (uint64_t)-ENOMEM); return 0;
+                }
+                if (off & 4095ULL) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
+                int hfd = -1;
+                if (!(flags & MAP_ANONYMOUS)) {
+                    hfd = guest_fd(c, gfd);
+                    if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                }
+                if (c->nvma >= 32) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                if (c->map_top + rounded < c->map_top) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                uint64_t base = c->map_top;
+                uint8_t *host;
+                if (shared) {
+                    host = mmap(NULL, rounded, prot, MAP_SHARED, hfd, (off_t)off);
+                    if (host == MAP_FAILED) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                } else {
+                    host = mmap(NULL, rounded, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    if (host == MAP_FAILED) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                    if (hfd >= 0) {
+                        size_t done = 0;
+                        while (done < rounded) {
+                            ssize_t n = pread(hfd, host + done, rounded - done, (off_t)(off + done));
+                            if (n < 0) {
+                                munmap(host, rounded);
+                                set_reg(c, 0, (uint64_t)-errno);
+                                return 0;
+                            }
+                            if (n == 0) break; /* short file: anonymous tail stays zero */
+                            done += (size_t)n;
+                        }
+                    }
+                }
+                c->vmas[c->nvma].base = base;
+                c->vmas[c->nvma].size = rounded;
+                c->vmas[c->nvma].host = host;
+                c->vmas[c->nvma].shared = shared;
+                c->vmas[c->nvma].prot = prot;
+                c->nvma++;
+                c->map_top += rounded;
+                set_reg(c, 0, base);
+                return 0;
+            }
+            if (nr == 11) { /* munmap: exact VMA only */
+                uint64_t addr = reg(c, 7), len = reg(c, 6);
+                for (int i = 0; i < c->nvma; i++) {
+                    if (c->vmas[i].base == addr && len == c->vmas[i].size) {
+                        munmap(c->vmas[i].host, c->vmas[i].size);
+                        c->vmas[i] = c->vmas[c->nvma - 1];
+                        c->nvma--;
+                        set_reg(c, 0, 0);
+                        return 0;
+                    }
+                }
+                set_reg(c, 0, (uint64_t)-EINVAL);
+                return 0;
+            }
+            if (nr == 25) { /* mremap: anonymous/private resizing, MAYMOVE */
+                uint64_t oldaddr = reg(c, 7), oldlen = reg(c, 6), newlen = reg(c, 2);
+                int flags = (int)reg(c, 10);
+                if (flags & (MREMAP_FIXED | MREMAP_DONTUNMAP)) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
+                uint64_t nr = (newlen + 4095ULL) & ~4095ULL;
+                uint64_t orr = (oldlen + 4095ULL) & ~4095ULL;
+                if (nr < newlen || nr > (64ULL << 20)) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                for (int i = 0; i < c->nvma; i++) {
+                    guest_vma *v = &c->vmas[i];
+                    if (v->base != oldaddr || v->size != orr) continue;
+                    if (v->shared) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
+                    if (nr <= v->size) {
+                        v->size = nr;
+                        set_reg(c, 0, oldaddr);
+                        return 0;
+                    }
+                    if (!(flags & MREMAP_MAYMOVE)) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                    if (c->map_top + nr < c->map_top) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                    uint8_t *nh = mmap(NULL, nr, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    if (nh == MAP_FAILED) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                    memcpy(nh, v->host, v->size);
+                    uint64_t nb = c->map_top;
+                    munmap(v->host, v->size);
+                    v->host = nh;
+                    v->base = nb;
+                    v->size = nr;
+                    c->map_top += nr;
+                    set_reg(c, 0, nb);
+                    return 0;
+                }
+                set_reg(c, 0, (uint64_t)-EINVAL);
+                return 0;
+            }
+            if (nr == 26) { /* msync */
+                uint64_t addr = reg(c, 7), len = reg(c, 6);
+                int flags = (int)reg(c, 2);
+                for (int i = 0; i < c->nvma; i++) {
+                    guest_vma *v = &c->vmas[i];
+                    if (v->base == addr && (len == 0 || len == v->size)) {
+                        if (!v->shared) { set_reg(c, 0, 0); return 0; }
+                        int r = msync(v->host, len ? len : v->size, flags);
+                        set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
+                        return 0;
+                    }
+                }
+                set_reg(c, 0, (uint64_t)-EINVAL);
+                return 0;
+            }
+            if (nr == 28) { set_reg(c, 0, 0); return 0; } /* madvise */
+            if (nr == 10) { set_reg(c, 0, 0); return 0; } /* mprotect */
+            if (nr == 12) { /* brk */
+                uint64_t req = reg(c, 7);
+                if (req == 0) { set_reg(c, 0, c->heap_cur); return 0; }
+                if (req < c->heap_base || req > c->heap_base + c->heap_size) {
+                    set_reg(c, 0, c->heap_cur);
+                    return 0;
+                }
+                c->heap_cur = req;
+                set_reg(c, 0, req);
+                return 0;
+            }
+            if (nr == 158) { /* arch_prctl */
+                uint64_t code = reg(c, 7), addr = reg(c, 6);
+                if (code == 0x1002) { c->fs_base = addr; set_reg(c, 0, 0); return 0; }
+                if (code == 0x1003) {
+                    uint8_t *p = guest_ptr(c, addr, 8);
+                    if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                    memcpy(p, &c->fs_base, 8);
+                    set_reg(c, 0, 0);
+                    return 0;
+                }
+                set_reg(c, 0, (uint64_t)-EINVAL);
+                return 0;
+            }
+            if (nr == 20) { /* writev */
+                int fd = (int)reg(c, 7);
+                uint64_t iov = reg(c, 6), cnt = reg(c, 2);
+                uint64_t total = 0;
+                for (uint64_t i = 0; i < cnt; i++) {
+                    uint8_t *q = guest_ptr(c, iov + i * 16, 16);
+                    if (!q) break;
+                    uint64_t base, len;
+                    memcpy(&base, q, 8);
+                    memcpy(&len, q + 8, 8);
+                    uint8_t *p = guest_ptr(c, base, len);
+                    if (!p) break;
+                    int hfd = guest_fd(c, fd);
+                    if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                    ssize_t n = write(hfd, p, (size_t)len);
+                    if (n < 0) { if (total) break; set_reg(c, 0, (uint64_t)-errno); return 0; }
+                    total += (uint64_t)n;
+                    if ((uint64_t)n < len) break;
+                }
+                set_reg(c, 0, total);
+                return 0;
+            }
+            if (nr == 16) { set_reg(c, 0, (uint64_t)-ENOTTY); return 0; } /* ioctl */
+            if (nr == 202) {
+                if (getenv("MINI_DEBUG")) fprintf(stderr, "futex at=%#llx u=%#llx op=%d val=%d lock=%d\n",
+                    (unsigned long long)c->rip, (unsigned long long)reg(c,7), (int)reg(c,6), (int)reg(c,2),
+                    (int)read32(c, reg(c,7)));
+                if ((reg(c, 6) & 0x7f) == 0) {
+                    uint8_t *p = guest_ptr(c, reg(c, 7), 4);
+                    if (p) { uint32_t z = 0; memcpy(p, &z, 4); }
+                    set_reg(c, 0, (uint64_t)-EAGAIN);
+                } else {
+                    set_reg(c, 0, 0);
+                }
+                return 0;
+            } /* futex: single-threaded */
+            if (nr == 218) { set_reg(c, 0, 1); return 0; } /* set_tid_address */
+            if (nr == 273) { set_reg(c, 0, 0); return 0; } /* set_robust_list */
+            if (nr == 334) { set_reg(c, 0, (uint64_t)-ENOSYS); return 0; } /* rseq */
+            if (nr == 60 || nr == 231) {
+                c->exit_code = (int)reg(c, 7);
+                return 1;
+            }
+            fprintf(stderr, "mini: unimplemented syscall %llu\n",
+                    (unsigned long long)nr);
+            return 127;
+        }

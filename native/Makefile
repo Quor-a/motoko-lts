@@ -4,8 +4,8 @@ MUSL_CC ?= musl-gcc
 
 all: mini tests/hello.elf tests/argv.elf tests/argv_str.elf
 
-mini: mini.c
-	$(CC) $(CFLAGS) -o $@ $<
+mini: mini.c mini.h ../kernel/mk/kernel.c
+	$(CC) $(CFLAGS) -o $@ mini.c ../kernel/mk/kernel.c
 
 a64mini: a64mini.c
 	$(CC) $(CFLAGS) -o $@ $<

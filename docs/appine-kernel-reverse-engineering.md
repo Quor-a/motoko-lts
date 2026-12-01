@@ -139,7 +139,7 @@ Appine 的 rootfs 不是 Android 目录树，而是一个**inode store**：
 - `/proc`、`/sys`、`/dev`、`/dev/pts`、cgroup2、mqueue 是合成文件系统，不是 Android 的真实视图。
 - inotify、FUSE、loop、xattr、POSIX ACL 都在 VFS 节点上实现。
 
-这点对 Motoko 很关键：如果继续用“guest 路径 + 宿主 realpath”做路径门禁，能防住一部分逃逸，但不是 Appine 那种结构上不可达。Motoko 的 M1 应该把 rootfs 抽象成对象存储/节点表，宿主只暴露对象句柄。
+这点对 Motoko 很关键：如果继续用“guest 路径 + 宿主 realpath”做路径门禁，能防住一部分逃逸，但不是 Appine 那种结构上不可达。Motoko 的 M2 应该把 rootfs 抽象成对象存储/节点表，宿主只暴露对象句柄。
 
 ## 8. TTY 与终端
 
@@ -189,12 +189,13 @@ Appine 的 rootfs 不是 Android 目录树，而是一个**inode store**：
 - 验收：静态 `cat /hello.txt` 输出；`/outside/passwd`、`/../etc/passwd` 被拒绝。
 - 位置：`kernel/mkernel/`。
 
-### M1：独立 CPU engine + kernel 分层
+### M1：独立 CPU engine + kernel 分层（本轮已落地 x86_64 版）
 
-- 把当前 `native/mini.c` 的 x86_64 解释器和 syscall/VFS 代码拆成 `engine` 与 `kernel` 两个库。
-- kernel 只接收 `SyscallFrame`（寄存器、guest 指针、fd 表），不直接读 guest 内存。
-- guest 指针通过 `copy_from_guest`/`copy_to_guest`，所有路径、结构体、iovec 都走这个接口。
-- 先支持 x86_64，再把同一 ABI 复用到 AArch64 engine。
+- `native/mini.c` 现在只保留 x86_64 解释器、寄存器/guest 内存映射、ELF 加载和 `step`。
+- `kernel/mk/kernel.c` 接管 syscall 入口、fd 表、guest 路径、rootfs 门禁和文件/内存 syscall 语义；`native/mini.h` 定义两者共享的 `cpu` 状态和 guest 访存原语。
+- guest `syscall` 直接调用 `mk_syscall(c)`，不经过 ptrace，不使用 QEMU；这是与 M0 的本质区别。
+- 当前接口仍是 `cpu *`，不是干净的 `SyscallFrame`；下一步才把 kernel 收缩到 frame + copy-in/copy-out。
+- 先支持 x86_64，再把同一 ABI 复用到 AArch64 engine；AArch64 目前仍是独立的 `a64mini.c`。
 
 ### M2：inode store / VFS
 
@@ -221,7 +222,9 @@ Appine 的 rootfs 不是 Android 目录树，而是一个**inode store**：
 - 不复制 Appine 的 AGPL 源码、模块名、结构体；架构参考可以，代码必须独立实现。
 - 每阶段都要有拒绝测试：root 外路径、symlink 逃逸、fd 越界、未实现 syscall。
 
-## 13. M0 当前实现与测试
+## 13. M0 / M1 当前实现与测试
+
+### M0：ptrace syscall gate（诊断，不是产品路径）
 
 `kernel/mkernel/mkernel.c` 是本轮新增的原型：
 
@@ -247,4 +250,29 @@ outside denied: 3
 dotdot denied: 3
 ```
 
-这不是产品内核，但它是“不依赖 QEMU”的第一条真实链路：guest 指令由 CPU 执行，syscall 和文件语义由 Motoko 自己的 kernel 层接管。
+### M1：进程内 engine + kernel（产品候选）
+
+`native/mini.c` 与 `kernel/mk/kernel.c` 分成两个编译单元：
+
+- engine 执行 guest 指令；`syscall` 进入 `mk_syscall(cpu *)`。
+- kernel 提供 fd 表、guest 路径归一化、root 前缀 + `realpath` 门禁，以及
+  `openat/open/read/write/writev/close/lseek/fstat/stat/lstat/statx/getdents64/
+  getcwd/chdir/fchdir/readlink/mkdir/rmdir/unlink/rename/symlink/link/access/
+  mmap/brk/futex/...`。
+- guest fd 是 3..15 的合成 fd，宿主 fd 留在 kernel 表里。
+- 没有 ptrace、没有 QEMU、没有 guest `execve`；guest 的 syscall 不会直接落到宿主。
+
+构建机回归：
+
+```sh
+make -C native mini
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/mini native/tests/cat.elf /hello.txt
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/mini native/tests/ls.elf /
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/mini native/tests/symlink.elf
+```
+
+`cat`、`ls`、`cwdread`、`symlink`、`openat2`、`statx`、`mmapfile`、`sharedmap`、
+`mremap`、`statfs`、`pipe`、`fsops` 均退出 0；`/outside -> /etc` 被拒绝。
+
+边界：rootfs 仍是宿主目录 + 前缀校验，不是对象存储；没有进程/信号/PTY/COW；
+不是安全沙箱。M1 只证明“进程内 syscall 内核”这条路能走通，不证明 Appine 级覆盖。

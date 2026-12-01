@@ -1,5 +1,27 @@
 # Motoko native runtime prototype
 
+## N3.2：engine / kernel 分层（本轮）
+
+`mini.c` 现在只保留 CPU engine 和 ELF 加载；syscall、fd 表、guest 路径和
+rootfs 门禁移到 `kernel/mk/kernel.c`，通过 `native/mini.h` 的 `cpu` 状态与
+guest 访存接口连接。`step` 遇到 `syscall` 直接调用 `mk_syscall(c)`，不经过
+宿主 ptrace，也不使用 QEMU。
+
+这不是把代码换个目录：`native/mini.c` 从 2499 行降到约 1500 行，
+`kernel/mk/kernel.c` 约 980 行，内核入口有独立编译单元。回归仍覆盖
+`cat`、`ls`、`cwdread`、`symlink`、`openat2`、`statx`、`mmapfile`、
+`sharedmap`、`mremap`、`statfs`、`pipe`、`fsops`；`/outside -> /etc`
+仍被拒绝。
+
+```bash
+make -C native mini
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/mini native/tests/cat.elf /hello.txt
+```
+
+边界：rootfs 仍是宿主目录 + `realpath` 前缀校验，不是对象存储；没有
+进程/信号/PTY/COW。详见 `kernel/mk/README.md`。
+
+
 This directory is the build-host lab for the staged runtime described in
 `docs/native-runtime-roadmap.md`. It is not installed in the APK and it does not
 replace proot.
