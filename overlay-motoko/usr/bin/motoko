@@ -19,6 +19,8 @@ export TMPDIR="${TMPDIR:-/tmp}"
 DATA_CONF=/etc/motoko/data.conf
 [ -r "$DATA_CONF" ] && . "$DATA_CONF"
 DATA_ROOT="${MOTOKO_DATA_ROOT:-/data}"
+VSPACE_ROOT="${MOTOKO_VSPACE_ROOT:-/data/vspace}"
+VSPACE_BASE="${MOTOKO_VSPACE_BASE:-/}"
 MSP_LIB="${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
 [ -r "$MSP_LIB" ] && . "$MSP_LIB"
 
@@ -684,6 +686,136 @@ cmd_compat() {
   esac
 }
 
+
+cmd_vspace() {
+  local sub="${1:-list}"; shift || true
+  local root="$VSPACE_ROOT"
+  _vspace_name() {
+    case "${1:-}" in
+      ""|*[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    return 0
+  }
+  _vspace_dir() { printf '%s/%s\n' "$root" "$1"; }
+  _vspace_ok() {
+    local n="$1" d; d=$(_vspace_dir "$n")
+    [ -d "$d" ] || { bad "vspace 不存在：$n"; return 1; }
+  }
+  _vspace_init() {
+    local n="$1" d="$2" f
+    mkdir -p "$d"/{rootfs,data,home,tmp,config,devices,snapshots,logs}
+    for f in bin etc lib lib64 sbin usr var opt; do
+      [ -e "$VSPACE_BASE/$f" ] || continue
+      [ -e "$d/rootfs/$f" ] || cp -a "$VSPACE_BASE/$f" "$d/rootfs/" 2>/dev/null || true
+    done
+    mkdir -p "$d/rootfs"/{data,proc,sys,dev,tmp,root,opt/motoko/proot,system,sdcard}
+    mkdir -p "$d/data"/motoko/{cache,config,log,run,security} \
+      "$d/data"/app "$d/data"/local/tmp "$d/data"/media/0 "$d/data"/system
+    chmod 700 "$d" "$d/data" "$d/home" "$d/tmp" 2>/dev/null || true
+    [ -f "$d/data/.motoko-data" ] || printf 'MOTOKO_DATA_VERSION=%s\nROOT=/data\n' "${MOTOKO_DATA_VERSION:-1}" > "$d/data/.motoko-data"
+    [ -f "$d/devices/devices.conf" ] || cat > "$d/devices/devices.conf" <<'DEV'
+camera=virtual
+microphone=virtual
+gps=virtual
+wifi=virtual
+bluetooth=virtual
+battery=host
+sensors=host
+vibrator=host
+DEV
+    printf 'name=%s\ncreated=%s\nbase=%s\n' "$n" "$(date '+%F %T')" "${MOTOKO_VERSION:-1.0}" > "$d/meta"
+  }
+  case "$sub" in
+    list|ls)
+      local d
+      [ -d "$root" ] || { echo "（还没有 vspace：motoko vspace create <name>）"; return 0; }
+      for d in "$root"/*; do [ -d "$d" ] && basename "$d"; done | sort ;;
+    create)
+      local n="${1:-}"; _vspace_name "$n" || { bad "名字只能包含字母、数字、下划线、短横线"; return 2; }
+      local d; d=$(_vspace_dir "$n")
+      [ -e "$d" ] && { bad "vspace 已存在：$n"; return 2; }
+      echo "创建 $n 的 rootfs 和独立数据区…"
+      _vspace_init "$n" "$d"
+      ok "vspace 已创建：$n（motoko vspace enter $n）" ;;
+    enter|shell)
+      local n="${1:-}"; shift || true; [ "${1:-}" = "--" ] && shift
+      _vspace_name "$n" || { bad "用法：motoko vspace enter <name> [-- command...]"; return 2; }
+      _vspace_ok "$n" || return 1
+      local d; d=$(_vspace_dir "$n")
+      local p="${MOTOKO_PROOT_BIN:-/opt/motoko/proot/proot}"
+      [ -x "$p" ] || { bad "找不到嵌套 proot：$p"; return 1; }
+      local r="$d/rootfs" data="$d/data" home="$d/home" tmp="$d/tmp"
+      local sec="$d/data/motoko/security/selinuxfs"; mkdir -p "$sec"
+      local -a cmd=("$p" --kill-on-exit --link2symlink -0 -r "$r" -w /root)
+      cmd+=(-b /proc -b /dev -b /sys)
+      [ -d /system ] && cmd+=(-b /system)
+      cmd+=(-b "$data:/data" -b "$home:/root" -b "$tmp:/tmp")
+      cmd+=(-b "$sec:/sys/fs/selinux")
+      [ -d /sdcard ] && cmd+=(-b /sdcard)
+      [ $# -gt 0 ] || set -- /usr/bin/msh
+      export PROOT_TMP_DIR=/tmp
+      export PROOT_LOADER=/opt/motoko/proot/loader
+      export PROOT_NO_SECCOMP=1
+      export LD_LIBRARY_PATH=/opt/motoko/proot/lib
+      export MOTOKO_DATA_ROOT=/data
+      export MOTOKO_SECURITY_ROOT=/data/motoko/security
+      export MOTOKO_SELINUXFS=/sys/fs/selinux
+      exec "${cmd[@]}" "$@" ;;
+    status)
+      local n="${1:-}"; _vspace_name "$n" || { echo "用法：motoko vspace status <name>"; return 2; }
+      _vspace_ok "$n" || return 1
+      local d; d=$(_vspace_dir "$n")
+      echo "${c_bold}vspace $n${c_off}"
+      echo "  根目录: $d"
+      echo "  rootfs: $(du -sh "$d/rootfs" 2>/dev/null | awk '{print $1}')"
+      echo "  data  : $(du -sh "$d/data" 2>/dev/null | awk '{print $1}')"
+      echo "  创建  : $(sed -n 's/^created=//p' "$d/meta" 2>/dev/null)"
+      echo "  设备  :"
+      sed 's/^/    /' "$d/devices/devices.conf" 2>/dev/null ;;
+    path) local n="${1:-}"; _vspace_name "$n" || return 2; _vspace_dir "$n" ;;
+    snapshot)
+      local n="${1:-}"; _vspace_name "$n" || return 2; _vspace_ok "$n" || return 1
+      local d; d=$(_vspace_dir "$n"); local s="$d/snapshots/snapshot-$(date '+%Y%m%d-%H%M%S').tar.gz"
+      tar -C "$d" -czf "$s" data home config devices 2>/dev/null || { bad "快照失败"; return 1; }
+      ok "快照：$(basename "$s")" ;;
+    restore)
+      local n="${1:-}" snap="${2:-}"; _vspace_name "$n" || return 2; _vspace_ok "$n" || return 1
+      local d; d=$(_vspace_dir "$n"); [ -f "$d/snapshots/$snap" ] || { bad "快照不存在：$snap"; return 1; }
+      rm -rf "$d/data" "$d/home" "$d/config" "$d/devices"; mkdir -p "$d"/{data,home,config,devices}
+      tar -C "$d" -xzf "$d/snapshots/$snap" || { bad "恢复失败"; return 1; }
+      ok "已恢复：$snap" ;;
+    device)
+      local n="${1:-}" key="${2:-}" val="${3:-}"; _vspace_name "$n" || return 2; _vspace_ok "$n" || return 1
+      local f; f=$(_vspace_dir "$n")/devices/devices.conf
+      if [ -z "$key" ]; then cat "$f" 2>/dev/null; return 0; fi
+      if [ -z "$val" ]; then grep "^${key}=" "$f" 2>/dev/null || { bad "没有设备：$key"; return 1; }; return 0; fi
+      grep -q "^${key}=" "$f" || { bad "未知设备：$key"; return 2; }
+      sed -i "s|^${key}=.*|${key}=${val}|" "$f" 2>/dev/null || true
+      ok "$key=$val" ;;
+    remove|rm)
+      local n="${1:-}" yes="${2:-}"; _vspace_name "$n" || return 2
+      [ "$yes" = "--yes" ] || { bad "确认删除请执行：motoko vspace remove $n --yes"; return 2; }
+      _vspace_ok "$n" || return 1; rm -rf "$(_vspace_dir "$n")"; ok "已删除：$n" ;;
+    help|"")
+      cat <<'HELP'
+motoko vspace — Motoko 用户空间的多空间能力（不是 Android 虚拟机）
+  motoko vspace create <name>       复制 rootfs，建立独立 data/home/tmp
+  motoko vspace list                列出空间
+  motoko vspace status <name>       查看空间和虚拟设备
+  motoko vspace enter <name>        进入该空间的 msh
+  motoko vspace enter <name> -- ls  在空间里执行命令
+  motoko vspace snapshot <name>     快照 data/home/config/devices
+  motoko vspace restore <name> <f>  恢复快照
+  motoko vspace device <name> [k [v]]  查看/设置虚拟设备
+  motoko vspace remove <name> --yes 删除空间
+说明：每个空间有自己的 rootfs、/data、/root、/tmp；这是 Motoko 用户态隔离，
+      不是 Android GSI 虚拟机，也不接管内核。
+HELP
+      ;;
+    *) bad "未知 vspace 子命令：$sub"; return 1 ;;
+  esac
+}
+
 cmd_help() {
   local topic="${1:-}"
   case "$topic" in
@@ -852,6 +984,7 @@ case "${1:-help}" in
   version|--version|-v) cmd_version ;;
   pkg) shift; cmd_pkg "$@" ;;
   data) shift; cmd_data "$@" ;;
+  vspace) shift; cmd_vspace "$@" ;;
   selinux) shift; cmd_selinux "$@" ;;
   compat) shift; cmd_compat "$@" ;;
   kernel) shift; cmd_kernel "$@" ;;

@@ -53,6 +53,8 @@ public final class ShellRunner {
         bs.selinuxfs.mkdirs();
         new File(bs.rootfs, "data").mkdirs();
         new File(bs.rootfs, "sys/fs/selinux").mkdirs();
+        new File(bs.rootfs, "opt/motoko/proot").mkdirs();
+        new File(bs.rootfs, "system").mkdirs();
         List<String> cmd = new ArrayList<>();
         cmd.add(new File(bs.prootDir, "proot").getAbsolutePath());
         cmd.add("--kill-on-exit");
@@ -67,6 +69,10 @@ public final class ShellRunner {
         cmd.add("-b"); cmd.add(bs.data.getAbsolutePath() + ":/data");
         // Motoko's own selinuxfs, layered after /sys so it hides Android's.
         cmd.add("-b"); cmd.add(bs.selinuxfs.getAbsolutePath() + ":/sys/fs/selinux");
+        // Expose the bundled proot + Android linker to the guest so
+        // `motoko vspace enter` can start a nested user-space instance.
+        cmd.add("-b"); cmd.add(bs.prootDir.getAbsolutePath() + ":/opt/motoko/proot");
+        if (new File("/system").isDirectory()) { cmd.add("-b"); cmd.add("/system"); }
         File ext = Environment.getExternalStorageDirectory();
         if (ext != null && ext.isDirectory()) {
             cmd.add("-b"); cmd.add(ext.getAbsolutePath() + ":/sdcard");

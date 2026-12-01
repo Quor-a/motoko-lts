@@ -7,7 +7,7 @@ Motoko LTS 是跑在 Android 上的 Linux 用户态：主 rootfs 是自研组装
 
 ## 最新包与 AI 技能
 
-- APK：`MoAgent 5.3.0`（`android-app`，聊天 `terminal_exec` 走 Motoko rootfs/proot/msh）
+- APK：`MoAgent 5.3.1`（`android-app`，聊天 `terminal_exec` 走 Motoko rootfs/proot/msh）
 - rootfs：`5.7`，x86_64 / arm64 两套资产
 - AI 技能：`skills/motoko-lts/SKILL.md`，APK 内同步为 `assets/skills/motoko-lts/SKILL.md`，运行时注入 system prompt
 - 完整命令查询：`motoko help`、`motoko help all`、`motoko help pkg|compat|kernel|shell`
@@ -20,6 +20,7 @@ Motoko LTS 是跑在 Android 上的 Linux 用户态：主 rootfs 是自研组装
 - `/sdcard` 与 Android 共享存储互通。
 - `/data` 是 Motoko 自己的用户空间数据分区：由 Android 应用私有目录绑定进 proot，独立于 rootfs 升级；不是 Android 系统的 `/data`。
 - Motoko SELinux 是用户空间策略/工具兼容层：`getenforce`、`setenforce`、`sestatus`、`chcon`、`restorecon`、`ls -Z`、`id -Z`、`runcon`；策略和标签在 `/data/motoko/security`，不读写 Android 系统 SELinux。
+- Motoko `vspace` 是用户空间的多空间能力：每个空间独立 rootfs、`/data`、`/root`、`/tmp`、设备配置和快照；不是 Android GSI 虚拟机，也不接管内核。
 
 ## 兼容层
 
@@ -63,6 +64,7 @@ motoko compat glibc status / selftest / run
 motoko kernel status / test / run
 motoko shell
 motoko data status / init / path / layout / usage
+motoko vspace create / list / enter / status / snapshot
 motoko selinux status / getenforce / setenforce / check / audit
 ```
 
