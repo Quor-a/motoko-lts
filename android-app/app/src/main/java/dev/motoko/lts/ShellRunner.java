@@ -53,8 +53,15 @@ public final class ShellRunner {
         bs.selinuxfs.mkdirs();
         new File(bs.rootfs, "data").mkdirs();
         new File(bs.rootfs, "sys/fs/selinux").mkdirs();
+        new File(bs.rootfs, "dev").mkdirs();
+        new File(bs.rootfs, "run/motoko").mkdirs();
+        new File(bs.rootfs, "storage").mkdirs();
+        new File(bs.rootfs, "host-sys").mkdirs();
+        new File(bs.rootfs, "etc/motoko/network").mkdirs();
         new File(bs.rootfs, "opt/motoko/proot").mkdirs();
-        new File(bs.rootfs, "system").mkdirs();
+        for (String d : new String[]{"system", "vendor", "odm", "product", "system_ext", "apex"}) {
+            new File(bs.rootfs, d).mkdirs();
+        }
         List<String> cmd = new ArrayList<>();
         cmd.add(new File(bs.prootDir, "proot").getAbsolutePath());
         cmd.add("--kill-on-exit");
@@ -63,8 +70,25 @@ public final class ShellRunner {
         cmd.add("-r"); cmd.add(bs.rootfs.getAbsolutePath());
         cmd.add("-w"); cmd.add(cwd == null || cwd.length() == 0 ? "/root" : cwd);
         cmd.add("-b"); cmd.add("/proc");
-        cmd.add("-b"); cmd.add("/dev");
-        cmd.add("-b"); cmd.add("/sys");
+        // The base user space is the virtual environment: /dev, /sys, /run,
+        // /storage and network config are Motoko-owned trees, not Android's.
+        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/dev:/dev");
+        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/sys:/sys");
+        // Real kernel sysfs is kept at /host-sys for hardware inspection; /sys
+        // itself is the Motoko virtual tree.
+        if (new File("/sys").isDirectory()) { cmd.add("-b"); cmd.add("/sys:/host-sys"); }
+        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/run:/run");
+        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/storage:/storage");
+        cmd.add("-b"); cmd.add(bs.venv.getAbsolutePath() + "/network:/etc/motoko/network");
+        // Bind the real device nodes over the virtual /dev placeholders.
+        for (String p : new String[]{"/dev/null", "/dev/zero", "/dev/full", "/dev/random",
+                "/dev/urandom", "/dev/tty", "/dev/console", "/dev/ptmx"}) {
+            if (new File(p).exists()) { cmd.add("-b"); cmd.add(p); }
+        }
+        for (String p : new String[]{"/dev/pts", "/dev/shm", "/dev/socket",
+                "/dev/binder", "/dev/hwbinder", "/dev/vndbinder", "/dev/ashmem"}) {
+            if (new File(p).exists()) { cmd.add("-b"); cmd.add(p); }
+        }
         // Motoko's own /data: app-private host directory, not Android's /data.
         cmd.add("-b"); cmd.add(bs.data.getAbsolutePath() + ":/data");
         // Motoko's own selinuxfs, layered after /sys so it hides Android's.
@@ -72,7 +96,9 @@ public final class ShellRunner {
         // Expose the bundled proot + Android linker to the guest so
         // `motoko vspace enter` can start a nested user-space instance.
         cmd.add("-b"); cmd.add(bs.prootDir.getAbsolutePath() + ":/opt/motoko/proot");
-        if (new File("/system").isDirectory()) { cmd.add("-b"); cmd.add("/system"); }
+        for (String p : new String[]{"/system", "/vendor", "/odm", "/product", "/system_ext", "/apex"}) {
+            if (new File(p).isDirectory()) { cmd.add("-b"); cmd.add(p); }
+        }
         File ext = Environment.getExternalStorageDirectory();
         if (ext != null && ext.isDirectory()) {
             cmd.add("-b"); cmd.add(ext.getAbsolutePath() + ":/sdcard");

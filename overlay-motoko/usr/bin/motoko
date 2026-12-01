@@ -19,8 +19,7 @@ export TMPDIR="${TMPDIR:-/tmp}"
 DATA_CONF=/etc/motoko/data.conf
 [ -r "$DATA_CONF" ] && . "$DATA_CONF"
 DATA_ROOT="${MOTOKO_DATA_ROOT:-/data}"
-VSPACE_ROOT="${MOTOKO_VSPACE_ROOT:-/data/vspace}"
-VSPACE_BASE="${MOTOKO_VSPACE_BASE:-/}"
+VENV_ROOT="${MOTOKO_VENV_ROOT:-/data/motoko/venv}"
 MSP_LIB="${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
 [ -r "$MSP_LIB" ] && . "$MSP_LIB"
 
@@ -48,6 +47,7 @@ cmd_info() {
   echo "  MoKernel   : $([ -x /usr/bin/mmk ] && echo "用户态 ELF 执行器" || echo 未安装)"
   echo "  存储       : $(df -h / 2>/dev/null | awk 'NR==2{print $3"/"$2" ("$5")"}')"
   echo "  用户 /data : $([ -d "$DATA_ROOT" ] && echo "$DATA_ROOT（独立于 rootfs）" || echo 未挂载)"
+  echo "  虚拟环境   : $([ -d "$VENV_ROOT/sys" ] && echo "$VENV_ROOT（/sys /dev /run /storage；/proc 共享内核）" || echo 未初始化)"
   echo "  SELinux    : $(msp_mode 2>/dev/null || echo 未启用)（Motoko 用户空间策略，不是 Android 系统 SELinux）"
 }
 
@@ -687,138 +687,156 @@ cmd_compat() {
 }
 
 
-cmd_vspace() {
-  local sub="${1:-list}"; shift || true
-  local root="$VSPACE_ROOT"
-  _vspace_name() {
-    case "${1:-}" in
-      ""|*[!A-Za-z0-9_-]*) return 1 ;;
-    esac
-    return 0
-  }
-  _vspace_dir() { printf '%s/%s\n' "$root" "$1"; }
-  _vspace_ok() {
-    local n="$1" d; d=$(_vspace_dir "$n")
-    [ -d "$d" ] || { bad "vspace 不存在：$n"; return 1; }
-  }
-  _vspace_init() {
-    local n="$1" d="$2" f
-    mkdir -p "$d"/{rootfs,data,home,tmp,config,devices,snapshots,logs}
-    for f in bin etc lib lib64 sbin usr var opt; do
-      [ -e "$VSPACE_BASE/$f" ] || continue
-      [ -e "$d/rootfs/$f" ] || cp -a "$VSPACE_BASE/$f" "$d/rootfs/" 2>/dev/null || true
+cmd_venv() {
+  local sub="${1:-status}"; shift || true
+  local root="$VENV_ROOT"
+  _venv_write() { local f="$1" v="$2"; [ -f "$f" ] || { mkdir -p "$(dirname "$f")"; printf '%s' "$v" > "$f"; }; }
+  _venv_seed() {
+    mkdir -p "$root"/{sys/kernel,sys/devices/system/cpu,sys/class/net/lo,sys/fs/cgroup,sys/fs/selinux,sys/block,dev/pts,dev/shm,dev/socket,proc,run/motoko,storage,network,config}
+    _venv_write "$root/sys/kernel/ostype" "Linux
+"
+    _venv_write "$root/sys/kernel/osrelease" "$(uname -r 2>/dev/null || echo unknown)
+"
+    _venv_write "$root/sys/kernel/version" "#motoko-venv
+"
+    _venv_write "$root/sys/kernel/hostname" "motoko
+"
+    _venv_write "$root/sys/devices/system/cpu/online" "0-$(($(nproc 2>/dev/null || echo 1)-1))
+"
+    _venv_write "$root/sys/class/net/lo/address" "00:00:00:00:00:00
+"
+    _venv_write "$root/sys/class/net/lo/mtu" "65536
+"
+    _venv_write "$root/sys/class/net/lo/operstate" "unknown
+"
+    _venv_write "$root/sys/class/net/lo/type" "772
+"
+    _venv_write "$root/sys/README" "Motoko virtual sysfs: owned by the base user space, not Android /sys.
+"
+    _venv_write "$root/sys/fs/cgroup/README" "virtual cgroup root
+"
+    _venv_write "$root/sys/block/README" "virtual block devices
+"
+    _venv_write "$root/proc/README" "Motoko virtual environment metadata. /proc remains the kernel view.
+"
+    _venv_write "$root/proc/version" "Motoko virtual environment
+"
+    _venv_write "$root/proc/cmdline" "motoko.venv=1
+"
+    _venv_write "$root/proc/mounts" "motoko /data motoko rw 0 0
+venv-sys /sys motoko rw 0 0
+venv-dev /dev motoko rw 0 0
+"
+    for n in null zero full random urandom tty console ptmx binder hwbinder vndbinder ashmem; do
+      [ -e "$root/dev/$n" ] || : > "$root/dev/$n"
     done
-    mkdir -p "$d/rootfs"/{data,proc,sys,dev,tmp,root,opt/motoko/proot,system,sdcard}
-    mkdir -p "$d/data"/motoko/{cache,config,log,run,security} \
-      "$d/data"/app "$d/data"/local/tmp "$d/data"/media/0 "$d/data"/system
-    chmod 700 "$d" "$d/data" "$d/home" "$d/tmp" 2>/dev/null || true
-    [ -f "$d/data/.motoko-data" ] || printf 'MOTOKO_DATA_VERSION=%s\nROOT=/data\n' "${MOTOKO_DATA_VERSION:-1}" > "$d/data/.motoko-data"
-    [ -f "$d/devices/devices.conf" ] || cat > "$d/devices/devices.conf" <<'DEV'
-camera=virtual
-microphone=virtual
-gps=virtual
-wifi=virtual
-bluetooth=virtual
-battery=host
-sensors=host
-vibrator=host
-DEV
-    printf 'name=%s\ncreated=%s\nbase=%s\n' "$n" "$(date '+%F %T')" "${MOTOKO_VERSION:-1.0}" > "$d/meta"
+    for n in camera microphone gps wifi bluetooth; do
+      _venv_write "$root/dev/$n" "virtual: provider=motoko
+"
+    done
+    _venv_write "$root/dev/README" "Motoko virtual /dev. Host device nodes are bound read/write over the placeholders.
+"
+    _venv_write "$root/network/interfaces" "lo: flags=73<UP,LOOPBACK,RUNNING> mtu 65536
+    inet 127.0.0.1 netmask 255.0.0.0
+"
+    _venv_write "$root/network/resolv.conf" "nameserver 127.0.0.1
+"
+    _venv_write "$root/network/hosts" "127.0.0.1 localhost motoko
+"
+    _venv_write "$root/storage/README" "Motoko virtual storage root
+"
+    _venv_write "$root/meta" "MOTOKO_VENV=1
+ROOT=/
+PROC=shared-kernel
+DEV=/dev
+SYS=/sys
+"
+    ln -sfn /proc/self/fd "$root/dev/fd" 2>/dev/null || true
+    ln -sfn /proc/self/fd/0 "$root/dev/stdin" 2>/dev/null || true
+    ln -sfn /proc/self/fd/1 "$root/dev/stdout" 2>/dev/null || true
+    ln -sfn /proc/self/fd/2 "$root/dev/stderr" 2>/dev/null || true
   }
   case "$sub" in
-    list|ls)
-      local d
-      [ -d "$root" ] || { echo "（还没有 vspace：motoko vspace create <name>）"; return 0; }
-      for d in "$root"/*; do [ -d "$d" ] && basename "$d"; done | sort ;;
-    create)
-      local n="${1:-}"; _vspace_name "$n" || { bad "名字只能包含字母、数字、下划线、短横线"; return 2; }
-      local d; d=$(_vspace_dir "$n")
-      [ -e "$d" ] && { bad "vspace 已存在：$n"; return 2; }
-      echo "创建 $n 的 rootfs 和独立数据区…"
-      _vspace_init "$n" "$d"
-      ok "vspace 已创建：$n（motoko vspace enter $n）" ;;
+    status|info)
+      echo "${c_bold}Motoko 用户空间虚拟环境${c_off}"
+      echo "  根目录 : $root"
+      echo "  /sys   : $root/sys（Motoko 虚拟 sysfs，不读 Android /sys）"
+      echo "  /dev   : $root/dev（虚拟设备目录；真实设备节点覆盖占位）"
+      echo "  /run   : $root/run"
+      echo "  /storage: $root/storage"
+      echo "  /proc  : shared kernel（proot 不能虚拟 syscall；/proc 仍是内核视图）"
+      echo "  /data  : $DATA_ROOT（独立于 rootfs）"
+      echo "  /system: Android /system 只读绑定（兼容运行库，不是系统本体）"
+      echo "  占用   : $(du -sh "$root" 2>/dev/null | awk '{print $1}')"
+      echo "  设备   : $(for f in camera microphone gps wifi bluetooth; do [ -f "$root/dev/$f" ] && printf '%s ' "$f"; done)" ;;
+    init|repair)
+      _venv_seed
+      ok "虚拟环境已就绪：$root（/sys /dev /run /storage /etc/motoko/network）" ;;
+    devices)
+      for f in "$root"/dev/*; do
+        [ -f "$f" ] || continue
+        case "$(basename "$f")" in
+          README|stdin|stdout|stderr|fd) continue ;;
+        esac
+        printf '%-12s %s\n' "$(basename "$f")" "$(head -1 "$f" 2>/dev/null)"
+      done ;;
+    mounts)
+      cat <<MOUNTS
+/sys                  -> $root/sys
+/dev                  -> $root/dev（/dev/null /dev/zero /dev/random /dev/urandom /dev/tty /dev/pts /dev/shm ...）
+/run                  -> $root/run
+/storage              -> $root/storage
+/etc/motoko/network   -> $root/network
+/data                 -> $DATA_ROOT
+/host-sys             -> Android /sys（真实硬件视图，供排查）
+/proc                 -> 共享 Android 内核（不虚拟）
+/system /vendor ...   -> Android 只读绑定
+MOUNTS
+      ;;
+    doctor)
+      local fails=0
+      echo "${c_bold}虚拟环境自检${c_off}"
+      for d in sys dev run storage network; do
+        [ -d "$root/$d" ] && ok "$d 树存在" || { bad "$d 树缺失"; fails=$((fails+1)); }
+      done
+      [ "$(cat /sys/kernel/hostname 2>/dev/null)" = motoko ] && ok "/sys 是 Motoko 虚拟 sysfs" || { bad "/sys 不是虚拟 sysfs"; fails=$((fails+1)); }
+      [ -c /dev/null ] && ok "/dev/null 已绑定真实设备节点" || { bad "/dev/null 不是设备节点（虚拟占位未覆盖）"; fails=$((fails+1)); }
+      [ -e /dev/pts ] && ok "/dev/pts 存在" || warn "/dev/pts 缺失"
+      [ -w /run ] && ok "/run 可写" || { bad "/run 不可写"; fails=$((fails+1)); }
+      [ -w /storage ] && ok "/storage 可写" || { bad "/storage 不可写"; fails=$((fails+1)); }
+      [ -f /etc/motoko/network/interfaces ] && ok "网络配置存在" || warn "网络配置缺失"
+      [ -d /host-sys ] && ok "/host-sys 真实硬件视图存在" || warn "/host-sys 未绑定"
+      [ -r /proc/version ] && ok "/proc 内核视图可用（共享内核）" || warn "/proc 不可读"
+      echo; [ "$fails" -eq 0 ] && echo "结论：用户空间虚拟环境完整可用（内核 syscall 仍共享）。" || echo "结论：$fails 项未通过。" ;;
+    reset)
+      [ "${1:-}" = "--yes" ] || { bad "确认重置请执行：motoko venv reset --yes"; return 2; }
+      rm -rf "$root"; _venv_seed; ok "已重置：$root" ;;
     enter|shell)
-      local n="${1:-}"; shift || true; [ "${1:-}" = "--" ] && shift
-      _vspace_name "$n" || { bad "用法：motoko vspace enter <name> [-- command...]"; return 2; }
-      _vspace_ok "$n" || return 1
-      local d; d=$(_vspace_dir "$n")
-      local p="${MOTOKO_PROOT_BIN:-/opt/motoko/proot/proot}"
-      [ -x "$p" ] || { bad "找不到嵌套 proot：$p"; return 1; }
-      local r="$d/rootfs" data="$d/data" home="$d/home" tmp="$d/tmp"
-      local sec="$d/data/motoko/security/selinuxfs"; mkdir -p "$sec"
-      local -a cmd=("$p" --kill-on-exit --link2symlink -0 -r "$r" -w /root)
-      cmd+=(-b /proc -b /dev -b /sys)
-      [ -d /system ] && cmd+=(-b /system)
-      cmd+=(-b "$data:/data" -b "$home:/root" -b "$tmp:/tmp")
-      cmd+=(-b "$sec:/sys/fs/selinux")
-      [ -d /sdcard ] && cmd+=(-b /sdcard)
-      [ $# -gt 0 ] || set -- /usr/bin/msh
-      export PROOT_TMP_DIR=/tmp
-      export PROOT_LOADER=/opt/motoko/proot/loader
-      export PROOT_NO_SECCOMP=1
-      export LD_LIBRARY_PATH=/opt/motoko/proot/lib
-      export MOTOKO_DATA_ROOT=/data
-      export MOTOKO_SECURITY_ROOT=/data/motoko/security
-      export MOTOKO_SELINUXFS=/sys/fs/selinux
-      exec "${cmd[@]}" "$@" ;;
-    status)
-      local n="${1:-}"; _vspace_name "$n" || { echo "用法：motoko vspace status <name>"; return 2; }
-      _vspace_ok "$n" || return 1
-      local d; d=$(_vspace_dir "$n")
-      echo "${c_bold}vspace $n${c_off}"
-      echo "  根目录: $d"
-      echo "  rootfs: $(du -sh "$d/rootfs" 2>/dev/null | awk '{print $1}')"
-      echo "  data  : $(du -sh "$d/data" 2>/dev/null | awk '{print $1}')"
-      echo "  创建  : $(sed -n 's/^created=//p' "$d/meta" 2>/dev/null)"
-      echo "  设备  :"
-      sed 's/^/    /' "$d/devices/devices.conf" 2>/dev/null ;;
-    path) local n="${1:-}"; _vspace_name "$n" || return 2; _vspace_dir "$n" ;;
-    snapshot)
-      local n="${1:-}"; _vspace_name "$n" || return 2; _vspace_ok "$n" || return 1
-      local d; d=$(_vspace_dir "$n"); local s="$d/snapshots/snapshot-$(date '+%Y%m%d-%H%M%S').tar.gz"
-      tar -C "$d" -czf "$s" data home config devices 2>/dev/null || { bad "快照失败"; return 1; }
-      ok "快照：$(basename "$s")" ;;
-    restore)
-      local n="${1:-}" snap="${2:-}"; _vspace_name "$n" || return 2; _vspace_ok "$n" || return 1
-      local d; d=$(_vspace_dir "$n"); [ -f "$d/snapshots/$snap" ] || { bad "快照不存在：$snap"; return 1; }
-      rm -rf "$d/data" "$d/home" "$d/config" "$d/devices"; mkdir -p "$d"/{data,home,config,devices}
-      tar -C "$d" -xzf "$d/snapshots/$snap" || { bad "恢复失败"; return 1; }
-      ok "已恢复：$snap" ;;
-    device)
-      local n="${1:-}" key="${2:-}" val="${3:-}"; _vspace_name "$n" || return 2; _vspace_ok "$n" || return 1
-      local f; f=$(_vspace_dir "$n")/devices/devices.conf
-      if [ -z "$key" ]; then cat "$f" 2>/dev/null; return 0; fi
-      if [ -z "$val" ]; then grep "^${key}=" "$f" 2>/dev/null || { bad "没有设备：$key"; return 1; }; return 0; fi
-      grep -q "^${key}=" "$f" || { bad "未知设备：$key"; return 2; }
-      sed -i "s|^${key}=.*|${key}=${val}|" "$f" 2>/dev/null || true
-      ok "$key=$val" ;;
-    remove|rm)
-      local n="${1:-}" yes="${2:-}"; _vspace_name "$n" || return 2
-      [ "$yes" = "--yes" ] || { bad "确认删除请执行：motoko vspace remove $n --yes"; return 2; }
-      _vspace_ok "$n" || return 1; rm -rf "$(_vspace_dir "$n")"; ok "已删除：$n" ;;
+      echo "当前 shell 已在 Motoko 用户空间虚拟环境里。"
+      echo "  /sys /dev /run /storage 由 $root 提供；/proc 共享内核。"
+      echo "  查看：motoko venv status / doctor / mounts / devices" ;;
     help|"")
       cat <<'HELP'
-motoko vspace — Motoko 用户空间的多空间能力（不是 Android 虚拟机）
-  motoko vspace create <name>       复制 rootfs，建立独立 data/home/tmp
-  motoko vspace list                列出空间
-  motoko vspace status <name>       查看空间和虚拟设备
-  motoko vspace enter <name>        进入该空间的 msh
-  motoko vspace enter <name> -- ls  在空间里执行命令
-  motoko vspace snapshot <name>     快照 data/home/config/devices
-  motoko vspace restore <name> <f>  恢复快照
-  motoko vspace device <name> [k [v]]  查看/设置虚拟设备
-  motoko vspace remove <name> --yes 删除空间
-说明：每个空间有自己的 rootfs、/data、/root、/tmp；这是 Motoko 用户态隔离，
-      不是 Android GSI 虚拟机，也不接管内核。
+motoko venv — Motoko 用户空间本身的完整虚拟环境（不是 Android 虚拟机）
+  motoko venv status      查看 /sys /dev /run /storage /proc 映射
+  motoko venv doctor      自检虚拟系统树与设备绑定
+  motoko venv mounts      查看虚拟挂载表
+  motoko venv devices     查看虚拟设备
+  motoko venv repair      补齐虚拟树（不改用户文件）
+  motoko venv reset --yes 重置虚拟树（仅 Motoko 自己的 /data）
+说明：虚拟环境属于当前用户空间本身；不是多空间，不是 Android GSI，
+      不复制 AndVM。 /proc 仍是共享内核视图，因为 proot 不虚拟 syscall。
 HELP
       ;;
-    *) bad "未知 vspace 子命令：$sub"; return 1 ;;
+    *) bad "未知 venv 子命令：$sub"; return 1 ;;
   esac
 }
 
 cmd_help() {
   local topic="${1:-}"
   case "$topic" in
+    venv)
+      cmd_venv help ;;
     pkg)
       cat <<'HELP'
 motoko pkg — Motoko 原生包管理器（.mpk）
@@ -909,8 +927,9 @@ Motoko LTS 完整命令查询
   motoko shell                        查看默认 shell（msh）
   motoko shell bash                   进入 bash 兼容模式
   motoko data ...                     用户空间 /data：status|init|path|layout|usage
+  motoko venv ...                     用户空间虚拟环境：status|doctor|mounts|repair
   motoko selinux ...                  用户空间 SELinux：status|getenforce|setenforce|check
-  motoko help [主题]                  本帮助；主题：pkg compat kernel data selinux shell all
+  motoko help [主题]                  本帮助；主题：pkg compat kernel data venv selinux shell all
 
 包管理（原生）
   motoko pkg status|list|search|info|install|remove|update|build|repo
@@ -975,6 +994,8 @@ cmd_doctor() {
   else warn "MoKernel 执行器未安装"; fi
   if grep -q 'ubuntu\|alpine\|debian' /etc/os-release 2>/dev/null; then bad "系统身份仍含外部发行版"; fails=$((fails+1)); else ok "系统身份不含 Ubuntu/Alpine/Debian"; fi
   [ -d /sdcard ] && { [ -w /sdcard ] && ok "/sdcard 可写" || warn "/sdcard 只读"; } || warn "/sdcard 未挂载"
+  [ -f /sys/kernel/hostname ] && [ "$(cat /sys/kernel/hostname 2>/dev/null)" = motoko ] && ok "用户空间虚拟 /sys 生效" || warn "用户空间虚拟 /sys 未生效"
+  [ -c /dev/null ] && ok "用户空间虚拟 /dev 已绑定设备节点" || warn "用户空间虚拟 /dev 未绑定（占位文件）"
   echo; [ "$fails" -eq 0 ] && echo "结论：Motoko 用户态健康。" || echo "结论：$fails 项未通过。"
   [ "$fails" -eq 0 ]
 }
@@ -984,7 +1005,7 @@ case "${1:-help}" in
   version|--version|-v) cmd_version ;;
   pkg) shift; cmd_pkg "$@" ;;
   data) shift; cmd_data "$@" ;;
-  vspace) shift; cmd_vspace "$@" ;;
+  venv) shift; cmd_venv "$@" ;;
   selinux) shift; cmd_selinux "$@" ;;
   compat) shift; cmd_compat "$@" ;;
   kernel) shift; cmd_kernel "$@" ;;
