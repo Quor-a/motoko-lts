@@ -1,0 +1,32 @@
+#!/bin/bash
+. "${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
+recursive=0; user=u; role=object_r; type=""; range=s0; ref=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -R) recursive=1; shift ;;
+    -h) shift ;;
+    -u) user="${2:-}"; shift 2 ;;
+    -r) role="${2:-}"; shift 2 ;;
+    -t) type="${2:-}"; shift 2 ;;
+    -l) range="${2:-}"; shift 2 ;;
+    --reference=*) ref="${1#*=}"; shift ;;
+    --reference) ref="${2:-}"; shift 2 ;;
+    --) shift; break ;;
+    -*) echo "chcon: unsupported option $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+ctx=""
+if [ -n "$ref" ]; then ctx=$(msp_context "$ref")
+elif [ -n "$type" ]; then ctx="u:object_r:${type}:s0"
+elif [ $# -gt 0 ]; then ctx="$1"; shift
+fi
+[ -n "$ctx" ] || { echo "usage: chcon [-R] [-t type] CONTEXT FILE..." >&2; exit 2; }
+[ $# -gt 0 ] || { echo "chcon: missing file" >&2; exit 2; }
+for p in "$@"; do
+  if [ "$recursive" = "1" ] && [ -d "$p" ]; then
+    while IFS= read -r -d '' f; do msp_set_label "$f" "$ctx" || exit 1; done < <(find "$p" -print0)
+  else
+    msp_set_label "$p" "$ctx" || exit 1
+  fi
+done

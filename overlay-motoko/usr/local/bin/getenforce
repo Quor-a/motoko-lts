@@ -1,0 +1,4 @@
+#!/bin/bash
+. "${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
+msp_enabled || { echo Disabled; exit 0; }
+msp_mode

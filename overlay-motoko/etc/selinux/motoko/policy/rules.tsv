@@ -1,0 +1,7 @@
+# domain<TAB>type<TAB>allowed-perms  (type 为 * 时匹配所有类型)
+motoko	*	*
+app	motoko_app_data_file	read,write,append,getattr,setattr,exec
+app	motoko_media_file	read,write,getattr
+app	motoko_tmp_file	read,write,append
+untrusted	motoko_tmp_file	read,write,append
+untrusted	motoko_media_file	read,getattr

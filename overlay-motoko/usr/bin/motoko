@@ -16,6 +16,11 @@ DB=/var/lib/motoko/native.tsv
 COMPAT=/opt/compat
 export TMPDIR="${TMPDIR:-/tmp}"
 [ -d "$TMPDIR" ] || export TMPDIR=/tmp
+DATA_CONF=/etc/motoko/data.conf
+[ -r "$DATA_CONF" ] && . "$DATA_CONF"
+DATA_ROOT="${MOTOKO_DATA_ROOT:-/data}"
+MSP_LIB="${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
+[ -r "$MSP_LIB" ] && . "$MSP_LIB"
 
 c_bold=$'\033[1m'; c_dim=$'\033[2m'; c_grn=$'\033[32m'; c_red=$'\033[31m'; c_yel=$'\033[33m'; c_off=$'\033[0m'
 [ -t 1 ] || { c_bold=; c_dim=; c_grn=; c_red=; c_yel=; c_off=; }
@@ -40,6 +45,8 @@ cmd_info() {
   echo "  glibc 兼容 : $([ -x "$(glibc_loader)" ] && echo "已启用（$(glibc_arch)）" || echo 未启用)"
   echo "  MoKernel   : $([ -x /usr/bin/mmk ] && echo "用户态 ELF 执行器" || echo 未安装)"
   echo "  存储       : $(df -h / 2>/dev/null | awk 'NR==2{print $3"/"$2" ("$5")"}')"
+  echo "  用户 /data : $([ -d "$DATA_ROOT" ] && echo "$DATA_ROOT（独立于 rootfs）" || echo 未挂载)"
+  echo "  SELinux    : $(msp_mode 2>/dev/null || echo 未启用)（Motoko 用户空间策略，不是 Android 系统 SELinux）"
 }
 
 cmd_version() { echo "$NAME $VERSION ($ARCH, $CODENAME)"; }
@@ -136,6 +143,134 @@ cmd_kernel() {
   esac
 }
 
+
+
+cmd_data() {
+  local sub="${1:-status}"; shift || true
+  case "$sub" in
+    status)
+      echo "${c_bold}Motoko /data${c_off}（用户空间数据分区）"
+      echo "  根目录   : $DATA_ROOT"
+      echo "  来源     : Android 应用私有目录，不是系统的 /data"
+      echo "  持久化   : 独立于 rootfs 升级；清除应用数据会删除"
+      echo "  绑定状态 : $([ -f "$DATA_ROOT/.motoko-data" ] && [ -d "$DATA_ROOT/motoko" ] && echo 已挂载 || echo 未初始化/未绑定)"
+      echo "  标记     : $([ -f "$DATA_ROOT/.motoko-data" ] && echo 已初始化 || echo 未初始化)"
+      echo "  布局     : ${MOTOKO_DATA_LAYOUT:-motoko app local/tmp media/0 system}"
+      echo "  占用     : $(du -sh "$DATA_ROOT" 2>/dev/null | awk '{print $1}')"
+      echo "  文件系统 : $(df -h "$DATA_ROOT" 2>/dev/null | awk 'NR==2{print $1" "$3"/"$2" ("$5")"}')" ;;
+    init)
+      mkdir -p "$DATA_ROOT"/motoko/{cache,config,log,run,security} \\
+        "$DATA_ROOT"/app "$DATA_ROOT"/local/tmp "$DATA_ROOT"/media/0 "$DATA_ROOT"/system 2>/dev/null || true
+      chmod 700 "$DATA_ROOT" "$DATA_ROOT"/motoko "$DATA_ROOT"/app "$DATA_ROOT"/local "$DATA_ROOT"/local/tmp 2>/dev/null || true
+      [ -f "$DATA_ROOT/.motoko-data" ] || printf 'MOTOKO_DATA_VERSION=%s\nROOT=/data\n' "${MOTOKO_DATA_VERSION:-1}" > "$DATA_ROOT/.motoko-data"
+      if command -v msp_set_label >/dev/null 2>&1; then
+        msp_init_dirs
+        msp_set_label "$DATA_ROOT" "u:object_r:motoko_data_file:s0" || true
+        for d in motoko app local/tmp media/0 system; do
+          [ -e "$DATA_ROOT/$d" ] && msp_set_label "$DATA_ROOT/$d" "$(msp_default_context "$DATA_ROOT/$d")" || true
+        done
+      fi
+      ok "Motoko /data 已初始化：$DATA_ROOT" ;;
+    path|where)
+      local n="${1:-}"; [ -n "$n" ] && printf '%s/%s\n' "$DATA_ROOT" "$n" || printf '%s\n' "$DATA_ROOT" ;;
+    layout)
+      printf '%s\n' "${MOTOKO_DATA_LAYOUT:-motoko app local/tmp media/0 system}" | tr ' ' '\n' | sed "s|^|$DATA_ROOT/|" ;;
+    usage) du -sh "$DATA_ROOT"/* 2>/dev/null ;;
+    help|"")
+      cat <<'HELP'
+motoko data — Motoko 用户空间 /data
+  motoko data status           查看 /data 根、绑定、持久化、占用
+  motoko data init             创建布局、权限和 /data 标记
+  motoko data path [子路径]    输出路径
+  motoko data layout           输出目录布局
+  motoko data usage            按目录统计占用
+说明：/data 是 Motoko 自己的数据分区，由 App 私有目录绑定到 proot 内的 /data；
+      不是 Android 系统的 /data，也不读写 Android 系统 SELinux。
+HELP
+      ;;
+    *) bad "未知 data 子命令：$sub（motoko data help）"; return 1 ;;
+  esac
+}
+
+cmd_selinux() {
+  local sub="${1:-status}"; shift || true
+  case "$sub" in
+    status)
+      echo "${c_bold}Motoko SELinux${c_off}（用户空间兼容策略）"
+      echo "  启用     : $(msp_enabled && echo 是 || echo 否)"
+      echo "  当前模式 : $(msp_mode)"
+      echo "  配置模式 : $(msp_config_value SELINUX 2>/dev/null || echo permissive)"
+      echo "  策略名   : $(msp_config_value SELINUXTYPE 2>/dev/null || echo motoko)"
+      echo "  策略库   : /etc/selinux/motoko（contexts + rules）"
+      echo "  运行状态 : $MSP_SECURITY_ROOT"
+      echo "  标签库   : $MSP_LABELS"
+      echo "  审计日志 : $MSP_AUDIT"
+      echo "  边界     : 兼容 SELinux 工具面/策略面，不接管 Android 内核 LSM" ;;
+    getenforce) msp_enabled && msp_mode || echo Disabled ;;
+    setenforce)
+      [ $# -eq 1 ] || { echo "用法：motoko selinux setenforce 0|1|Enforcing|Permissive"; return 2; }
+      msp_set_mode "$1" >/dev/null; ok "SELinux 当前模式：$(msp_mode)" ;;
+    mode)
+      [ $# -eq 1 ] || { echo "用法：motoko selinux mode permissive|enforcing"; return 2; }
+      local v="${1,,}" line
+      case "$v" in permissive|enforcing) ;; *) bad "模式只能是 permissive 或 enforcing"; return 2 ;; esac
+      if [ -r "$MSP_CONFIG" ]; then
+        line=$(grep -n '^SELINUX=' "$MSP_CONFIG" | head -1 | cut -d: -f1)
+        if [ -n "$line" ]; then
+          awk -v n="$line" -v v="SELINUX=$v" 'NR==n{print v; next}1' "$MSP_CONFIG" > "$MSP_CONFIG.tmp" && mv -f "$MSP_CONFIG.tmp" "$MSP_CONFIG"
+        else
+          printf 'SELINUX=%s\n' "$v" >> "$MSP_CONFIG"
+        fi
+      fi
+      msp_set_mode "$([ "$v" = enforcing ] && echo 1 || echo 0)" >/dev/null
+      ok "SELinux 配置模式：$v" ;;
+    context) [ $# -ge 1 ] || set -- /; msp_context "$1" ;;
+    label)
+      [ $# -ge 1 ] || { echo "用法：motoko selinux label <路径> [上下文]"; return 2; }
+      if [ $# -ge 2 ]; then msp_set_label "$1" "$2" && ok "已标记 $1 -> $2"; else msp_context "$1"; fi ;;
+    restorecon|relabel)
+      local p="${1:-/data}" rc=0
+      if command -v restorecon >/dev/null 2>&1; then restorecon -R -v "$p"; else
+        while IFS= read -r -d '' f; do msp_set_label "$f" "$(msp_default_context "$(msp_canon "$f")")" || rc=1; done < <(find "$p" -print0)
+      fi
+      return $rc ;;
+    check)
+      [ $# -ge 2 ] || { echo "用法：motoko selinux check <路径> <read|write|exec> [domain]"; return 2; }
+      local p="$1" perm="$2" domain="${3:-motoko}" ctx type allowed
+      ctx=$(msp_context "$p"); type=$(msp_type_of "$ctx")
+      if msp_check "$p" "$perm" "$domain"; then
+        echo "allow  $domain  $type  $perm  $p  ($(msp_mode))"; return 0
+      else
+        echo "deny   $domain  $type  $perm  $p  ($(msp_mode))"; return 1
+      fi ;;
+    policy)
+      echo "# domain<TAB>type<TAB>perms"
+      cat "$MSP_RULES" 2>/dev/null ;;
+    audit)
+      local n="${1:-20}"; tail -n "$n" "$MSP_AUDIT" 2>/dev/null || true ;;
+    domains)
+      awk -F'\t' '!/^#/ && NF>=3 {print $1}' "$MSP_RULES" 2>/dev/null | sort -u ;;
+    help|"")
+      cat <<'HELP'
+motoko selinux — Motoko 用户空间 SELinux 兼容层
+  status                   查看模式、策略、标签库、审计
+  getenforce               输出 Enforcing / Permissive
+  setenforce 0|1           切换当前模式
+  mode permissive|enforcing 写入 /etc/selinux/config 并切换
+  context <路径>           查看路径上下文
+  label <路径> [上下文]    设置/查询虚拟文件标签
+  restorecon [路径]        按 file_contexts 重建标签
+  check <路径> <权限> [域] 策略检查（read/write/exec）
+  policy                   列出 allow 规则
+  audit [N]                最近 N 条审计
+说明：标签保存在 /data/motoko/security/labels.tsv；不写 Android 系统的 SELinux，
+      也不接管 Android 内核 LSM。标准命令 getenforce/setenforce/sestatus/
+      chcon/restorecon/ls -Z/id -Z/runcon 也由 /usr/local/bin 提供兼容入口。
+HELP
+      ;;
+    *) bad "未知 selinux 子命令：$sub（motoko selinux help）"; return 1 ;;
+  esac
+}
 
 pkg_index() {
   : > "$REPO/index.tsv.tmp"
@@ -601,6 +736,20 @@ motoko kernel — MoKernel 用户态 ELF 执行器（不是 Linux 内核）
       请走 motoko compat glibc run。无 root Android 不能替换 Linux 内核。
 HELP
       ;;
+    data)
+      cat <<'HELP'
+motoko data — Motoko 用户空间 /data
+  motoko data status|init|path|layout|usage
+HELP
+      ;;
+    selinux)
+      cat <<'HELP'
+motoko selinux — 用户空间 SELinux 兼容层
+  motoko selinux status|getenforce|setenforce|mode
+  motoko selinux context|label|restorecon|check|policy|audit
+说明：策略与标签在 /data/motoko/security；不读写 Android 系统 SELinux。
+HELP
+      ;;
     shell|msh)
       cat <<'HELP'
 Motoko Shell
@@ -627,7 +776,9 @@ Motoko LTS 完整命令查询
   motoko doctor                       用户态自检
   motoko shell                        查看默认 shell（msh）
   motoko shell bash                   进入 bash 兼容模式
-  motoko help [主题]                  本帮助；主题：pkg compat kernel shell all
+  motoko data ...                     用户空间 /data：status|init|path|layout|usage
+  motoko selinux ...                  用户空间 SELinux：status|getenforce|setenforce|check
+  motoko help [主题]                  本帮助；主题：pkg compat kernel data selinux shell all
 
 包管理（原生）
   motoko pkg status|list|search|info|install|remove|update|build|repo
@@ -700,6 +851,8 @@ case "${1:-help}" in
   info) cmd_info ;;
   version|--version|-v) cmd_version ;;
   pkg) shift; cmd_pkg "$@" ;;
+  data) shift; cmd_data "$@" ;;
+  selinux) shift; cmd_selinux "$@" ;;
   compat) shift; cmd_compat "$@" ;;
   kernel) shift; cmd_kernel "$@" ;;
   run) shift; cmd_kernel run "$@" ;;

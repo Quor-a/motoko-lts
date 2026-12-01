@@ -7,8 +7,8 @@ Motoko LTS 是跑在 Android 上的 Linux 用户态：主 rootfs 是自研组装
 
 ## 最新包与 AI 技能
 
-- APK：`MoAgent 5.1.4`（`android-app`，聊天 `terminal_exec` 走 Motoko rootfs/proot/msh）
-- rootfs：`5.4`，x86_64 / arm64 两套资产
+- APK：`MoAgent 5.3.0`（`android-app`，聊天 `terminal_exec` 走 Motoko rootfs/proot/msh）
+- rootfs：`5.7`，x86_64 / arm64 两套资产
 - AI 技能：`skills/motoko-lts/SKILL.md`，APK 内同步为 `assets/skills/motoko-lts/SKILL.md`，运行时注入 system prompt
 - 完整命令查询：`motoko help`、`motoko help all`、`motoko help pkg|compat|kernel|shell`
 
@@ -18,6 +18,8 @@ Motoko LTS 是跑在 Android 上的 Linux 用户态：主 rootfs 是自研组装
 - `msh` 是默认入口，`/bin/sh` 指向 `msh`；`/bin/bash` 是兼容 shell，不是系统本体。
 - `motoko pkg` 管理原生 `.mpk`；`.deb` / `.apk` 走兼容安装域 `/opt/compat`，可选调用 glibc 兼容运行库执行外部二进制。
 - `/sdcard` 与 Android 共享存储互通。
+- `/data` 是 Motoko 自己的用户空间数据分区：由 Android 应用私有目录绑定进 proot，独立于 rootfs 升级；不是 Android 系统的 `/data`。
+- Motoko SELinux 是用户空间策略/工具兼容层：`getenforce`、`setenforce`、`sestatus`、`chcon`、`restorecon`、`ls -Z`、`id -Z`、`runcon`；策略和标签在 `/data/motoko/security`，不读写 Android 系统 SELinux。
 
 ## 兼容层
 
@@ -60,7 +62,20 @@ motoko compat deb run glibc-demo
 motoko compat glibc status / selftest / run
 motoko kernel status / test / run
 motoko shell
+motoko data status / init / path / layout / usage
+motoko selinux status / getenforce / setenforce / check / audit
 ```
+
+## 用户空间 /data 与 SELinux
+
+`/data` 由 App 私有目录 `filesDir/motoko/data` 绑定到 proot 内的 `/data`，布局为
+`motoko/`、`app/`、`local/tmp/`、`media/0/`、`system/`。清除 Android 应用数据会删除它；
+普通 APK 升级、rootfs 覆盖不会。
+
+SELinux 层在 `overlay-motoko/etc/selinux` 提供 `motoko` 策略、路径上下文和 allow 规则；
+运行状态、虚拟文件标签、审计日志在 `/data/motoko/security`。它提供标准 SELinux 命令面，
+但不接管 Android 内核 LSM：无 root 应用无法把自己的策略加载进内核，实际文件访问仍由
+Android UID + proot 约束。详见 `docs/data-selinux.md`。
 
 ## 源码布局
 

@@ -1,0 +1,21 @@
+#!/bin/bash
+. "${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
+if ! msp_enabled; then
+  echo "SELinux status:                 disabled"
+  exit 0
+fi
+mode=$(msp_mode)
+confmode=$(msp_config_value SELINUX 2>/dev/null || echo permissive)
+case "$confmode" in enforcing|1) confmode=Enforcing ;; *) confmode=Permissive ;; esac
+policy=$(msp_config_value SELINUXTYPE 2>/dev/null || echo motoko)
+ver=$(cat "$MSP_SELINUXFS/policyvers" 2>/dev/null || echo 33)
+printf '%s\n' \
+  "SELinux status:                 enabled" \
+  "SELinuxfs mount:                $MSP_SELINUXFS" \
+  "SELinux root directory:         /etc/selinux" \
+  "Loaded policy name:             $policy" \
+  "Current mode:                   $mode" \
+  "Mode from config file:          $confmode" \
+  "Policy MLS status:              enabled" \
+  "Policy deny_unknown status:     denied" \
+  "Max kernel policy version:      $ver"

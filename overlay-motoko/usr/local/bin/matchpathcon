@@ -1,0 +1,10 @@
+#!/bin/bash
+. "${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
+if [ "${1:-}" = "-V" ]; then shift; fi
+[ $# -ge 1 ] || { echo "usage: matchpathcon path..." >&2; exit 2; }
+rc=0
+for p in "$@"; do
+  c=$(msp_context "$p")
+  if [ -e "$p" ]; then printf '%s\t%s\n' "$c" "$p"; else printf '%s\t%s (not found)\n' "$c" "$p"; rc=1; fi
+done
+exit $rc

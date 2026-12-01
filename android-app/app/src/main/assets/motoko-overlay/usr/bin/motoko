@@ -1,0 +1,864 @@
+#!/bin/bash
+# motoko — Motoko LTS 系统入口
+# 主系统只认 Motoko：msh 是默认 shell，motoko pkg 是唯一包管理器。
+# apt / dpkg / apk 只作为兼容命令存在，不参与 Motoko 自身系统。
+set -uo pipefail
+
+CONF=/etc/motoko/motoko.conf
+[ -r "$CONF" ] && . "$CONF"
+NAME="${MOTOKO_NAME:-Motoko LTS}"
+VERSION="${MOTOKO_VERSION:-1.0}"
+CODENAME="${MOTOKO_CODENAME:-aurora}"
+BASE="${MOTOKO_BASE_NAME:-Motoko Bootstrap} ${MOTOKO_BASE_VERSION:-1.0}"
+ARCH="$(uname -m)"
+REPO="${MOTOKO_REPO:-/usr/lib/motoko/repo}"
+DB=/var/lib/motoko/native.tsv
+COMPAT=/opt/compat
+export TMPDIR="${TMPDIR:-/tmp}"
+[ -d "$TMPDIR" ] || export TMPDIR=/tmp
+DATA_CONF=/etc/motoko/data.conf
+[ -r "$DATA_CONF" ] && . "$DATA_CONF"
+DATA_ROOT="${MOTOKO_DATA_ROOT:-/data}"
+MSP_LIB="${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
+[ -r "$MSP_LIB" ] && . "$MSP_LIB"
+
+c_bold=$'\033[1m'; c_dim=$'\033[2m'; c_grn=$'\033[32m'; c_red=$'\033[31m'; c_yel=$'\033[33m'; c_off=$'\033[0m'
+[ -t 1 ] || { c_bold=; c_dim=; c_grn=; c_red=; c_yel=; c_off=; }
+ok()   { printf '  %s✓%s %s\n' "$c_grn" "$c_off" "$*"; }
+bad()  { printf '  %s✗%s %s\n' "$c_red" "$c_off" "$*"; }
+warn() { printf '  %s!%s %s\n' "$c_yel" "$c_off" "$*"; }
+
+mkdir -p "$REPO" "$(dirname "$DB")" "$COMPAT" 2>/dev/null || true
+[ -f "$DB" ] || : > "$DB" 2>/dev/null || true
+
+cmd_info() {
+  mkdir -p "$COMPAT/deb/root" "$COMPAT/apk/root" 2>/dev/null || true
+  echo "${c_bold}$NAME $VERSION${c_off}  ($CODENAME, lts)"
+  echo "  系统本体   : $BASE"
+  echo "  运行方式   : proot · 共享 Android 内核（不含内核）"
+  echo "  默认 shell : msh（Motoko Shell，/bin/sh 同一入口）"
+  echo "  bash 兼容  : /bin/bash（兼容层，不是系统本体）"
+  echo "  包管理器   : motoko pkg（原生 .mpk；deb/apk 为兼容格式）"
+  echo "  架构       : $ARCH"
+  echo "  已装原生包 : $(wc -l < "$DB" 2>/dev/null | tr -d ' ')"
+  echo "  兼容层     : deb apk glibc（已启用；外部格式，不是系统本体）"
+  echo "  glibc 兼容 : $([ -x "$(glibc_loader)" ] && echo "已启用（$(glibc_arch)）" || echo 未启用)"
+  echo "  MoKernel   : $([ -x /usr/bin/mmk ] && echo "用户态 ELF 执行器" || echo 未安装)"
+  echo "  存储       : $(df -h / 2>/dev/null | awk 'NR==2{print $3"/"$2" ("$5")"}')"
+  echo "  用户 /data : $([ -d "$DATA_ROOT" ] && echo "$DATA_ROOT（独立于 rootfs）" || echo 未挂载)"
+  echo "  SELinux    : $(msp_mode 2>/dev/null || echo 未启用)（Motoko 用户空间策略，不是 Android 系统 SELinux）"
+}
+
+cmd_version() { echo "$NAME $VERSION ($ARCH, $CODENAME)"; }
+
+glibc_arch() {
+  case "$ARCH" in
+    x86_64|amd64) echo x86_64 ;;
+    aarch64|arm64) echo aarch64 ;;
+    *) echo "" ;;
+  esac
+}
+
+glibc_root() {
+  local a; a=$(glibc_arch)
+  [ -n "$a" ] && echo "$COMPAT/glibc/$a"
+}
+
+glibc_libdir() {
+  local a; a=$(glibc_arch)
+  [ -n "$a" ] && echo "$COMPAT/glibc/$a/usr/lib/$a-linux-gnu"
+}
+
+glibc_loader() {
+  local a; a=$(glibc_arch)
+  case "$a" in
+    x86_64) echo "$(glibc_libdir)/ld-linux-x86-64.so.2" ;;
+    aarch64) echo "$(glibc_libdir)/ld-linux-aarch64.so.1" ;;
+  esac
+}
+
+glibc_run() {
+  local bin="${1:-}" a root lib loader
+  [ -n "$bin" ] || { echo "用法：motoko compat glibc run <二进制> [参数...]"; return 1; }
+  shift || true
+  a=$(glibc_arch)
+  [ -n "$a" ] || { bad "不支持的架构：$ARCH"; return 1; }
+  root=$(glibc_root); lib=$(glibc_libdir); loader=$(glibc_loader)
+  [ -x "$loader" ] || { bad "glibc 运行库缺失：$loader"; return 1; }
+  [ -f "$bin" ] || { bad "找不到二进制：$bin"; return 1; }
+  # 兼容层里的脚本不能用 glibc loader 执行，交给 msh/bash。
+  if [ "$(head -c 2 "$bin" 2>/dev/null)" = "#!" ]; then exec /bin/bash "$bin" "$@"; fi
+  exec "$loader" --library-path "$lib:$COMPAT/deb/root/usr/lib/$a-linux-gnu:$COMPAT/deb/root/lib/$a-linux-gnu" "$bin" "$@"
+}
+
+glibc_selftest() {
+  local a root bin
+  a=$(glibc_arch); root=$(glibc_root)
+  [ -n "$a" ] || { bad "不支持的架构"; return 1; }
+  case "$a" in
+    x86_64) bin="$root/bin/glibc-hello" ;;
+    aarch64) bin="$root/bin/glibc-printf" ;;
+  esac
+  if [ ! -x "$bin" ]; then bad "自检程序缺失：$bin"; return 1; fi
+  echo "glibc selftest ($a)：$bin"
+  glibc_run "$bin"
+}
+
+deb_find_bin() {
+  local name="${1:-}" d
+  [ -n "$name" ] || return 1
+  case "$name" in
+    */*) [ -x "$name" ] && { echo "$name"; return 0; } ;;
+  esac
+  for d in "$COMPAT/deb/root/usr/bin" "$COMPAT/deb/root/usr/sbin" "$COMPAT/deb/root/bin" "$COMPAT/deb/root/sbin"; do
+    [ -x "$d/$name" ] && { echo "$d/$name"; return 0; }
+  done
+  command -v "$name" 2>/dev/null && return 0
+  return 1
+}
+
+cmd_kernel() {
+  local sub="${1:-status}" mmk=/usr/bin/mmk
+  shift || true
+  case "$sub" in
+    status)
+      echo "${c_bold}MoKernel${c_off}（用户态 ELF cell runner）"
+      echo "  执行器   : $mmk"
+      [ -x "$mmk" ] && ok "执行器存在（不需要 root，不替换 Android 内核）" || bad "执行器缺失：$mmk"
+      echo "  原理     : 解析 PT_LOAD → mmap 映像 → 应用 RELA/RELR 重定位 → 构造 argc/argv/envp/auxv 初始栈 → 直接 jmp 到 ELF entry"
+      echo "  支持     : 静态 ELF64（ET_EXEC / ET_DYN static-pie）；带 PT_INTERP 的动态 ELF 拒绝，转 motoko compat glibc run"
+      echo "  边界     : 不是 Linux 内核；不提供 syscall 虚拟化，syscall 仍由 Android 内核执行" ;;
+    run)
+      [ -x "$mmk" ] || { bad "执行器缺失：$mmk"; return 1; }
+      [ $# -gt 0 ] || { echo "用法：motoko kernel run <静态ELF> [参数...]"; return 1; }
+      exec "$mmk" "$@" ;;
+    test)
+      [ -x "$mmk" ] || { bad "执行器缺失：$mmk"; return 1; }
+      local t=/opt/compat/mokernel/hello-static
+      [ -x "$t" ] || t=/opt/compat/mokernel/hello-static-pie
+      [ -x "$t" ] || { bad "测试程序缺失"; return 1; }
+      echo "MoKernel 自检：$t"
+      "$mmk" "$t" ;;
+    *) echo "用法：motoko kernel {status|run <ELF>|test}" ;;
+  esac
+}
+
+
+
+cmd_data() {
+  local sub="${1:-status}"; shift || true
+  case "$sub" in
+    status)
+      echo "${c_bold}Motoko /data${c_off}（用户空间数据分区）"
+      echo "  根目录   : $DATA_ROOT"
+      echo "  来源     : Android 应用私有目录，不是系统的 /data"
+      echo "  持久化   : 独立于 rootfs 升级；清除应用数据会删除"
+      echo "  绑定状态 : $([ -f "$DATA_ROOT/.motoko-data" ] && [ -d "$DATA_ROOT/motoko" ] && echo 已挂载 || echo 未初始化/未绑定)"
+      echo "  标记     : $([ -f "$DATA_ROOT/.motoko-data" ] && echo 已初始化 || echo 未初始化)"
+      echo "  布局     : ${MOTOKO_DATA_LAYOUT:-motoko app local/tmp media/0 system}"
+      echo "  占用     : $(du -sh "$DATA_ROOT" 2>/dev/null | awk '{print $1}')"
+      echo "  文件系统 : $(df -h "$DATA_ROOT" 2>/dev/null | awk 'NR==2{print $1" "$3"/"$2" ("$5")"}')" ;;
+    init)
+      mkdir -p "$DATA_ROOT"/motoko/{cache,config,log,run,security} \\
+        "$DATA_ROOT"/app "$DATA_ROOT"/local/tmp "$DATA_ROOT"/media/0 "$DATA_ROOT"/system 2>/dev/null || true
+      chmod 700 "$DATA_ROOT" "$DATA_ROOT"/motoko "$DATA_ROOT"/app "$DATA_ROOT"/local "$DATA_ROOT"/local/tmp 2>/dev/null || true
+      [ -f "$DATA_ROOT/.motoko-data" ] || printf 'MOTOKO_DATA_VERSION=%s\nROOT=/data\n' "${MOTOKO_DATA_VERSION:-1}" > "$DATA_ROOT/.motoko-data"
+      if command -v msp_set_label >/dev/null 2>&1; then
+        msp_init_dirs
+        msp_set_label "$DATA_ROOT" "u:object_r:motoko_data_file:s0" || true
+        for d in motoko app local/tmp media/0 system; do
+          [ -e "$DATA_ROOT/$d" ] && msp_set_label "$DATA_ROOT/$d" "$(msp_default_context "$DATA_ROOT/$d")" || true
+        done
+      fi
+      ok "Motoko /data 已初始化：$DATA_ROOT" ;;
+    path|where)
+      local n="${1:-}"; [ -n "$n" ] && printf '%s/%s\n' "$DATA_ROOT" "$n" || printf '%s\n' "$DATA_ROOT" ;;
+    layout)
+      printf '%s\n' "${MOTOKO_DATA_LAYOUT:-motoko app local/tmp media/0 system}" | tr ' ' '\n' | sed "s|^|$DATA_ROOT/|" ;;
+    usage) du -sh "$DATA_ROOT"/* 2>/dev/null ;;
+    help|"")
+      cat <<'HELP'
+motoko data — Motoko 用户空间 /data
+  motoko data status           查看 /data 根、绑定、持久化、占用
+  motoko data init             创建布局、权限和 /data 标记
+  motoko data path [子路径]    输出路径
+  motoko data layout           输出目录布局
+  motoko data usage            按目录统计占用
+说明：/data 是 Motoko 自己的数据分区，由 App 私有目录绑定到 proot 内的 /data；
+      不是 Android 系统的 /data，也不读写 Android 系统 SELinux。
+HELP
+      ;;
+    *) bad "未知 data 子命令：$sub（motoko data help）"; return 1 ;;
+  esac
+}
+
+cmd_selinux() {
+  local sub="${1:-status}"; shift || true
+  case "$sub" in
+    status)
+      echo "${c_bold}Motoko SELinux${c_off}（用户空间兼容策略）"
+      echo "  启用     : $(msp_enabled && echo 是 || echo 否)"
+      echo "  当前模式 : $(msp_mode)"
+      echo "  配置模式 : $(msp_config_value SELINUX 2>/dev/null || echo permissive)"
+      echo "  策略名   : $(msp_config_value SELINUXTYPE 2>/dev/null || echo motoko)"
+      echo "  策略库   : /etc/selinux/motoko（contexts + rules）"
+      echo "  运行状态 : $MSP_SECURITY_ROOT"
+      echo "  标签库   : $MSP_LABELS"
+      echo "  审计日志 : $MSP_AUDIT"
+      echo "  边界     : 兼容 SELinux 工具面/策略面，不接管 Android 内核 LSM" ;;
+    getenforce) msp_enabled && msp_mode || echo Disabled ;;
+    setenforce)
+      [ $# -eq 1 ] || { echo "用法：motoko selinux setenforce 0|1|Enforcing|Permissive"; return 2; }
+      msp_set_mode "$1" >/dev/null; ok "SELinux 当前模式：$(msp_mode)" ;;
+    mode)
+      [ $# -eq 1 ] || { echo "用法：motoko selinux mode permissive|enforcing"; return 2; }
+      local v="${1,,}" line
+      case "$v" in permissive|enforcing) ;; *) bad "模式只能是 permissive 或 enforcing"; return 2 ;; esac
+      if [ -r "$MSP_CONFIG" ]; then
+        line=$(grep -n '^SELINUX=' "$MSP_CONFIG" | head -1 | cut -d: -f1)
+        if [ -n "$line" ]; then
+          awk -v n="$line" -v v="SELINUX=$v" 'NR==n{print v; next}1' "$MSP_CONFIG" > "$MSP_CONFIG.tmp" && mv -f "$MSP_CONFIG.tmp" "$MSP_CONFIG"
+        else
+          printf 'SELINUX=%s\n' "$v" >> "$MSP_CONFIG"
+        fi
+      fi
+      msp_set_mode "$([ "$v" = enforcing ] && echo 1 || echo 0)" >/dev/null
+      ok "SELinux 配置模式：$v" ;;
+    context) [ $# -ge 1 ] || set -- /; msp_context "$1" ;;
+    label)
+      [ $# -ge 1 ] || { echo "用法：motoko selinux label <路径> [上下文]"; return 2; }
+      if [ $# -ge 2 ]; then msp_set_label "$1" "$2" && ok "已标记 $1 -> $2"; else msp_context "$1"; fi ;;
+    restorecon|relabel)
+      local p="${1:-/data}" rc=0
+      if command -v restorecon >/dev/null 2>&1; then restorecon -R -v "$p"; else
+        while IFS= read -r -d '' f; do msp_set_label "$f" "$(msp_default_context "$(msp_canon "$f")")" || rc=1; done < <(find "$p" -print0)
+      fi
+      return $rc ;;
+    check)
+      [ $# -ge 2 ] || { echo "用法：motoko selinux check <路径> <read|write|exec> [domain]"; return 2; }
+      local p="$1" perm="$2" domain="${3:-motoko}" ctx type allowed
+      ctx=$(msp_context "$p"); type=$(msp_type_of "$ctx")
+      if msp_check "$p" "$perm" "$domain"; then
+        echo "allow  $domain  $type  $perm  $p  ($(msp_mode))"; return 0
+      else
+        echo "deny   $domain  $type  $perm  $p  ($(msp_mode))"; return 1
+      fi ;;
+    policy)
+      echo "# domain<TAB>type<TAB>perms"
+      cat "$MSP_RULES" 2>/dev/null ;;
+    audit)
+      local n="${1:-20}"; tail -n "$n" "$MSP_AUDIT" 2>/dev/null || true ;;
+    domains)
+      awk -F'\t' '!/^#/ && NF>=3 {print $1}' "$MSP_RULES" 2>/dev/null | sort -u ;;
+    help|"")
+      cat <<'HELP'
+motoko selinux — Motoko 用户空间 SELinux 兼容层
+  status                   查看模式、策略、标签库、审计
+  getenforce               输出 Enforcing / Permissive
+  setenforce 0|1           切换当前模式
+  mode permissive|enforcing 写入 /etc/selinux/config 并切换
+  context <路径>           查看路径上下文
+  label <路径> [上下文]    设置/查询虚拟文件标签
+  restorecon [路径]        按 file_contexts 重建标签
+  check <路径> <权限> [域] 策略检查（read/write/exec）
+  policy                   列出 allow 规则
+  audit [N]                最近 N 条审计
+说明：标签保存在 /data/motoko/security/labels.tsv；不写 Android 系统的 SELinux，
+      也不接管 Android 内核 LSM。标准命令 getenforce/setenforce/sestatus/
+      chcon/restorecon/ls -Z/id -Z/runcon 也由 /usr/local/bin 提供兼容入口。
+HELP
+      ;;
+    *) bad "未知 selinux 子命令：$sub（motoko selinux help）"; return 1 ;;
+  esac
+}
+
+pkg_index() {
+  : > "$REPO/index.tsv.tmp"
+  local m name ver arch desc
+  for m in "$REPO"/*.mpk; do
+    [ -f "$m" ] || continue
+    name=$(tar -xOzf "$m" manifest 2>/dev/null | sed -n 's/^NAME=//p' | head -1 | tr -d '"')
+    ver=$(tar -xOzf "$m" manifest 2>/dev/null | sed -n 's/^VERSION=//p' | head -1 | tr -d '"')
+    arch=$(tar -xOzf "$m" manifest 2>/dev/null | sed -n 's/^ARCH=//p' | head -1 | tr -d '"')
+    desc=$(tar -xOzf "$m" manifest 2>/dev/null | sed -n 's/^DESCRIPTION=//p' | head -1 | tr -d '"')
+    [ -n "$name" ] || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${arch:-any}" "$desc" "$m" >> "$REPO/index.tsv.tmp"
+  done
+  mv -f "$REPO/index.tsv.tmp" "$REPO/index.tsv"
+  echo "原生仓库索引：$(wc -l < "$REPO/index.tsv" | tr -d ' ') 个 .mpk 包"
+}
+
+pkg_find() {
+  local q="$1" n v a d f
+  if [ -f "$REPO/index.tsv" ]; then
+    awk -F'\t' -v q="$q" '$1==q {print; exit}' "$REPO/index.tsv" > /tmp/.motoko-pkg.$$
+  fi
+  if [ -s /tmp/.motoko-pkg.$$ ]; then cat /tmp/.motoko-pkg.$$; rm -f /tmp/.motoko-pkg.$$; return 0; fi
+  rm -f /tmp/.motoko-pkg.$$
+  return 1
+}
+
+pkg_install_native() {
+  local spec="$1" file="" tmp name ver arch deps f rel
+  if [ -f "$spec" ]; then file="$spec"; else
+    local row; row=$(pkg_find "$spec") || { warn "原生仓库没有 $spec"; return 2; }
+    file=$(printf '%s' "$row" | cut -f5)
+  fi
+  [ -f "$file" ] || return 2
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/motoko-pkg.XXXXXX") || return 1
+  tar -xzf "$file" -C "$tmp" 2>/dev/null || { rm -rf "$tmp"; bad "不是有效的 .mpk：$file"; return 1; }
+  [ -f "$tmp/manifest" ] || { rm -rf "$tmp"; bad ".mpk 缺少 manifest"; return 1; }
+  mf_get() { sed -n "s/^$1=//p" "$tmp/manifest" 2>/dev/null | head -1 | sed 's/^"//; s/"$//'; }
+  name=$(mf_get NAME); ver=$(mf_get VERSION); arch=$(mf_get ARCH); deps=$(mf_get DEPENDS)
+  ver="${ver:-0}"; arch="${arch:-any}"
+  [ -n "$name" ] || { rm -rf "$tmp"; bad "manifest 缺少 NAME"; return 1; }
+  if [ "$arch" != "any" ] && [ "$arch" != "$ARCH" ]; then
+    rm -rf "$tmp"; bad "$name 的架构是 $arch，当前是 $ARCH"; return 1
+  fi
+  if [ -n "$deps" ]; then
+    local d
+    for d in $(printf '%s' "$deps" | tr ',' ' '); do
+      [ -z "$d" ] && continue
+      if ! grep -q "^$d	" "$DB" 2>/dev/null && ! pkg_find "$d" >/dev/null; then
+        rm -rf "$tmp"; bad "缺少原生依赖：$d"; return 1
+      fi
+      pkg_find "$d" >/dev/null && ! grep -q "^$d	" "$DB" 2>/dev/null && pkg_install_native "$d" || true
+    done
+  fi
+  [ -d "$tmp/payload" ] || { rm -rf "$tmp"; bad "$name 缺少 payload/"; return 1; }
+  ( cd "$tmp/payload" && tar -cf - . ) | tar -xf - -C / || { rm -rf "$tmp"; bad "安装 $name 失败"; return 1; }
+  if [ -x "$tmp/post-install" ]; then ( cd / && sh "$tmp/post-install" ) || true; fi
+  f=""
+  while IFS= read -r rel; do f="$f${f:+|}$rel"; done < <(cd "$tmp/payload" && find . -type f | sed 's|^\./||')
+  awk -F'\t' -v n="$name" '$1!=n' "$DB" > "$DB.tmp"; mv -f "$DB.tmp" "$DB"
+  printf '%s\t%s\t%s\n' "$name" "$ver" "$f" >> "$DB"
+  rm -rf "$tmp"
+  ok "已安装 $name $ver（Motoko 原生包）"
+}
+
+pkg_remove() {
+  local name="$1" row files f
+  row=$(awk -F'\t' -v n="$name" '$1==n {print; exit}' "$DB")
+  [ -n "$row" ] || { bad "未安装：$name"; return 1; }
+  files=$(printf '%s' "$row" | cut -f3)
+  oldIFS=$IFS; IFS='|'
+  for f in $files; do [ -n "$f" ] && rm -f "/$f"; done
+  IFS=$oldIFS
+  awk -F'\t' -v n="$name" '$1!=n' "$DB" > "$DB.tmp"; mv -f "$DB.tmp" "$DB"
+  ok "已移除 $name"
+}
+
+cmd_pkg() {
+  local sub="${1:-help}"; shift || true
+  case "$sub" in
+    update|reindex) pkg_index ;;
+    search)
+      [ -f "$REPO/index.tsv" ] || pkg_index >/dev/null
+      local q="${1:-}"; [ -n "$q" ] || { echo "用法：motoko pkg search <关键词>"; return 1; }
+      awk -F'\t' -v q="$q" 'tolower($1" "$4) ~ tolower(q) {printf "%-22s %-10s %s\n",$1,$2,$4}' "$REPO/index.tsv" ;;
+    info)
+      local row; row=$(pkg_find "${1:-}") || { bad "原生仓库没有 ${1:-}"; return 1; }
+      printf '%s\n' "$row" | awk -F'\t' '{printf "名称: %s\n版本: %s\n架构: %s\n说明: %s\n文件: %s\n",$1,$2,$3,$4,$5}' ;;
+    install)
+      [ $# -gt 0 ] || { echo "用法：motoko pkg install <原生包|.mpk|.deb|.apk>"; return 1; }
+      local spec rc=0
+      for spec in "$@"; do
+        case "$spec" in
+          *.deb) motoko_compat_deb_install "$spec" || rc=1 ;;
+          *.apk) motoko_compat_apk_install "$spec" || rc=1 ;;
+          *) pkg_install_native "$spec"; rc=$?; [ $rc -eq 2 ] && { bad "没有原生包：$spec（deb/apk 请用 motoko pkg deb/apk 或文件路径）"; rc=1; } ;;
+        esac
+      done
+      return $rc ;;
+    deb) shift; cmd_compat deb "$@" ;;
+    apk) shift; cmd_compat apk "$@" ;;
+    remove|uninstall|del) pkg_remove "${1:-}" ;;
+    list|installed)
+      if [ -s "$DB" ]; then awk -F'\t' '{printf "%-22s %-10s\n",$1,$2}' "$DB"; else echo "（没有安装原生包）"; fi ;;
+    status)
+      echo "${c_bold}Motoko 包管理${c_off}"
+      echo "  引擎     : motoko pkg（原生 .mpk，自有安装数据库）"
+      echo "  原生包   : $(wc -l < "$DB" | tr -d ' ') 个"
+      echo "  仓库     : $REPO（$(ls "$REPO"/*.mpk 2>/dev/null | wc -l | tr -d ' ') 个包）"
+      echo "  deb 兼容 : $([ -d "$COMPAT/deb/root" ] && echo 已启用 || echo 未启用)（/opt/compat/deb/root）"
+      echo "  apk 兼容 : $([ -d "$COMPAT/apk/root" ] && echo 已启用 || echo 未启用)（/opt/compat/apk/root）"
+      echo "  说明     : apt / dpkg / apk 只是兼容命令，不是 Motoko 的系统包管理器" ;;
+    build)
+      local dir="${1:-}"; [ -d "$dir" ] || { echo "用法：motoko pkg build <含 manifest 和 payload/ 的目录>"; return 1; }
+      [ -f "$dir/manifest" ] || { bad "目录缺少 manifest"; return 1; }
+      local mname mver; mname=$(sed -n 's/^NAME=//p' "$dir/manifest" | head -1 | sed 's/^"//; s/"$//')
+      mver=$(sed -n 's/^VERSION=//p' "$dir/manifest" | head -1 | sed 's/^"//; s/"$//')
+      local out="$REPO/${mname:-pkg}-${mver:-0}.mpk"
+      ( cd "$dir" && tar -czf "$out" manifest payload post-install 2>/dev/null || tar -czf "$out" manifest payload )
+      ok "已生成 $out"; pkg_index ;;
+    repo) echo "$REPO" ;;
+    help|"")
+      cat <<'HELP'
+motoko pkg — Motoko 原生包管理器
+  update                 重建原生仓库索引
+  search <词>            搜索原生包
+  info <包>              查看包信息
+  install <包|文件>      安装 .mpk；.deb/.apk 自动转兼容安装
+  deb <命令>             Ubuntu/Debian 兼容（同 motoko compat deb）
+  apk <命令>             Alpine 兼容（同 motoko compat apk）
+  remove <包>            移除原生包
+  list                   已安装原生包
+  status                 包管理状态
+  build <目录>           构建 .mpk
+HELP
+      ;;
+    *) bad "未知子命令：$sub（motoko pkg help）"; return 1 ;;
+  esac
+}
+
+extract_tar() {
+  local f="$1" dest="$2"
+  case "$f" in
+    *.tar.zst|*.tzst)
+      zstd -dc "$f" > "$f.unpack" || return 1
+      tar -xf "$f.unpack" -C "$dest"; local rc=$?; rm -f "$f.unpack"; return $rc ;;
+    *.tar.xz|*.txz)
+      tar -xJf "$f" -C "$dest" 2>/dev/null && return 0
+      xz -dc "$f" > "$f.unpack" || return 1
+      tar -xf "$f.unpack" -C "$dest"; local rc=$?; rm -f "$f.unpack"; return $rc ;;
+    *.tar.gz|*.tgz)  tar -xzf "$f" -C "$dest" ;;
+    *.tar.bz2)       tar -xjf "$f" -C "$dest" ;;
+    *.tar)           tar -xf "$f" -C "$dest" ;;
+    *) return 1 ;;
+  esac
+}
+
+
+# 读取 .deb 的 ar 容器，不依赖 binutils/ar
+ar_extract() {
+  local src="$1" dest="$2" off=8 name size magic
+  mkdir -p "$dest"
+  while :; do
+    [ "$(dd if="$src" bs=1 skip=$off count=8 2>/dev/null)" = "!<arch>" ] && { off=$((off+8)); continue; }
+    local head
+    head=$(dd if="$src" bs=1 skip=$off count=60 2>/dev/null) || return 1
+    [ ${#head} -ge 59 ] || break
+    name=$(printf '%s' "$head" | cut -c1-16 | sed 's/[[:space:]]*$//; s|/$||')
+    size=$(printf '%s' "$head" | cut -c49-58 | tr -d ' ')
+    [ -n "$name" ] || { off=$((off+60)); continue; }
+    case "$name" in
+      *.tar|*.tar.gz|*.tar.xz|*.tar.zst|*.tar.bz2)
+        # Copy the ar member in one streaming pass.  The old `dd bs=1 count=$size`
+        # issued one read syscall per byte; under proot a 10 MB data.tar took
+        # millions of syscalls and looked like a dead tool.  tail+head streams it.
+        tail -c +$((off + 61)) "$src" | head -c "$size" > "$dest/$name" ;;
+    esac
+    off=$((off + 60 + size + (size % 2)))
+  done
+}
+
+motoko_compat_deb_install() {
+  local src="$1" tmp root="$COMPAT/deb/root" pkg="" ver="" arch="" depends="" data="" ctl="" want="" d miss=""
+  case "$src" in http://*|https://*) local dl="/tmp/$(basename "$src")"; curl -fsSL "$src" -o "$dl" || return 1; src="$dl" ;; esac
+  [ -f "$src" ] || { bad "找不到 .deb：$src"; return 1; }
+  tmp=$(mktemp -d) || return 1
+  ar_extract "$src" "$tmp" || { rm -rf "$tmp"; bad "不是有效的 .deb（ar 容器解析失败）"; return 1; }
+  # Do not use ls/stat here: on some proot kernels statx returns ENOENT for
+  # files just written, while open/read still works. Try known ar member names.
+  ctl=""
+  mkdir -p "$tmp/control"
+  for n in control.tar control.tar.gz control.tar.xz control.tar.zst control.tar.bz2; do
+    if extract_tar "$tmp/$n" "$tmp/control" 2>/dev/null; then ctl="$tmp/$n"; break; fi
+  done
+  if [ -n "$ctl" ]; then
+    pkg=$(sed -n 's/^Package: *//p' "$tmp/control/control" 2>/dev/null | head -1)
+    ver=$(sed -n 's/^Version: *//p' "$tmp/control/control" 2>/dev/null | head -1)
+    arch=$(sed -n 's/^Architecture: *//p' "$tmp/control/control" 2>/dev/null | head -1)
+    depends=$(sed -n 's/^Depends: *//p' "$tmp/control/control" 2>/dev/null | head -1)
+  fi
+  case "$arch" in
+    amd64|x86_64) want=x86_64 ;;
+    arm64|aarch64) want=aarch64 ;;
+    all|any|"") want="" ;;
+    *) warn "deb 声明架构 $arch，未识别，按当前 $ARCH 尝试" ; want="" ;;
+  esac
+  if [ -n "$want" ] && [ "$want" != "$ARCH" ]; then
+    rm -rf "$tmp"; bad "deb 架构是 $arch，当前是 $ARCH，拒绝安装"; return 1
+  fi
+  data=""
+  mkdir -p "$root"
+  for n in data.tar data.tar.gz data.tar.xz data.tar.zst data.tar.bz2; do
+    if extract_tar "$tmp/$n" "$root" 2>/dev/null; then data="$tmp/$n"; break; fi
+  done
+  [ -n "$data" ] || { rm -rf "$tmp"; bad ".deb 缺少可解包的 data.tar"; return 1; }
+  if [ -n "$depends" ]; then
+    for d in $(printf '%s' "$depends" | tr ',' '\n' | sed 's/|.*//; s/(.*//; s/^ *//; s/ *$//'); do
+      [ -n "$d" ] || continue
+      case "$d" in libc6|libc-bin|libgcc-s1|libstdc++6|base-files|dpkg) continue ;; esac
+      grep -q "^$d	" "$COMPAT/deb/status.tsv" 2>/dev/null || miss="$miss $d"
+    done
+    [ -n "$miss" ] && warn "未满足的 deb 依赖：$miss（已解包，运行前需补齐）"
+  fi
+  mkdir -p "$root"
+  extract_tar "$data" "$root" || { rm -rf "$tmp"; bad "解包 .deb 失败"; return 1; }
+  printf '%s\t%s\t%s\n' "${pkg:-$(basename "$src")}" "${ver:-compat}" "$src" >> "$COMPAT/deb/index.tsv"
+  printf '%s\t%s\t%s\t%s\n' "${pkg:-$(basename "$src")}" "${ver:-compat}" "${arch:-?}" "$src" >> "$COMPAT/deb/status.tsv"
+  rm -rf "$tmp"
+  ok "deb 兼容安装：${pkg:-$(basename "$src")} (${arch:-?}) → $root"
+  warn "deb 二进制需 glibc 兼容运行库：motoko compat glibc run <二进制>"
+}
+
+motoko_compat_deb_info() {
+  local name="${1:-}" row
+  [ -n "$name" ] || { echo "用法：motoko compat deb info <包名>"; return 1; }
+  row=$(awk -F'\t' -v n="$name" '$1==n {print; exit}' "$COMPAT/deb/status.tsv" 2>/dev/null)
+  [ -n "$row" ] || { bad "未安装（deb 兼容域）：$name"; return 1; }
+  printf '%s\n' "$row" | awk -F'\t' '{printf "名称: %s\n版本: %s\n架构: %s\n来源: %s\n",$1,$2,$3,$4}'
+}
+
+motoko_compat_deb_remove() {
+  local name="${1:-}" row src tmp data rel
+  [ -n "$name" ] || { echo "用法：motoko compat deb remove <包名>"; return 1; }
+  row=$(awk -F'\t' -v n="$name" '$1==n {print; exit}' "$COMPAT/deb/status.tsv" 2>/dev/null)
+  [ -n "$row" ] || { bad "未安装（deb 兼容域）：$name"; return 1; }
+  src=$(printf '%s' "$row" | cut -f4)
+  [ -f "$src" ] || { bad "源 deb 已不存在，无法精确卸载：$src"; return 1; }
+  tmp=$(mktemp -d) || return 1
+  ar_extract "$src" "$tmp" >/dev/null 2>&1 || { rm -rf "$tmp"; bad "无法解析 deb"; return 1; }
+  data=$(ls "$tmp"/data.tar.* 2>/dev/null | head -1)
+  mkdir -p "$tmp/rm"
+  extract_tar "$data" "$tmp/rm" || { rm -rf "$tmp"; bad "无法展开 deb 载荷"; return 1; }
+  while IFS= read -r rel; do
+    rel="${rel#./}"
+    [ -n "$rel" ] && [ -f "$COMPAT/deb/root/$rel" ] && rm -f "$COMPAT/deb/root/$rel"
+  done < <(cd "$tmp/rm" && find . -type f)
+  rm -rf "$tmp"
+  awk -F'\t' -v n="$name" '$1!=n' "$COMPAT/deb/status.tsv" > "$COMPAT/deb/status.tsv.tmp" 2>/dev/null
+  mv -f "$COMPAT/deb/status.tsv.tmp" "$COMPAT/deb/status.tsv" 2>/dev/null || true
+  awk -F'\t' -v n="$name" '$1!=n' "$COMPAT/deb/index.tsv" > "$COMPAT/deb/index.tsv.tmp" 2>/dev/null
+  mv -f "$COMPAT/deb/index.tsv.tmp" "$COMPAT/deb/index.tsv" 2>/dev/null || true
+  ok "已移除 deb 兼容包：$name"
+}
+
+motoko_compat_deb_run() {
+  local name="${1:-}" bin
+  [ -n "$name" ] || { echo "用法：motoko compat deb run <命令|二进制> [参数...]"; return 1; }
+  shift || true
+  bin=$(deb_find_bin "$name") || { bad "deb 兼容域找不到命令：$name"; return 1; }
+  glibc_run "$bin" "$@"
+}
+
+motoko_compat_apk_install() {
+  local src="$1" root="$COMPAT/apk/root" apk="$COMPAT/apk/apk" name ver arch
+  case "$src" in http://*|https://*) local dl="/tmp/$(basename "$src")"; curl -fsSL "$src" -o "$dl" || return 1; src="$dl" ;; esac
+  [ -f "$src" ] || { bad "找不到 .apk：$src"; return 1; }
+  mkdir -p "$root/etc/apk" "$root/var/lib/apk" "$COMPAT/apk"
+  name=$(basename "$src" .apk)
+  ver=$(tar -xOzf "$src" .PKGINFO 2>/dev/null | sed -n 's/^pkgver=//p' | head -1)
+  arch=$(tar -xOzf "$src" .PKGINFO 2>/dev/null | sed -n 's/^arch=//p' | head -1)
+  if [ -x "$apk" ]; then
+    "$apk" --root "$root" --initdb --allow-untrusted --no-network add "$src" 2>/dev/null \
+      || "$apk" --root "$root" --allow-untrusted add "$src" 2>/dev/null \
+      || { bad "apk 兼容安装失败：$src"; return 1; }
+  else
+    # 没有 apk 工具时，直接解包 .apk 的载荷（不做依赖解析）
+    mkdir -p "$root"
+    tar -xzf "$src" -C "$root" 2>/dev/null || { bad "不是有效的 .apk"; return 1; }
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$name" "${ver:-compat}" "${arch:-?}" "$src" >> "$COMPAT/apk/index.tsv"
+  ok "apk 兼容安装：$name (${arch:-?}) → $root"
+}
+
+motoko_compat_apk_info() {
+  local name="${1:-}" row
+  [ -n "$name" ] || { echo "用法：motoko compat apk info <包名>"; return 1; }
+  row=$(awk -F'\t' -v n="$name" '$1==n {print; exit}' "$COMPAT/apk/index.tsv" 2>/dev/null)
+  [ -n "$row" ] || { bad "未安装（apk 兼容域）：$name"; return 1; }
+  printf '%s\n' "$row" | awk -F'\t' '{printf "名称: %s\n版本: %s\n架构: %s\n来源: %s\n",$1,$2,$3,$4}'
+}
+
+motoko_compat_apk_remove() {
+  local name="${1:-}" row src tmp rel
+  [ -n "$name" ] || { echo "用法：motoko compat apk remove <包名>"; return 1; }
+  row=$(awk -F'\t' -v n="$name" '$1==n {print; exit}' "$COMPAT/apk/index.tsv" 2>/dev/null)
+  [ -n "$row" ] || { bad "未安装（apk 兼容域）：$name"; return 1; }
+  src=$(printf '%s' "$row" | cut -f4)
+  [ -f "$src" ] || { bad "源 apk 已不存在，无法精确卸载：$src"; return 1; }
+  tmp=$(mktemp -d) || return 1
+  tar -xzf "$src" -C "$tmp" 2>/dev/null || { rm -rf "$tmp"; bad "无法展开 apk"; return 1; }
+  while IFS= read -r rel; do
+    rel="${rel#./}"
+    [ -n "$rel" ] && [ -f "$COMPAT/apk/root/$rel" ] && rm -f "$COMPAT/apk/root/$rel"
+  done < <(cd "$tmp" && find . -type f)
+  rm -rf "$tmp"
+  awk -F'\t' -v n="$name" '$1!=n' "$COMPAT/apk/index.tsv" > "$COMPAT/apk/index.tsv.tmp" 2>/dev/null
+  mv -f "$COMPAT/apk/index.tsv.tmp" "$COMPAT/apk/index.tsv" 2>/dev/null || true
+  ok "已移除 apk 兼容包：$name"
+}
+
+cmd_compat() {
+  local sub="${1:-status}" root
+  case "$sub" in
+    status)
+      echo "${c_bold}Motoko 兼容层${c_off}"
+      echo "  Ubuntu / Debian : deb 文件安装域 $COMPAT/deb/root"
+      echo "  Alpine          : apk 文件安装域 $COMPAT/apk/root"
+      echo "  glibc 运行库    : $(glibc_root)（$(glibc_arch)）"
+      echo "  规则            : 兼容层只加载外部格式，不改变 /etc/os-release、msh、motoko pkg"
+      echo "  命令            : motoko compat deb install <file.deb|目录>"
+      echo "                    motoko compat deb run <命令> [参数]"
+      echo "                    motoko compat glibc run <二进制> [参数]"
+      echo "                    motoko compat glibc status|selftest"
+      echo "                    motoko compat apk install <file.apk>"
+      echo "                    motoko compat path [deb|apk|glibc]" ;;
+    deb)
+      shift
+      case "${1:-}" in
+        install)
+          shift
+          [ $# -gt 0 ] || { echo "用法：motoko compat deb install <.deb|目录> [...]"; return 1; }
+          local f d okn=0 failn=0
+          for f in "$@"; do
+            if [ -d "$f" ]; then
+              for d in "$f"/*.deb "$f"/*.DEB; do
+                [ -e "$d" ] || continue
+                if motoko_compat_deb_install "$d"; then okn=$((okn+1)); else failn=$((failn+1)); fi
+              done
+            else
+              if motoko_compat_deb_install "$f"; then okn=$((okn+1)); else failn=$((failn+1)); fi
+            fi
+          done
+          echo "deb 批量安装：成功 $okn，失败 $failn"
+          [ "$failn" -eq 0 ] || return 1 ;;
+        run|exec) shift; motoko_compat_deb_run "$@" ;;
+        info|status) shift; motoko_compat_deb_info "$@" ;;
+        remove|uninstall|purge) shift; motoko_compat_deb_remove "$@" ;;
+        list)
+          if [ -s "$COMPAT/deb/status.tsv" ]; then
+            printf '%-24s %-14s %-8s\n' "包名" "版本" "架构"
+            awk -F'\t' '{printf "%-24s %-14s %-8s\n",$1,$2,$3}' "$COMPAT/deb/status.tsv"
+          elif [ -f "$COMPAT/deb/index.tsv" ]; then column -t -s $'\t' "$COMPAT/deb/index.tsv" 2>/dev/null || cat "$COMPAT/deb/index.tsv"
+          else echo "（无）"; fi ;;
+        path) echo "$COMPAT/deb/root/usr/bin:$COMPAT/deb/root/usr/sbin:$COMPAT/deb/root/bin:$COMPAT/deb/root/sbin" ;;
+        *) echo "用法：motoko compat deb {install <.deb>|run <命令>|info <包>|remove <包>|list|path}" ;;
+      esac ;;
+    glibc)
+      shift
+      case "${1:-status}" in
+        status)
+          local a root lib loader
+          a=$(glibc_arch); root=$(glibc_root); lib=$(glibc_libdir); loader=$(glibc_loader)
+          echo "${c_bold}glibc 兼容运行库${c_off}"
+          echo "  架构     : ${a:-$ARCH（不支持）}"
+          echo "  根目录   : $root"
+          echo "  loader   : $loader"
+          if [ -x "$loader" ]; then
+            ok "loader 存在"
+            "$loader" --version 2>/dev/null | head -1 | sed 's/^/  /'
+            echo "  库文件   : $(find "$lib" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ') 个"
+          else
+            bad "glibc loader 缺失"
+          fi
+          echo "  用法     : motoko compat glibc run <二进制> [参数]"
+          echo "            motoko compat deb run <命令> [参数]（自动走 glibc loader）" ;;
+        run) shift; glibc_run "$@" ;;
+        selftest) glibc_selftest ;;
+        path) glibc_root ;;
+        *) echo "用法：motoko compat glibc {status|run <二进制>|selftest|path}" ;;
+      esac ;;
+    apk)
+      shift
+      case "${1:-}" in
+        install|add) shift; [ $# -gt 0 ] || { echo "用法：motoko compat apk install <.apk>"; return 1; }; local f; for f in "$@"; do motoko_compat_apk_install "$f" || return 1; done ;;
+        list|info)
+          if [ -n "${2:-}" ]; then motoko_compat_apk_info "$2"
+          elif [ -s "$COMPAT/apk/index.tsv" ]; then awk -F'\t' '{printf "%-24s %-14s %-8s\n",$1,$2,$3}' "$COMPAT/apk/index.tsv"
+          else echo "（无）"; fi ;;
+        remove|del|uninstall) shift; motoko_compat_apk_remove "$@" ;;
+        path) echo "$COMPAT/apk/root/usr/bin:$COMPAT/apk/root/usr/sbin:$COMPAT/apk/root/bin:$COMPAT/apk/root/sbin" ;;
+        *) echo "用法：motoko compat apk {install <.apk>|list [包]|info <包>|remove <包>|path}" ;;
+      esac ;;
+    path)
+      case "${1:-all}" in
+        deb) echo "$COMPAT/deb/root/usr/bin:$COMPAT/deb/root/usr/sbin:$COMPAT/deb/root/bin:$COMPAT/deb/root/sbin" ;;
+        glibc) glibc_root ;;
+        apk) echo "$COMPAT/apk/root/usr/bin:$COMPAT/apk/root/usr/sbin:$COMPAT/apk/root/bin:$COMPAT/apk/root/sbin" ;;
+        all) echo "$COMPAT/deb/root/usr/bin:$COMPAT/deb/root/usr/sbin:$COMPAT/deb/root/bin:$COMPAT/deb/root/sbin:$COMPAT/apk/root/usr/bin:$COMPAT/apk/root/usr/sbin:$COMPAT/apk/root/bin:$COMPAT/apk/root/sbin" ;;
+      esac ;;
+    *) echo "用法：motoko compat {status|deb|apk|glibc|path}" ;;
+  esac
+}
+
+cmd_help() {
+  local topic="${1:-}"
+  case "$topic" in
+    pkg)
+      cat <<'HELP'
+motoko pkg — Motoko 原生包管理器（.mpk）
+  motoko pkg status                 查看包管理状态
+  motoko pkg list                   已安装原生包
+  motoko pkg search <关键词>        搜索原生仓库
+  motoko pkg info <包>              查看包信息
+  motoko pkg install <包|.mpk>      安装原生包
+  motoko pkg install <file.deb>     转 deb 兼容安装
+  motoko pkg install <file.apk>     转 apk 兼容安装
+  motoko pkg remove <包>            移除原生包
+  motoko pkg update                 重建仓库索引
+  motoko pkg build <目录>           构建 .mpk（manifest + payload/）
+  motoko pkg repo                   输出仓库路径
+说明：motoko pkg 是 Motoko 自己的包管理器；apt/dpkg/apk 只是兼容入口。
+HELP
+      ;;
+    compat|deb|apk|glibc)
+      cat <<'HELP'
+motoko compat — 外部格式兼容层（不改变 Motoko 系统身份）
+  motoko compat status                         查看兼容层与路径
+  motoko compat path [deb|apk|glibc|all]       输出兼容 PATH
+  motoko compat deb install <file.deb|目录>    安装 deb（支持多文件/目录）到 /opt/compat/deb/root
+  motoko compat deb list                       列出 deb
+  motoko compat deb info <包>                  查看 deb
+  motoko compat deb remove <包>                移除 deb
+  motoko compat deb run <命令> [参数]          用 root 内命令或 glibc loader 运行
+  motoko compat apk install <file.apk>         安装 apk 到 /opt/compat/apk/root
+  motoko compat apk list [包]                  列出 apk
+  motoko compat apk info <包>                  查看 apk
+  motoko compat apk remove <包>                移除 apk
+  motoko compat glibc status                   查看 glibc 运行库
+  motoko compat glibc selftest                 运行 glibc 自检
+  motoko compat glibc run <二进制> [参数]      用对应架构 loader 运行 glibc ELF
+兼容命令：apt / apt-get / dpkg / dpkg-query / apk
+  只处理 .deb/.apk 文件与本地索引，不联网；系统包管理器仍是 motoko pkg。
+HELP
+      ;;
+    kernel|mmk)
+      cat <<'HELP'
+motoko kernel — MoKernel 用户态 ELF 执行器（不是 Linux 内核）
+  motoko kernel status              查看执行器与支持的 ELF
+  motoko kernel run <ELF> [参数]    映射 PT_LOAD、重定位并跳转 entry
+  motoko kernel test                运行内置静态 ELF 自检
+  motoko run <ELF> [参数]           同 kernel run
+限制：支持静态 ET_EXEC / static-pie ET_DYN；带 PT_INTERP 的动态 ELF
+      请走 motoko compat glibc run。无 root Android 不能替换 Linux 内核。
+HELP
+      ;;
+    data)
+      cat <<'HELP'
+motoko data — Motoko 用户空间 /data
+  motoko data status|init|path|layout|usage
+HELP
+      ;;
+    selinux)
+      cat <<'HELP'
+motoko selinux — 用户空间 SELinux 兼容层
+  motoko selinux status|getenforce|setenforce|mode
+  motoko selinux context|label|restorecon|check|policy|audit
+说明：策略与标签在 /data/motoko/security；不读写 Android 系统 SELinux。
+HELP
+      ;;
+    shell|msh)
+      cat <<'HELP'
+Motoko Shell
+  msh                    默认交互 shell；/bin/sh -> /usr/bin/msh
+  motoko shell           查看 shell 状态
+  motoko shell bash      进入 bash 兼容模式（不是系统本体）
+  bash -lc '<命令>'      兼容脚本入口；普通任务优先用 msh
+HELP
+      ;;
+    doctor|info|version)
+      cat <<'HELP'
+系统状态
+  motoko info            系统身份、架构、shell、包管理器、glibc、MoKernel、存储
+  motoko version         版本与架构
+  motoko doctor          自检：ID=motoko、msh、motoko 入口、仓库、glibc、mmk、/sdcard
+HELP
+      ;;
+    all|full|-a|"")
+      cat <<'HELP'
+Motoko LTS 完整命令查询
+系统
+  motoko info                         系统身份与状态
+  motoko version                      版本、架构、代号
+  motoko doctor                       用户态自检
+  motoko shell                        查看默认 shell（msh）
+  motoko shell bash                   进入 bash 兼容模式
+  motoko data ...                     用户空间 /data：status|init|path|layout|usage
+  motoko selinux ...                  用户空间 SELinux：status|getenforce|setenforce|check
+  motoko help [主题]                  本帮助；主题：pkg compat kernel data selinux shell all
+
+包管理（原生）
+  motoko pkg status|list|search|info|install|remove|update|build|repo
+  motoko pkg install <file.deb>       转 deb 兼容安装
+  motoko pkg install <file.apk>       转 apk 兼容安装
+
+外部格式兼容
+  motoko compat status
+  motoko compat path [deb|apk|glibc|all]
+  motoko compat deb install|list|info|remove|run
+  motoko compat apk install|list|info|remove
+  motoko compat glibc status|selftest|run
+  apt / apt-get / dpkg / dpkg-query / apk   兼容命令（本地文件，不联网）
+
+执行器
+  motoko kernel status|run|test
+  motoko run <ELF> [参数]             静态 ELF；动态 ELF 用 compat glibc run
+
+常用路径
+  /opt/compat/deb/root                deb 兼容根
+  /opt/compat/apk/root                apk 兼容根
+  /opt/compat/glibc/<arch>            glibc 运行库
+  /usr/lib/motoko/repo                原生 .mpk 仓库
+  /var/lib/motoko/native.tsv          原生安装数据库
+
+示例
+  motoko info
+  motoko pkg install /root/demo.mpk
+  motoko compat deb install /root/demo.deb && motoko compat deb run demo
+  motoko compat apk install /root/demo.apk && apk list
+  motoko compat glibc selftest
+  motoko kernel test
+HELP
+      ;;
+    *) bad "未知帮助主题：$topic（可选：pkg compat kernel shell all）" ; return 1 ;;
+  esac
+}
+
+cmd_shell() {
+  echo "${c_bold}Motoko Shell${c_off}"
+  echo "  默认 shell : $SHELL"
+  echo "  /bin/sh    : $(readlink -f /bin/sh 2>/dev/null)"
+  echo "  /bin/bash  : $(readlink -f /bin/bash 2>/dev/null) ($(bash --version 2>/dev/null | head -1))"
+  echo "  bash 模式  : motoko shell bash（兼容入口）"
+  echo "  说明       : msh 是 Motoko 的统一入口；bash 是兼容 shell，不是系统本体"
+}
+
+cmd_doctor() {
+  local fails=0
+  echo "${c_bold}Motoko 自检${c_off}"
+  . /etc/os-release 2>/dev/null
+  [ "${ID:-}" = motoko ] && ok "系统身份：ID=motoko" || { bad "系统身份不是 motoko（ID=${ID:-?}）"; fails=$((fails+1)); }
+  [ -x /bin/msh ] && ok "默认 shell msh 存在" || { bad "msh 缺失"; fails=$((fails+1)); }
+  [ -x /bin/bash ] && ok "bash 兼容层存在" || warn "bash 兼容层缺失"
+  [ -x /usr/bin/motoko ] && ok "motoko 入口存在" || { bad "motoko 缺失"; fails=$((fails+1)); }
+  [ -d "$REPO" ] && ok "原生包仓库存在" || warn "原生包仓库为空"
+  if [ -x "$(glibc_loader)" ]; then ok "glibc 兼容运行库存在（$(glibc_arch)）"; else warn "glibc 兼容运行库缺失（$(glibc_arch)）"; fi
+  if [ -x /usr/bin/mmk ]; then
+    if /usr/bin/mmk /opt/compat/mokernel/hello-static >/dev/null 2>&1 || /usr/bin/mmk /opt/compat/mokernel/hello-static-pie >/dev/null 2>&1; then
+      ok "MoKernel 用户态 ELF 执行器自检通过"
+    else warn "MoKernel 存在但自检未通过"; fi
+  else warn "MoKernel 执行器未安装"; fi
+  if grep -q 'ubuntu\|alpine\|debian' /etc/os-release 2>/dev/null; then bad "系统身份仍含外部发行版"; fails=$((fails+1)); else ok "系统身份不含 Ubuntu/Alpine/Debian"; fi
+  [ -d /sdcard ] && { [ -w /sdcard ] && ok "/sdcard 可写" || warn "/sdcard 只读"; } || warn "/sdcard 未挂载"
+  echo; [ "$fails" -eq 0 ] && echo "结论：Motoko 用户态健康。" || echo "结论：$fails 项未通过。"
+  [ "$fails" -eq 0 ]
+}
+
+case "${1:-help}" in
+  info) cmd_info ;;
+  version|--version|-v) cmd_version ;;
+  pkg) shift; cmd_pkg "$@" ;;
+  data) shift; cmd_data "$@" ;;
+  selinux) shift; cmd_selinux "$@" ;;
+  compat) shift; cmd_compat "$@" ;;
+  kernel) shift; cmd_kernel "$@" ;;
+  run) shift; cmd_kernel run "$@" ;;
+  shell) shift; [ "${1:-}" = bash ] && exec /bin/bash -l || cmd_shell ;;
+  doctor) cmd_doctor ;;
+  help|--help|-h|"") cmd_help "${2:-}" ;;
+  commands) cmd_help all ;;
+  *) bad "未知命令：$1（motoko help）"; exit 1 ;;
+esac

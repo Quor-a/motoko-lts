@@ -1,0 +1,10 @@
+#!/bin/bash
+. "${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
+[ $# -ge 2 ] || { echo "usage: runcon CONTEXT COMMAND [ARG...]" >&2; exit 2; }
+ctx="$1"; shift
+[ "$1" = "--" ] && shift
+[ $# -ge 1 ] || { echo "runcon: missing command" >&2; exit 2; }
+domain=$(msp_domain_type "$ctx")
+export MOTOKO_DOMAIN="$domain"
+export MOTOKO_CONTEXT="$ctx"
+exec "$@"

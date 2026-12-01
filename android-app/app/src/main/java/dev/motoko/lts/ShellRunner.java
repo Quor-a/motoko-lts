@@ -57,6 +57,10 @@ public final class ShellRunner {
         cmd.add("-b"); cmd.add("/proc");
         cmd.add("-b"); cmd.add("/dev");
         cmd.add("-b"); cmd.add("/sys");
+        // Motoko's own /data: app-private host directory, not Android's /data.
+        cmd.add("-b"); cmd.add(bs.data.getAbsolutePath() + ":/data");
+        // Motoko's own selinuxfs, layered after /sys so it hides Android's.
+        cmd.add("-b"); cmd.add(bs.selinuxfs.getAbsolutePath() + ":/sys/fs/selinux");
         File ext = Environment.getExternalStorageDirectory();
         if (ext != null && ext.isDirectory()) {
             cmd.add("-b"); cmd.add(ext.getAbsolutePath() + ":/sdcard");
@@ -82,6 +86,9 @@ public final class ShellRunner {
         env.put("LC_ALL", "C.UTF-8");
         env.put("TERM", "xterm-256color");
         env.put("TMPDIR", "/tmp");
+        env.put("MOTOKO_DATA_ROOT", "/data");
+        env.put("MOTOKO_SECURITY_ROOT", "/data/motoko/security");
+        env.put("MOTOKO_SELINUXFS", "/sys/fs/selinux");
         env.put("PROOT_TMP_DIR", bs.tmp.getAbsolutePath());
         env.put("PROOT_NO_SECCOMP", "1");
         env.put("PROOT_LOADER", new File(bs.prootDir, "loader").getAbsolutePath());

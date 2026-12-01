@@ -1,0 +1,18 @@
+#!/bin/bash
+# msh — Motoko Shell。Motoko 的唯一登录/交互入口；bash 兼容模式仍由此进入。
+export MOTOKO_SHELL=1
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# First command in a Motoko userspace initializes /data and its labels once.
+if [ -d /data ] && [ ! -f /data/motoko/security/.initialized ]; then
+  /usr/bin/motoko data init >/dev/null 2>&1 || true
+  touch /data/motoko/security/.initialized 2>/dev/null || true
+fi
+if [ "${1:-}" = "--bash" ]; then shift; exec /bin/bash "$@"; fi
+if [ ! -t 0 ] || [ $# -gt 0 ]; then
+  exec /bin/bash "$@"
+fi
+export PS1='\[\e[38;5;179m\]motoko\[\e[0m\]:\[\e[38;5;110m\]\w\[\e[0m\] \$ '
+export HISTFILE=/root/.msh_history
+export HISTSIZE=2000
+[ -r /etc/motoko/mshrc ] && . /etc/motoko/mshrc
+exec /bin/bash --noprofile --rcfile /etc/motoko/mshrc -i

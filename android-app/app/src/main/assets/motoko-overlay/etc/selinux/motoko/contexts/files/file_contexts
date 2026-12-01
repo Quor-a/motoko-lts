@@ -1,0 +1,15 @@
+# path-regex<TAB>context
+^/data/motoko/security(/.*)?	u:object_r:motoko_security_file:s0
+^/data/motoko(/.*)?	u:object_r:motoko_system_data_file:s0
+^/data/app(/.*)?	u:object_r:motoko_app_data_file:s0
+^/data/local/tmp(/.*)?	u:object_r:motoko_tmp_file:s0
+^/data/media(/.*)?	u:object_r:motoko_media_file:s0
+^/data(/.*)?	u:object_r:motoko_data_file:s0
+^/sdcard(/.*)?	u:object_r:motoko_media_file:s0
+^/root(/.*)?	u:object_r:motoko_home_file:s0
+^/etc(/.*)?	u:object_r:motoko_etc_file:s0
+^/usr(/.*)?	u:object_r:motoko_system_file:s0
+^/opt(/.*)?	u:object_r:motoko_system_file:s0
+^/tmp(/.*)?	u:object_r:motoko_tmp_file:s0
+^/var(/.*)?	u:object_r:motoko_var_file:s0
+^/.*	u:object_r:motoko_file:s0

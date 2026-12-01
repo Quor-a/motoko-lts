@@ -17,7 +17,7 @@ public final class Bootstrap {
     public static final String ROOTFS_VERSION = "5.7";
     private static final String PROOT_VERSION = "5.0";
 
-    public final File base, rootfs, prootDir, tmp;
+    public final File base, rootfs, prootDir, tmp, data, security, selinuxfs;
     private final Context ctx;
 
     public Bootstrap(Context ctx) {
@@ -26,6 +26,9 @@ public final class Bootstrap {
         this.rootfs = new File(base, "rootfs");
         this.prootDir = new File(base, "proot");
         this.tmp = new File(base, "tmp");
+        this.data = new File(base, "data");
+        this.security = new File(data, "motoko/security");
+        this.selinuxfs = new File(security, "selinuxfs");
     }
 
     public interface Progress { void onStep(String text); }
@@ -42,8 +45,11 @@ public final class Bootstrap {
     public synchronized void ensure(Progress p) throws IOException {
         base.mkdirs();
         tmp.mkdirs();
+        ensureData();
         installProot(p);
         if (isReady()) {
+            ensureRuntimeDirs();
+            installOverlay();
             installShims();
             rebrandRootfs();
             return;
@@ -64,6 +70,8 @@ public final class Bootstrap {
         // Proot needs the root user home present; archive has it, but be defensive.
         new File(rootfs, "root").mkdirs();
         new File(rootfs, "tmp").mkdirs();
+        ensureRuntimeDirs();
+        installOverlay();
         writeText(marker, ROOTFS_VERSION);
         installShims();
         rebrandRootfs();
@@ -127,6 +135,120 @@ public final class Bootstrap {
     }
 
     /**
+     * Motoko's own /data. It lives in the app's private files, is bound to
+     * /data inside proot, and survives rootfs replacement. Android's system
+     * /data is never touched or exposed here.
+     */
+    private void ensureData() throws IOException {
+        data.mkdirs();
+        boolean fresh = !new File(data, ".motoko-data").isFile();
+        if (fresh) migrateRootfsData();
+        String[] dirs = {
+                "motoko/cache", "motoko/config", "motoko/log", "motoko/run",
+                "motoko/security", "motoko/security/selinuxfs",
+                "app", "local/tmp", "media/0", "system"
+        };
+        for (String d : dirs) new File(data, d).mkdirs();
+        chmod(data, 0700);
+        for (String d : new String[]{"motoko", "motoko/security", "app", "local", "local/tmp", "media", "media/0", "system"}) {
+            chmod(new File(data, d), 0700);
+        }
+        File marker = new File(data, ".motoko-data");
+        if (!marker.isFile()) {
+            writeText(marker, "MOTOKO_DATA_VERSION=1\nROOT=/data\n");
+        }
+        File labels = new File(security, "labels.tsv");
+        if (!labels.isFile()) writeText(labels, "");
+        File audit = new File(security, "audit.log");
+        if (!audit.isFile()) writeText(audit, "");
+        File mode = new File(security, "mode");
+        if (!mode.isFile()) writeText(mode, "0\n");
+        writeIfMissing(new File(selinuxfs, "enforce"), "0\n");
+        writeIfMissing(new File(selinuxfs, "policyvers"), "33\n");
+        writeIfMissing(new File(selinuxfs, "mls"), "1\n");
+        writeIfMissing(new File(selinuxfs, "checkreqprot"), "0\n");
+        writeIfMissing(new File(selinuxfs, "status"), "permissive\n");
+        writeIfMissing(new File(selinuxfs, "README"), "Motoko LTS user-space selinuxfs\n");
+    }
+
+    /** One-time import for users who created files in the old rootfs /data. */
+    private void migrateRootfsData() {
+        File old = new File(rootfs, "data");
+        if (!old.isDirectory() || data.equals(old)) return;
+        copyTree(old, data);
+    }
+
+    private void copyTree(File from, File to) {
+        File[] kids = from.listFiles();
+        if (kids == null) return;
+        to.mkdirs();
+        for (File f : kids) {
+            File dst = new File(to, f.getName());
+            if (f.isDirectory()) {
+                copyTree(f, dst);
+            } else if (f.isFile()) {
+                try (FileInputStream in = new FileInputStream(f);
+                     FileOutputStream out = new FileOutputStream(dst)) {
+                    byte[] b = new byte[8192];
+                    int n;
+                    while ((n = in.read(b)) > 0) out.write(b, 0, n);
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private static void writeIfMissing(File f, String text) {
+        if (f.isFile()) return;
+        try { writeText(f, text); } catch (Exception ignored) {}
+    }
+
+    /** Proot bind targets must exist in the guest tree. */
+    private void ensureRuntimeDirs() {
+        new File(rootfs, "data").mkdirs();
+        new File(rootfs, "sys/fs/selinux").mkdirs();
+    }
+
+    /**
+     * Runtime overlay copied from APK assets. This lets an existing rootfs
+     * receive the /data + SELinux layer without deleting user files.
+     */
+    private void installOverlay() throws IOException {
+        copyAssetTree("motoko-overlay", rootfs, "");
+    }
+
+    private void copyAssetTree(String assetPath, File outRoot, String rel) throws IOException {
+        AssetManager am = ctx.getAssets();
+        String[] kids = am.list(assetPath);
+        if (kids == null || kids.length == 0) {
+            File out = new File(outRoot, rel);
+            out.getParentFile().mkdirs();
+            // Never reset the administrator's SELinux mode on every launch.
+            if (rel.equals("etc/selinux/config") && out.isFile()) return;
+            copyAssetForce(assetPath, out, 0644);
+            boolean exec = rel.startsWith("usr/bin/") || rel.startsWith("usr/local/bin/")
+                    || (rel.startsWith("usr/lib/motoko/security/") && rel.endsWith(".sh"));
+            chmod(out, exec ? 0755 : 0644);
+            return;
+        }
+        for (String kid : kids) {
+            String childAsset = assetPath + "/" + kid;
+            String childRel = rel.length() == 0 ? kid : rel + "/" + kid;
+            File child = new File(outRoot, childRel);
+            if (am.list(childAsset).length > 0) {
+                child.mkdirs();
+                copyAssetTree(childAsset, outRoot, childRel);
+            } else {
+                child.getParentFile().mkdirs();
+                if (childRel.equals("etc/selinux/config") && child.isFile()) continue;
+                copyAssetForce(childAsset, child, 0644);
+                boolean exec = childRel.startsWith("usr/bin/") || childRel.startsWith("usr/local/bin/")
+                        || (childRel.startsWith("usr/lib/motoko/security/") && childRel.endsWith(".sh"));
+                chmod(child, exec ? 0755 : 0644);
+            }
+        }
+    }
+
+    /**
      * figlet from Alpine looks for fonts in /usr/share/figlet/fonts, but the
      * package installs them under /opt/alpine. A tiny /usr/local/bin wrapper
      * sets FIGLET_FONTDIR so plain `figlet Motoko` works out of the box.
@@ -176,6 +298,16 @@ public final class Bootstrap {
 
     private void copyAsset(String name, File out, int mode) throws IOException {
         if (out.isFile() && out.length() > 0) return;
+        try (InputStream in = ctx.getAssets().open(name);
+             FileOutputStream fos = new FileOutputStream(out)) {
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) > 0) fos.write(b, 0, n);
+        }
+        chmod(out, mode);
+    }
+
+    private void copyAssetForce(String name, File out, int mode) throws IOException {
         try (InputStream in = ctx.getAssets().open(name);
              FileOutputStream fos = new FileOutputStream(out)) {
             byte[] b = new byte[8192];

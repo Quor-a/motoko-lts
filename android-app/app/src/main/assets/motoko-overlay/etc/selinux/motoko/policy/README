@@ -1,0 +1,9 @@
+Motoko SELinux policy store
+
+这是 Motoko LTS 用户空间内的 SELinux 兼容策略，不读取、不修改 Android 系统的
+SELinux 策略。文件标签存放在 /data/motoko/security/labels.tsv；这里只保存默认
+路径上下文和 allow 规则。
+
+边界：Android 无 root 应用不能接管内核 LSM，因此本层是 SELinux 工具面与策略面
+兼容（getenforce/setenforce/sestatus/chcon/restorecon/ls -Z/id -Z/runcon），
+不是 Android 内核的强制访问控制。真正的文件访问仍受 Android UID 与 proot 约束。

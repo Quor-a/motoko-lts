@@ -1,0 +1,5 @@
+#!/bin/bash
+. "${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
+if [ $# -ne 1 ]; then echo "usage: setenforce [0|1|Enforcing|Permissive]" >&2; exit 2; fi
+msp_enabled || { echo "setenforce: SELinux is disabled" >&2; exit 1; }
+msp_set_mode "$1" >/dev/null
