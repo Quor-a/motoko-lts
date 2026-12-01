@@ -23,6 +23,7 @@ releases/*/*.tar.zst
 
 # AArch64 原型构建产物
 /native/a64mini
+/native/a64mk
 
 # 自有内核原型构建产物
 /kernel/mkernel/mkernel

@@ -181,6 +181,9 @@ tests/a64_cwd.elf: tests/a64_cwd.S
 tests/a64_stat.elf: tests/a64_stat.S
 	$(A64_ASM_CC) -nostdlib -static -Wl,-e,_start -o $@ $<
 
+tests/a64_getdents.elf: tests/a64_getdents.S
+	$(A64_ASM_CC) -nostdlib -static -Wl,-e,_start -o $@ $<
+
 tests/a64_hostcall.elf: tests/a64_hostcall.S
 	$(A64_ASM_CC) -nostdlib -static -Wl,-e,_start -o $@ $<
 
@@ -196,6 +199,9 @@ a64cwd: a64mk tests/a64_cwd.elf
 a64stat: a64mk tests/a64_stat.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./a64mk tests/a64_stat.elf
 
+a64getdents: a64mk tests/a64_getdents.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./a64mk tests/a64_getdents.elf
+
 tests/a64_deny.elf: tests/a64_deny.S
 	aarch64-linux-gnu-gcc -nostdlib -static -no-pie -o $@ $<
 
@@ -205,4 +211,4 @@ a64deny: a64mini tests/a64_deny.elf
 clean:
 	rm -f mini a64mini tests/*.elf
 
-.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statfs sharedmap mremap statx pipe fsops linkops a64hello a64cat a64ops a64deny a64musl a64muslcat a64hostcall a64cwd a64stat a64mk clean
+.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc mmapfile statfs sharedmap mremap statx pipe fsops linkops a64hello a64cat a64ops a64deny a64musl a64muslcat a64hostcall a64cwd a64stat a64getdents a64mk clean

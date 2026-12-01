@@ -78,6 +78,15 @@ make -C native a64stat A64_ASM_CC=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x8
 MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/a64mk native/tests/a64_stat.elf
 ```
 
+`a64_getdents.elf` 覆盖 `openat("/", O_DIRECTORY) -> getdents64`：返回的
+dirent 缓冲区由 `mk` 写入 A64 guest 内存，验证 fd 表和目录读取也走同一
+条 VFS 路径：
+
+```bash
+make -C native a64getdents A64_ASM_CC=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/a64mk native/tests/a64_getdents.elf
+```
+
 
 This directory is the build-host lab for the staged runtime described in
 `docs/native-runtime-roadmap.md`. It is not installed in the APK and it does not
