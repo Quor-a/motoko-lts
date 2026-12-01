@@ -18,21 +18,52 @@ import android.os.UserManager;
 import android.provider.Settings;
 import android.view.Display;
 
+import java.security.SecureRandom;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Android host bridge for the Motoko agent.
  *
  * The Linux user-space kernel must not call Android framework classes directly.
- * It asks this class (or a future JNI facade with the same operations) for
- * host facts: build properties, battery, display, settings, storage, network.
+ * It asks this class through host_jni.c for host facts: build properties,
+ * battery, display, settings, storage, network.  nativeDispatch() is the
+ * static JNI entry point; no guest pointer or host file descriptor crosses it.
  * Every call runs in the app process and uses public Android APIs; calls that
  * need signature permissions fail loudly instead of pretending to succeed.
  */
 public final class HostApi {
+    private static volatile Context appCtx;
+    private static volatile boolean nativeReady;
+    private static volatile String nativeError = "not_installed";
+    private static final SecureRandom RNG = new SecureRandom();
+
     private HostApi() {}
 
+    /** Remember the app context and register the JNI provider once. */
+    private static void bind(Context ctx) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
+        if (nativeReady) return;
+        synchronized (HostApi.class) {
+            if (nativeReady) return;
+            try {
+                if (NativeHost.install()) {
+                    nativeReady = true;
+                    nativeError = "ok";
+                } else {
+                    nativeError = "provider_not_registered";
+                }
+            } catch (Throwable t) {
+                nativeError = t.getClass().getSimpleName() + ": " + t.getMessage();
+            }
+        }
+    }
+
+    public static String nativeStatus() { return nativeError; }
+
+
     public static String call(Context ctx, String action, String query) {
+        bind(ctx);
         String a = action == null ? "info" : action.trim().toLowerCase();
         try {
             switch (a) {
@@ -46,12 +77,65 @@ public final class HostApi {
                 case "power": return power(ctx);
                 case "user": return user(ctx);
                 case "vibrate": return vibrate(ctx, query);
+                case "native": return nativeProbe(query);
                 default: return "unknown android_api action: " + a
-                        + "\nuse: info|battery|display|packages|setting|storage|network|power|user|vibrate";
+                        + "\nuse: info|battery|display|packages|setting|storage|network|power|user|vibrate|native";
             }
         } catch (Throwable t) {
             return "android_api " + a + " failed: " + t.getClass().getSimpleName()
                     + ": " + t.getMessage();
+        }
+    }
+
+    /** Exercise C -> JNI -> Java -> C. query: info|clock|random:N|android:action */
+    private static String nativeProbe(String query) {
+        String q = query == null ? "info" : query.trim();
+        try {
+            if (q.equals("info")) return NativeHost.probe(0, "");
+            if (q.equals("clock")) return NativeHost.probe(1, "");
+            if (q.startsWith("random:")) return NativeHost.probe(2, q.substring(7));
+            if (q.startsWith("android:")) return NativeHost.probe(3, q.substring(8));
+            return "use: native info|clock|random:N|android:action";
+        } catch (Throwable t) {
+            return "native bridge failed: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
+    }
+
+    /** Static entry point used by host_jni.c. Only bounded text crosses JNI. */
+    public static String nativeDispatch(int op, String request) {
+        Context ctx = appCtx;
+        switch (op) {
+            case 0: /* host info */
+                if (ctx == null) return "error=no_context";
+                return call(ctx, "info", "");
+            case 1: { /* clock, same key=value shape as the C default */
+                long real = System.currentTimeMillis();
+                long mono = System.nanoTime();
+                return "realtime_ns=" + (real * 1000000L) + "\nmonotonic_ns=" + mono + "\n";
+            }
+            case 2: { /* entropy, request is a byte count */
+                int want = 32;
+                try { if (request != null && !request.trim().isEmpty()) want = Integer.parseInt(request.trim()); }
+                catch (NumberFormatException ignored) { }
+                if (want <= 0) return "error=bad_count";
+                if (want > 64) want = 64;
+                byte[] bytes = new byte[want];
+                RNG.nextBytes(bytes);
+                StringBuilder b = new StringBuilder(want * 2 + 1);
+                for (byte v : bytes) b.append(String.format(Locale.US, "%02x", v & 0xff));
+                b.append('\n');
+                return b.toString();
+            }
+            case 3: { /* Android action[:query] */
+                if (ctx == null) return "error=no_context";
+                String r = request == null ? "info" : request.trim();
+                int colon = r.indexOf(':');
+                String action = colon < 0 ? r : r.substring(0, colon);
+                String query = colon < 0 ? "" : r.substring(colon + 1);
+                return call(ctx, action, query);
+            }
+            default:
+                return "error=unknown_host_op";
         }
     }
 

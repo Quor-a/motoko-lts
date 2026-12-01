@@ -19,6 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../../native/mini.h"
+#include "../host/host.h"
 
 static int guest_fd(cpu *c, int fd) {
     if (fd < 0 || fd >= 16) return -1;
@@ -221,6 +222,21 @@ static void sb_time(uint8_t *p, size_t off, const struct timespec *ts) {
 
 int mk_syscall(cpu *c) {
             uint64_t nr = reg(c, 0);
+            if (nr == 500) { /* motoko host ABI, not a Linux syscall */
+                int op = (int)reg(c, 7);
+                uint64_t reqva = reg(c, 6), outva = reg(c, 2), cap = reg(c, 10);
+                char req[256];
+                if (guest_str(c, reqva, req, sizeof(req)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (cap > 4096) cap = 4096;
+                if (cap == 0) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
+                uint8_t *out = guest_ptr(c, outva, cap);
+                if (!out) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                int n = mk_host_call(op, req, (char *)out, (size_t)cap);
+                set_reg(c, 0, n < 0 ? (uint64_t)n : (uint64_t)n);
+                return 0;
+            }
             if (nr == 1) {
                 uint64_t fd = reg(c, 7), buf = reg(c, 6), len = reg(c, 2);
                 uint8_t *p = guest_ptr(c, buf, len);

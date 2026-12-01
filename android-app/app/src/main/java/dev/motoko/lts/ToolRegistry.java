@@ -69,9 +69,9 @@ public final class ToolRegistry {
                 "command", "string", "要执行的 Motoko shell 命令"));
         tools.put(fn("shizuku_exec", "通过 Shizuku 的 Android shell UID 执行宿主命令，拥有高于普通应用的权限。仅用于 Android 系统操作、/data、系统设置、截图；不是 Motoko 终端。",
                 "command", "string", "要执行的 shell 命令"));
-        tools.put(fn("android_api", "直接调用 Android 宿主 API（不经过 proot/Shizuku）：info、battery、display、packages、setting、storage、network、power、user、vibrate。只读优先；写 setting 需要对应权限，失败会明确返回。",
-                "action", "string", "info / battery / display / packages / setting / storage / network / power / user / vibrate",
-                "query", "string", "可选：setting 用 system:key 或 secure:key[=value]；packages 用过滤词；vibrate 用毫秒"));
+        tools.put(fn("android_api", "直接调用 Android 宿主 API（不经过 proot/Shizuku）：info、battery、display、packages、setting、storage、network、power、user、vibrate；native 用于验证 C->JNI->Java 宿主桥。只读优先；写 setting 需要对应权限，失败会明确返回。",
+                "action", "string", "info / battery / display / packages / setting / storage / network / power / user / vibrate / native",
+                "query", "string", "可选：setting 用 system:key 或 secure:key[=value]；packages 用过滤词；vibrate 用毫秒；native 用 info/clock/random:N/android:action"));
         tools.put(fn("screenshot", "截取当前屏幕，返回一张 PNG 图片附件，可直接查看。无需参数。",
                 null, null, null));
         tools.put(fn("wireless_adb", "管理无线 ADB 调试：status / enable / disable。Android 11+ 才支持无线调试开关。",

@@ -2,10 +2,10 @@ CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra
 MUSL_CC ?= musl-gcc
 
-all: mini tests/hello.elf tests/argv.elf tests/argv_str.elf
+all: mini tests/hello.elf tests/argv.elf tests/argv_str.elf tests/hostcall.elf
 
-mini: mini.c mini.h ../kernel/mk/kernel.c
-	$(CC) $(CFLAGS) -o $@ mini.c ../kernel/mk/kernel.c
+mini: mini.c mini.h ../kernel/mk/kernel.c ../kernel/host/host.c ../kernel/host/host.h
+	$(CC) $(CFLAGS) -o $@ mini.c ../kernel/mk/kernel.c ../kernel/host/host.c
 
 a64mini: a64mini.c
 	$(CC) $(CFLAGS) -o $@ $<
@@ -20,6 +20,9 @@ tests/argv.elf: tests/argv.S
 	$(CC) -nostdlib -static -no-pie -o $@ $<
 
 tests/argv_str.elf: tests/argv_str.S
+	$(CC) -nostdlib -static -no-pie -o $@ $<
+
+tests/hostcall.elf: tests/hostcall.S
 	$(CC) -nostdlib -static -no-pie -o $@ $<
 
 # Optional: needs an x86_64 musl-gcc on PATH.
@@ -137,6 +140,9 @@ fsops: tests/fsops.elf
 
 linkops: tests/linkops.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/linkops.elf
+
+hostcall: tests/hostcall.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/hostcall.elf
 
 tests/a64_hello.elf: tests/a64_hello.S
 	aarch64-linux-gnu-gcc -nostdlib -static -no-pie -o $@ $<

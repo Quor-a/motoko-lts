@@ -7,6 +7,9 @@ AJ="$SDK/platforms/android-34/android.jar"
 JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}"
 OUT="$ROOT/build"
 APK="$OUT/motoko-lts-app-debug.apk"
+NDK="${ANDROID_NDK_ROOT:-$SDK/ndk/29.0.14206865}"
+HOST_SRC="$ROOT/../kernel/host/host.c"
+JNI_SRC="$ROOT/app/src/main/cpp/host_jni.c"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res"
@@ -25,8 +28,28 @@ mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res"
   $(find "$OUT/classes" -name '*.class') "$ROOT/libs/xz-1.9.jar" \
   "$ROOT/libs/shizuku-api.jar" "$ROOT/libs/shizuku-provider.jar" "$ROOT/libs/shizuku-aidl.jar"
 
+# Native host bridge: C kernel -> JNI -> HostApi.  Both ABIs are AOT .so files;
+# no QEMU, no ptrace, no proot dependency in this call path.
+if [ -d "$NDK/toolchains/llvm/prebuilt/linux-x86_64" ]; then
+  TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+  rm -rf "$OUT/native-lib"
+  for pair in "arm64-v8a:aarch64-linux-android24" "x86_64:x86_64-linux-android24"; do
+    abi="${pair%%:*}"; triplet="${pair##*:}"
+    mkdir -p "$OUT/native-lib/lib/$abi"
+    "$TC/$triplet-clang" -shared -fPIC -O2 -Wall -Wextra \
+      -I"$ROOT/app/src/main/cpp" \
+      -o "$OUT/native-lib/lib/$abi/libmotoko_host.so" \
+      "$JNI_SRC" "$HOST_SRC"
+  done
+else
+  echo "warning: NDK not found, building APK without libmotoko_host.so" >&2
+fi
+
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex)
+if [ -d "$OUT/native-lib" ]; then
+  (cd "$OUT/native-lib" && zip -q -r "$OUT/unsigned.apk" lib)
+fi
 
 KS="$ROOT/debug.keystore"
 if [ ! -f "$KS" ]; then
