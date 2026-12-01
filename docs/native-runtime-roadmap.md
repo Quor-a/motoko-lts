@@ -151,7 +151,18 @@ cd native && make run
 ./mini tests/misc.elf      misc ok, exit 0
 ```
 
-`statx`、文件映射/COW、完整 `openat2` resolve 策略、进程/线程/PTY 和真正的 Android `/data` 隔离仍未完成。原生运行时仍未进入 APK。
+`statx`、完整 `openat2` resolve 策略、进程/线程/PTY 和真正的 Android `/data` 隔离仍未完成；N2.7 先补 `statx` 与私有文件映射。原生运行时仍未进入 APK。
+
+第五批（N2.7）补 `statx` 与私有文件映射：
+
+- `statx` 从 host `stat`/`lstat` 填 256 字节 guest 缓冲，覆盖类型/权限、大小、块数、inode、uid/gid、时间与设备号；支持 `AT_SYMLINK_NOFOLLOW` 与基础 `AT_EMPTY_PATH`，忽略 sync 位。
+- `mmap` 接受 `MAP_PRIVATE` 文件映射：分配匿名宿主内存，用 `pread` 从 guest fd 填充；短文件尾部保持零。它是只读私有快照，不是页缓存；`MAP_SHARED`、回写、COW 未实现，`mprotect` 仍不强制页权限。
+- 新增 `tests/statx.c`、`tests/mmapfile.c`；解释器补 `66 3d`（`cmp ax, imm16`）以通过 statx 测试里的模式检查。
+
+```text
+./mini tests/statx.elf      statx ok, exit 0
+./mini tests/mmapfile.elf   hello from guest rootfs, exit 0
+```
 
 验收：静态 `cat`、`ls`、`echo` 能跑；路径不会泄漏到 Android 的真实 `/data`。
 
@@ -190,4 +201,4 @@ cd native && make run
 
 ## 5. 下一步
 
-N1/N1.5/N2.2/N2.5/N2.6 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N2.7：`statx`、文件映射与 COW，以及同一套路径层在 aarch64 上的最小解释器验证；不同时接 Android。
+N1/N1.5/N2.2/N2.5/N2.6/N2.7 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N2.8：COW/回写、强制 `mprotect`，以及同一套路径层在 aarch64 上的最小解释器验证；不同时接 Android。

@@ -42,11 +42,11 @@ pointer is on the guest stack, not in a host-side C array.
 
 The current syscall entry implements the calls a static musl startup and
 small file/directory programs need: `read`, `write`, `writev`, `ioctl`,
-`mprotect`, `brk`, `mmap`/`munmap` (anonymous only), `arch_prctl`
+`mprotect`, `brk`, `mmap`/`munmap` (anonymous and private file), `arch_prctl`
 (`ARCH_SET_FS` / `ARCH_GET_FS`), `set_tid_address`, `set_robust_list`, `futex`,
 `rseq`, `openat`/`open`, `close`, `lseek`, `fcntl`, `fstat`, `stat`/`lstat`,
 `newfstatat`, `getdents64`, `chdir`/`fchdir`/`getcwd`, `readlink`/`readlinkat`,
-`openat2`, `access`/`faccessat`/`faccessat2`, `getrandom`,
+`openat2`, `statx`, `access`/`faccessat`/`faccessat2`, `getrandom`,
 `clock_gettime`/`gettimeofday`/`time`, `sched_yield`, `uname`,
 `getuid`/`geteuid`/`getgid`/`getegid`, `getpid`/`getppid`/`gettid` and
 `exit`/`exit_group`. `futex` is a
@@ -68,7 +68,8 @@ open/stat, `realpath` resolves the path and requires the real target to remain
 under `MOTOKO_GUEST_ROOT`; `lstat` deliberately checks the parent without
 following the final symlink. Thus an in-root symlink is usable while a link
 whose target is `/etc` is rejected. `mmap` now supports anonymous private
-mappings in a guest VMA arena; file-backed mappings are not implemented. The decoder has enough integer, 16-bit, and byte-width
+mappings and read-only private file snapshots in a guest VMA arena; shared
+mappings, writeback and COW are not implemented. The decoder has enough integer, 16-bit, and byte-width
 memory forms for static musl `opendir`/`readdir`/`lstat`, including correct
 32-bit stores (writing 64 bits over adjacent struct fields was the bug that
 made `readdir` see an empty buffer).
@@ -182,6 +183,33 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/misc.elf
 # mini: guest exited 0
 ```
 
+## N2.7: statx and private file mappings
+
+`statx` fills the 256-byte guest buffer from a host `stat`/`lstat`, including
+type/mode, size, blocks, inode, uid/gid, times and device numbers. It honours
+`AT_SYMLINK_NOFOLLOW` and a basic `AT_EMPTY_PATH`; the sync flags are ignored.
+
+`mmap` now accepts `MAP_PRIVATE` file mappings as well as anonymous ones. It
+allocates anonymous host memory and fills it with `pread` from the guest file
+descriptor; a short file leaves a zero-filled tail. This is a read-only private
+snapshot, not a real page cache: `MAP_SHARED`, writeback and COW are rejected or
+not modelled. `mprotect` still returns success without enforcing page
+permissions.
+
+```bash
+make MUSL_CC=/tmp/musl/bin/musl-gcc tests/statx.elf tests/mmapfile.elf
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/statx.elf
+# statx ok
+# mini: guest exited 0
+
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/mmapfile.elf
+# hello from guest rootfs
+# mini: guest exited 0
+```
+
+The decoder also gained `66 3d` (`cmp ax, imm16`) for the static-musl mode
+check in the `statx` test.
+
 ## Current limits, on purpose
 
 - x86_64 host and x86_64 guest only; there is no aarch64 backend yet.
@@ -192,12 +220,13 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/misc.elf
 - the path layer is a root-scoped prefix plus `realpath` hardening, not a VFS;
   there is still no inode table, mount table or full `openat2` resolve policy.
 - no process model, signals or PTY. There is a single guest cwd, not one per
-  process, and no file-backed mmap/COW.
+  process. `mmap` has private file snapshots but no shared mappings, writeback,
+  COW or enforced page permissions.
 - no Android integration. `mini` has only run on the build host; there is no
   device or emulator result to report, and none should be claimed.
 - the host `write`/`read` implementations stand in for the syscall layer; guest
   code still cannot call the host kernel itself.
 
-The next gate is N2.7: `statx`, file-backed mmap/COW, and a small aarch64
-interpreter check, then Android integration. Android integration remains N5;
-none of these host results are device results.
+The next gate is N2.8: COW/writeback and enforced `mprotect`, then a small
+aarch64 interpreter check and Android integration. Android integration remains
+N5; none of these host results are device results.

@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <time.h>
@@ -350,6 +351,14 @@ static void write128(cpu *c, uint64_t addr, const uint8_t in[16]) {
     memcpy(p, in, 16);
 }
 
+static void sb_put16(uint8_t *p, size_t off, uint16_t v) { memcpy(p + off, &v, 2); }
+static void sb_put32(uint8_t *p, size_t off, uint32_t v) { memcpy(p + off, &v, 4); }
+static void sb_put64(uint8_t *p, size_t off, uint64_t v) { memcpy(p + off, &v, 8); }
+static void sb_time(uint8_t *p, size_t off, const struct timespec *ts) {
+    sb_put64(p, off, (uint64_t)ts->tv_sec);
+    sb_put64(p, off + 8, (uint64_t)ts->tv_nsec);
+}
+
 static void sse_src(cpu *c, operand o, uint8_t out[16]) {
     if (o.is_reg) memcpy(out, c->xmm[o.rm], 16);
     else read128(c, o.addr, out);
@@ -570,6 +579,17 @@ static int step(cpu *c) {
             operand o = decode_modrm(c, rex);
             uint16_t v = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
             c->r[o.reg] = (c->r[o.reg] & ~0xffffULL) | v;
+            return 0;
+        }
+        if (p == 0x3d) { /* cmp ax, imm16 */
+            uint16_t imm = read16(c, c->rip);
+            c->rip += 2;
+            uint16_t a = (uint16_t)reg(c, 0);
+            uint16_t r = a - imm;
+            c->zf = (r == 0);
+            c->cf = (a < imm);
+            c->sf = ((int16_t)r < 0);
+            c->of = (((a ^ imm) & (a ^ r)) >> 15) & 1;
             return 0;
         }
         if (p == 0x3b) { /* cmp ax, r/m16 */
@@ -1504,6 +1524,52 @@ static int step(cpu *c) {
                 set_reg(c, 0, n);
                 return 0;
             }
+            if (nr == 332) { /* statx */
+                int dirfd = (int)reg(c, 7);
+                uint64_t pathva = reg(c, 6), flags = reg(c, 2), bufva = reg(c, 8);
+                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                int follow = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1;
+                struct stat st;
+                if ((flags & AT_EMPTY_PATH) && guest[0] == 0) {
+                    if (dirfd < 0 || dirfd >= 16 || !c->fdpath[dirfd][0]) {
+                        set_reg(c, 0, (uint64_t)-EBADF); return 0;
+                    }
+                    snprintf(real, sizeof(real), "%s", c->fdpath[dirfd]);
+                    if (stat(real, &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                } else {
+                    int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                    e = secure_host_path(c, host, follow, real, sizeof(real));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                    if ((follow ? stat(real, &st) : lstat(real, &st)) < 0) {
+                        set_reg(c, 0, (uint64_t)-errno); return 0;
+                    }
+                }
+                uint8_t *p = guest_ptr(c, bufva, 256);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                memset(p, 0, 256);
+                sb_put32(p, 0, 0x7ff); /* STATX_BASIC_STATS */
+                sb_put32(p, 4, (uint32_t)st.st_blksize);
+                sb_put32(p, 16, (uint32_t)st.st_nlink);
+                sb_put32(p, 20, (uint32_t)st.st_uid);
+                sb_put32(p, 24, (uint32_t)st.st_gid);
+                sb_put16(p, 28, (uint16_t)st.st_mode);
+                sb_put64(p, 32, (uint64_t)st.st_ino);
+                sb_put64(p, 40, (uint64_t)st.st_size);
+                sb_put64(p, 48, (uint64_t)st.st_blocks);
+                sb_time(p, 64, &st.st_atim);
+                sb_time(p, 96, &st.st_ctim);
+                sb_time(p, 112, &st.st_mtim);
+                sb_put32(p, 128, (uint32_t)major(st.st_rdev));
+                sb_put32(p, 132, (uint32_t)minor(st.st_rdev));
+                sb_put32(p, 136, (uint32_t)major(st.st_dev));
+                sb_put32(p, 140, (uint32_t)minor(st.st_dev));
+                set_reg(c, 0, 0);
+                return 0;
+            }
             if (nr == 21 || nr == 269 || nr == 439) { /* access / faccessat / faccessat2 */
                 int dirfd = (nr == 21) ? AT_FDCWD : (int)reg(c, 7);
                 uint64_t pathva = (nr == 21) ? reg(c, 7) : reg(c, 6);
@@ -1702,18 +1768,26 @@ static int step(cpu *c) {
             if (nr == 39) { set_reg(c, 0, 1); return 0; } /* getpid */
             if (nr == 110) { set_reg(c, 0, 0); return 0; } /* getppid */
             if (nr == 186) { set_reg(c, 0, 1); return 0; } /* gettid */
-            if (nr == 9) { /* mmap: anonymous private mappings only */
+            if (nr == 9) { /* mmap: private anonymous or private file mappings */
                 uint64_t addr = reg(c, 7), len = reg(c, 6);
                 int prot = (int)reg(c, 2);
+                (void)prot;
                 int flags = (int)reg(c, 10);
-                int fd = (int)reg(c, 8);
-                (void)prot; (void)fd;
+                int gfd = (int)reg(c, 8);
+                uint64_t off = reg(c, 9);
+                (void)addr;
                 if (len == 0) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
                 if (flags & MAP_FIXED) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
-                if (!(flags & MAP_ANONYMOUS)) { set_reg(c, 0, (uint64_t)-ENODEV); return 0; }
+                if (flags & MAP_SHARED) { set_reg(c, 0, (uint64_t)-ENOTSUP); return 0; }
                 uint64_t rounded = (len + 4095ULL) & ~4095ULL;
                 if (rounded < len || rounded > (64ULL << 20)) {
                     set_reg(c, 0, (uint64_t)-ENOMEM); return 0;
+                }
+                if (off & 4095ULL) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
+                int hfd = -1;
+                if (!(flags & MAP_ANONYMOUS)) {
+                    hfd = guest_fd(c, gfd);
+                    if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
                 }
                 if (c->nvma >= 32) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
                 if (c->map_top + rounded < c->map_top) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
@@ -1721,12 +1795,24 @@ static int step(cpu *c) {
                 uint8_t *host = mmap(NULL, rounded, PROT_READ | PROT_WRITE,
                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                 if (host == MAP_FAILED) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                if (hfd >= 0) {
+                    size_t done = 0;
+                    while (done < rounded) {
+                        ssize_t n = pread(hfd, host + done, rounded - done, (off_t)(off + done));
+                        if (n < 0) {
+                            munmap(host, rounded);
+                            set_reg(c, 0, (uint64_t)-errno);
+                            return 0;
+                        }
+                        if (n == 0) break; /* short file: anonymous tail stays zero */
+                        done += (size_t)n;
+                    }
+                }
                 c->vmas[c->nvma].base = base;
                 c->vmas[c->nvma].size = rounded;
                 c->vmas[c->nvma].host = host;
                 c->nvma++;
                 c->map_top += rounded;
-                (void)addr;
                 set_reg(c, 0, base);
                 return 0;
             }
