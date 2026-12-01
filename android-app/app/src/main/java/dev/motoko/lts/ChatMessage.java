@@ -15,6 +15,8 @@ public final class ChatMessage {
     public String role; // user | assistant | tool
     public String content;
     public String thinking;
+    public long thinkMs;
+    public transient long thinkStartedAt;
     public long time;
     public boolean error;
     /** Tool output retained for the next model turn, not rendered twice. */
@@ -44,6 +46,7 @@ public final class ChatMessage {
         JSONObject o = new JSONObject();
         o.put("id", id); o.put("role", role); o.put("content", content);
         o.put("thinking", thinking == null ? "" : thinking);
+        o.put("thinkMs", thinkMs);
         o.put("time", time); o.put("error", error); o.put("hidden", hidden);
         o.put("toolName", toolName == null ? "" : toolName);
         o.put("toolCallId", toolCallId == null ? "" : toolCallId);
@@ -61,6 +64,7 @@ public final class ChatMessage {
         ChatMessage m = new ChatMessage();
         m.id = o.optLong("id"); m.role = o.optString("role", "user");
         m.content = o.optString("content", ""); m.thinking = o.optString("thinking", "");
+        m.thinkMs = o.optLong("thinkMs", 0);
         m.time = o.optLong("time"); m.error = o.optBoolean("error", false);
         m.hidden = o.optBoolean("hidden", false);
         m.toolName = o.optString("toolName", "");

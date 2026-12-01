@@ -1,0 +1,23 @@
+{
+  "name": "Motoko LTS",
+  "version": "1.0",
+  "rootfs": "5.7",
+  "app": "5.2.1",
+  "base": "Motoko Bootstrap 1.0",
+  "format": "proot rootfs tar.xz（Android 应用内直接运行，无需 root）",
+  "built_at": "2026-12-01T04:37:18Z",
+  "artifacts": [
+    {
+      "arch": "x86_64",
+      "file": "motoko-lts-5.7.4-x86_64.tar.xz",
+      "bytes": 12223680,
+      "sha256": "5082a1b7aced4690ab27747bfceb645f85074141abd1d537d71b19a74a2d3c9b"
+    },
+    {
+      "arch": "aarch64",
+      "file": "motoko-lts-5.7.4-arm64.tar.xz",
+      "bytes": 11986756,
+      "sha256": "177891def7831ce0fff6f1f21e91cc79f08e0b5eea6edf62fe5e8d4e6894af66"
+    }
+  ]
+}
