@@ -46,8 +46,10 @@ small file/directory programs need: `read`, `write`, `writev`, `ioctl`,
 (`ARCH_SET_FS` / `ARCH_GET_FS`), `set_tid_address`, `set_robust_list`, `futex`,
 `rseq`, `openat`/`open`, `close`, `lseek`, `fcntl`, `fstat`, `stat`/`lstat`,
 `newfstatat`, `getdents64`, `chdir`/`fchdir`/`getcwd`, `readlink`/`readlinkat`,
-`uname`, `getuid`/`geteuid`/`getgid`/`getegid`,
-`getpid`/`getppid`/`gettid` and `exit`/`exit_group`. `futex` is a
+`openat2`, `access`/`faccessat`/`faccessat2`, `getrandom`,
+`clock_gettime`/`gettimeofday`/`time`, `sched_yield`, `uname`,
+`getuid`/`geteuid`/`getgid`/`getegid`, `getpid`/`getppid`/`gettid` and
+`exit`/`exit_group`. `futex` is a
 single-threaded stub: it does not block and it clears a waiting lock so the
 prototype can make progress; it is not a real futex implementation.
 
@@ -107,6 +109,8 @@ The guest now has a working-directory string, defaulting to `/`. `chdir` and
 `fchdir` verify the target is a directory under the guest root before changing
 it; `getcwd` copies it back. `openat` with `AT_FDCWD` starts from the guest cwd,
 so a shell can `chdir("/dir1")` and then open `nested.txt` by relative name.
+`..` is folded lexically inside the guest namespace and clamped at `/`; `cd ..`
+works while the host path is still checked by `realpath`.
 `readlink`/`readlinkat` read a host symlink only after the parent passes the
 root check. A target that is an absolute host path outside the root is denied;
 a target already expressed as a guest path is stripped back to `/...`; a
@@ -143,6 +147,41 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/echo.elf motoko native ech
 syscall gate, not a full coreutils replacement. `tests/cwdread.c` checks
 `chdir`/`getcwd`, relative `open`, and a denied `readlink("/outside")`.
 
+## N2.6: openat2, dot-dot folding and SSE
+
+`openat2` now reads a 24-byte `struct open_how`, reuses the same root-scoped
+`do_openat` path, and rejects unknown `resolve` bits. It is a first version:
+`RESOLVE_NO_XDEV`/`NO_MAGICLINKS`/`NO_SYMLINKS` are not individually
+implemented, and the root confinement is the only global policy.
+
+`..` is folded lexically inside the guest namespace instead of being rejected.
+`/../etc` becomes `/etc` inside the root, and repeated `..` clamps at `/`; the
+host target still has to pass `realpath` under `MOTOKO_GUEST_ROOT`. This makes
+`chdir("..")` and `openat(dir, "../hello.txt")` work without allowing a host
+escape.
+
+The interpreter also gained a minimal SSE register file for the instructions
+static musl emits around struct initialization: `pxor`, `xorps`/`andps`/`orps`,
+`movaps`/`movups` load/store, `movdqa` load/store and `movd`/`movq` moves.
+`pxor` + `movaps` was needed to zero `struct open_how` before the `openat2`
+test. This is not a full SSE implementation.
+
+`access`/`faccessat`/`faccessat2`, `getrandom`, `clock_gettime`,
+`gettimeofday`, `time` and `sched_yield` are wired to the host with the same
+guest-pointer checks. `getrandom` still blocks if the host blocks; there is no
+guest scheduler to yield into.
+
+```bash
+make MUSL_CC=/tmp/musl/bin/musl-gcc tests/openat2.elf tests/misc.elf
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/openat2.elf
+# hello from guest rootfs
+# mini: guest exited 0
+
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/misc.elf
+# misc ok
+# mini: guest exited 0
+```
+
 ## Current limits, on purpose
 
 - x86_64 host and x86_64 guest only; there is no aarch64 backend yet.
@@ -151,8 +190,7 @@ syscall gate, not a full coreutils replacement. `tests/cwdread.c` checks
 - the guest image is still mapped RWX. W^X, a soft-MMU and per-guest VMA
   permissions come with N2/N5.
 - the path layer is a root-scoped prefix plus `realpath` hardening, not a VFS;
-  there is no inode table, mount table or `openat2` yet. `..` is still rejected
-  instead of being folded, and `chdir("..")` is not supported.
+  there is still no inode table, mount table or full `openat2` resolve policy.
 - no process model, signals or PTY. There is a single guest cwd, not one per
   process, and no file-backed mmap/COW.
 - no Android integration. `mini` has only run on the build host; there is no
@@ -160,7 +198,6 @@ syscall gate, not a full coreutils replacement. `tests/cwdread.c` checks
 - the host `write`/`read` implementations stand in for the syscall layer; guest
   code still cannot call the host kernel itself.
 
-The next gate is N2.6: `openat2`, a proper `..`/cwd model that can climb within
-the root, and `statx`/`faccessat` coverage, then the same path layer on
-aarch64. Android integration remains N5; none of these host results are device
-results.
+The next gate is N2.7: `statx`, file-backed mmap/COW, and a small aarch64
+interpreter check, then Android integration. Android integration remains N5;
+none of these host results are device results.

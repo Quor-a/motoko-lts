@@ -20,6 +20,11 @@ int main(void) {
     write(1, buf, (size_t)n);
     close(fd);
 
+    if (chdir("..") != 0) { out("UPDIRFAIL\n"); return 8; }
+    if (getcwd(cwd, sizeof(cwd)) == NULL) { out("GETCWDFAIL\n"); return 9; }
+    out(cwd); out("\n");
+    if (chdir("/dir1") != 0) { out("CHDIRFAIL\n"); return 10; }
+
     char link[64];
     int ln = readlink("/alias", link, sizeof(link));
     if (ln <= 0) { out("LINKFAIL\n"); return 6; }

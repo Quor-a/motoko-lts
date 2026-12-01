@@ -17,8 +17,15 @@ int main(void) {
     write(1, buf, (size_t)n);
     close(fd);
 
-    int esc = openat(dir, "../hello.txt", O_RDONLY);
-    if (esc >= 0) { close(esc); out("ESCAPE\n"); return 5; }
+    int up = openat(dir, "../hello.txt", O_RDONLY);
+    if (up < 0) { out("UPFAIL\n"); close(dir); return 5; }
+    n = read(up, buf, sizeof(buf));
+    if (n <= 0) { out("READFAIL\n"); close(up); close(dir); return 6; }
+    write(1, buf, (size_t)n);
+    close(up);
+
+    int esc = openat(dir, "../../etc/passwd", O_RDONLY);
+    if (esc >= 0) { close(esc); out("ESCAPE\n"); close(dir); return 7; }
     close(dir);
     return 0;
 }

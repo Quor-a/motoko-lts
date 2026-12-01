@@ -51,6 +51,12 @@ tests/cat.elf: tests/cat.c
 tests/echo.elf: tests/echo.c
 	$(MUSL_CC) -static -O2 -o $@ $<
 
+tests/openat2.elf: tests/openat2.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
+tests/misc.elf: tests/misc.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
 ls: tests/ls.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/ls.elf /
 
@@ -72,7 +78,13 @@ cat: tests/cat.elf
 echo: tests/echo.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/echo.elf motoko native echo
 
+openat2: tests/openat2.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/openat2.elf
+
+misc: tests/misc.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/misc.elf
+
 clean:
 	rm -f mini tests/*.elf
 
-.PHONY: all run musl readpath ls relopen symlink cwdread cat echo clean
+.PHONY: all run musl readpath ls relopen symlink cwdread cat echo openat2 misc clean

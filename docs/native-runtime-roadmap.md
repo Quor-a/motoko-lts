@@ -103,7 +103,7 @@ cd native && make run
 
 第二批（N2.2）继续落地：
 
-- 每个 guest fd 记住宿主路径；`openat` 支持 dirfd 相对路径，`AT_FDCWD` 以 guest root 为基准；`..` 在解析阶段拒绝。
+- 每个 guest fd 记住宿主路径；`openat` 支持 dirfd 相对路径，`AT_FDCWD` 以 guest root 为基准；N2.2 当时在解析阶段拒绝 `..`，N2.5 起改为在 guest 命名空间内折叠、在 `/` 截断。
 - `newfstatat`、`fstat`、`stat`/`lstat` 和 `getdents64` 走 guest fd 表；`fcntl` 的 `F_DUPFD`/`F_DUPFD_CLOEXEC` 也分配 guest fd。
 - 匿名 `mmap`/`munmap` 用独立的 guest VMA 记录，guest 地址不再等于宿主地址；文件映射、COW 尚未实现。
 - 解释器补了 32 位/16 位/8 位存储宽度。此前 32 位 `mov` 按 64 位写，覆盖了 `DIR` 的相邻字段，导致 `readdir` 只看到一个目录项；这是源码修复，不是测试绕过。
@@ -126,7 +126,7 @@ cd native && make run
 
 第三批（N2.5）补齐 guest 工作目录与符号链接读取：
 
-- guest 增加单一 cwd，默认 `/`；`chdir`/`fchdir` 要求目标是 root 内真实目录，`getcwd` 回写 guest 路径；`AT_FDCWD` 相对路径从 cwd 起算。
+- guest 增加单一 cwd，默认 `/`；`chdir`/`fchdir` 要求目标是 root 内真实目录，`getcwd` 回写 guest 路径；`AT_FDCWD` 相对路径从 cwd 起算；`..` 在 guest 命名空间内折叠、在 `/` 截断，`cd ..` 可用。
 - `readlink`/`readlinkat` 先校验父目录，再读 host 符号链接；绝对宿主目标在 root 外返回拒绝，root 内目标剥回 guest 路径，相对目标用 `realpath` 复核。
 - 新增 `tests/cwdread.c`、`tests/cat.c`、`tests/echo.c`；`cat`/`echo` 是静态 musl 最小验收程序，不是 coreutils 替代品。
 - 修复两个真实解码 bug：`C7 /0` 的 REX.W 立即数没有符号扩展，导致 `mov rax, -1` 变成 `0x00000000ffffffff`，musl 把 syscall 错误当成功；`neg` 未更新 CF/OF，且没有 `sbb` 指令形式，影响 musl `readlink` 与 `cat` 的返回路径。两者都是源码修复。
@@ -138,7 +138,20 @@ cd native && make run
 ./mini tests/echo.elf motoko native echo  motoko native echo, exit 0
 ```
 
-`openat2`、可回退的 `..` 解析、`statx`/`faccessat`、文件映射和真正的 Android `/data` 隔离仍未完成；`chdir("..")` 当前被拒绝。原生运行时仍未进入 APK。
+第四批（N2.6）补 `openat2`、`..` 折叠与最小 SSE：
+
+- `openat2` 读取 24 字节 `struct open_how`，复用 root 约束的 `do_openat`；未知 `resolve` 位返回 `EINVAL`。`RESOLVE_NO_XDEV`/`NO_MAGICLINKS`/`NO_SYMLINKS` 尚未逐项实现，root 限制是全局策略。
+- `..` 改为在 guest 命名空间内词法折叠、在 `/` 截断；`/../etc` 映射到 root 内 `/etc`，`chdir("..")` 和 `openat(dir, "../hello.txt")` 可用；宿主目标仍要过 `realpath`。
+- 解释器增加最小 SSE：`pxor`、`xorps`/`andps`/`orps`、`movaps`/`movups`、`movdqa` 与 `movd`/`movq`，用于静态 musl 清零 `struct open_how`；不是完整 SSE。
+- `access`/`faccessat`/`faccessat2`、`getrandom`、`clock_gettime`、`gettimeofday`、`time`、`sched_yield` 接入宿主，仍做 guest 指针检查；没有 guest 调度器。
+- 新增 `tests/openat2.c` 与 `tests/misc.c` 验收程序。
+
+```text
+./mini tests/openat2.elf   hello from guest rootfs, exit 0
+./mini tests/misc.elf      misc ok, exit 0
+```
+
+`statx`、文件映射/COW、完整 `openat2` resolve 策略、进程/线程/PTY 和真正的 Android `/data` 隔离仍未完成。原生运行时仍未进入 APK。
 
 验收：静态 `cat`、`ls`、`echo` 能跑；路径不会泄漏到 Android 的真实 `/data`。
 
@@ -177,4 +190,4 @@ cd native && make run
 
 ## 5. 下一步
 
-N1/N1.5/N2.2/N2.5 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 和 `ls /../etc` 分别得到正常列表和拒绝结果。下一步做 N2.6：`openat2`、可在 root 内回退的 `..` 解析、`statx`/`faccessat`，以及同一套路径层在 aarch64 上的解释器验证；不同时接 Android。
+N1/N1.5/N2.2/N2.5/N2.6 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink`、`openat2` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 正常列表，`ls /../etc` 在测试 root 没有 `/etc` 时 `OPENDIRFAIL`（`..` 已折叠，不再作为路径拒绝）。下一步做 N2.7：`statx`、文件映射与 COW，以及同一套路径层在 aarch64 上的最小解释器验证；不同时接 Android。
