@@ -643,10 +643,9 @@ public class ChatActivity extends Activity {
             if (!stopped) {
                 actionHint = null;
                 step++;
-                if (step >= 80) {
-                    halt(Lang.zh(this) ? "本轮已执行 80 步，停止以避免无限循环。" : "80 steps reached; stopped.");
-                    return;
-                }
+                // No fixed round cap. A legitimate long task must be allowed to
+                // finish; only identical calls, repeated failures or unchanged
+                // output can stop the loop below.
                 if (repeatedRounds >= 8) {
                     halt(Lang.zh(this) ? "连续 8 轮请求了完全相同的工具和参数，已停止。" : "Same tool call repeated 8 rounds; stopped.");
                     return;

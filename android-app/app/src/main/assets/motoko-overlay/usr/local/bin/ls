@@ -13,14 +13,14 @@ for a in "$@"; do
     *) paths+=("$a") ;;
   esac
 done
-if [ "$has_z" = "0" ]; then exec /usr/bin/ls "$@"; fi
+if [ "$has_z" = "0" ]; then exec /bin/ls "$@"; fi
 [ ${#paths[@]} -gt 0 ] || paths=(".")
 for p in "${paths[@]}"; do
   if [ -d "$p" ] && [ "$directory" = "0" ]; then
     if [ "$long" = "1" ]; then
-      while IFS= read -r line; do printf '%-32s %s\n' "$(msp_context "$p")" "$line"; done < <(/usr/bin/ls -l "$p")
+      while IFS= read -r line; do printf '%-32s %s\n' "$(msp_context "$p")" "$line"; done < <(/bin/ls -l "$p")
     else
-      while IFS= read -r name; do printf '%-32s %s\n' "$(msp_context "$p/$name")" "$name"; done < <(/usr/bin/ls -1 "$p" ${all:+ -A})
+      while IFS= read -r name; do printf '%-32s %s\n' "$(msp_context "$p/$name")" "$name"; done < <(/bin/ls -1 "$p" ${all:+ -A})
     fi
   else
     printf '%-32s %s\n' "$(msp_context "$p")" "$p"
