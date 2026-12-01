@@ -52,7 +52,7 @@ if [ -d "$NDK/toolchains/llvm/prebuilt/linux-x86_64" ]; then
     # every host ABI without any emulator, VM or ptrace launcher.
     "$TC/$triplet-clang" -O2 -w -fPIE -pie \
       -o "$OUT/native-lib/lib/$abi/libmkexec.so" \
-      "$ROOT/../native/mini.c" "$ROOT/../kernel/mk/kernel.c" "$ROOT/../kernel/host/host.c"
+      "$ROOT/../native/mini.c" "$ROOT/../kernel/mk/kernel.c" "$ROOT/../kernel/host/host.c" -lm
   done
 else
   echo "warning: NDK not found, building APK without libmotoko_host.so" >&2

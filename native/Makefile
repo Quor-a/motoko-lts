@@ -5,13 +5,13 @@ MUSL_CC ?= musl-gcc
 all: mini tests/hello.elf tests/argv.elf tests/argv_str.elf tests/hostcall.elf tests/alu.elf
 
 mini: mini.c mini.h ../kernel/mk/kernel.c ../kernel/host/host.c ../kernel/host/host.h
-	$(CC) $(CFLAGS) -o $@ mini.c ../kernel/mk/kernel.c ../kernel/host/host.c
+	$(CC) $(CFLAGS) -o $@ mini.c ../kernel/mk/kernel.c ../kernel/host/host.c -lm
 
 a64mini: a64mini.c ../kernel/host/host.c ../kernel/host/host.h
 	$(CC) $(CFLAGS) -o $@ a64mini.c ../kernel/host/host.c
 
 a64mk: a64mini.c mini.c mini.h ../kernel/mk/kernel.c ../kernel/host/host.c ../kernel/host/host.h
-	$(CC) $(CFLAGS) -DMOTOKO_ENGINE_ONLY -DMOTOKO_MK_BRIDGE -o $@ a64mini.c mini.c ../kernel/mk/kernel.c ../kernel/host/host.c
+	$(CC) $(CFLAGS) -DMOTOKO_ENGINE_ONLY -DMOTOKO_MK_BRIDGE -o $@ a64mini.c mini.c ../kernel/mk/kernel.c ../kernel/host/host.c -lm
 
 # Optional: static AArch64 musl toolchain used only for build-host tests.
 A64_MUSL_CC ?= /tmp/musl-a64/bin/musl-gcc

@@ -4,6 +4,11 @@
 #include <limits.h>
 #include <stdint.h>
 
+/* Debug switches are read once: calling getenv() per instruction is slow and,
+ * worse, its heap use changes the host memory layout between runs. */
+int mk_dbg(const char *name);
+
+
 typedef struct {
     uint64_t base, size;
     uint8_t *host;
@@ -13,6 +18,9 @@ typedef struct {
 typedef struct {
     uint64_t r[16];
     uint8_t xmm[16][16];
+    long double st[8];   /* x87 stack, top first at st[ftop] */
+    int ftop;
+    uint16_t fcw;
     uint64_t rip;
     uint8_t *mem;
     uint64_t base, size;
@@ -30,6 +38,7 @@ typedef struct {
     int nvma;
     uint64_t map_top;
     int zf;
+    int df;   /* direction flag for string ops */
     int cf;
     int sf;
     int of;

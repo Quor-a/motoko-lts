@@ -26,12 +26,49 @@
 
 #include "mini.h"
 
-static void die(const char *s) { fprintf(stderr, "mini: %s\n", s); _exit(127); }
+static void ring_dump(void);
+typedef struct { uint64_t addr, rip, val; uint32_t w; } mk_store;
+static mk_store g_st[8192];
+static uint32_t g_st_n;
+static mk_store g_hp[65536];
+static uint32_t g_hp_n;
+void mk_store_dump(uint64_t lo, uint64_t hi) {
+    int fd = open("/tmp/mini_store.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    char lb[128];
+    for (unsigned i = 0; i < 2048 && i < g_st_n; i++) {
+        mk_store *e = &g_st[(g_st_n - 1 - i) & 8191];
+        if (e->addr + 8 < lo || e->addr > hi) continue;
+        int n = snprintf(lb, sizeof lb, "rip=%llx addr=%llx w=%u val=%llx\n",
+                         (unsigned long long)e->rip, (unsigned long long)e->addr,
+                         e->w, (unsigned long long)e->val);
+        if (write(fd, lb, n) < 0) {}
+    }
+    close(fd);
+}
+static void die(const char *s) {
+    fprintf(stderr, "mini: %s\n", s);
+    if (mk_dbg("MINI_RING") && !mk_dbg("MINI_RING_OFF")) ring_dump();
+    _exit(127);
+}
+
+int mk_dbg(const char *name) {
+    static const char *names[64];
+    static int vals[64];
+    static int n;
+    for (int i = 0; i < n; i++)
+        if (names[i] == name || !strcmp(names[i], name)) return vals[i];
+    if (n < 64) { names[n] = name; vals[n] = getenv(name) != NULL; return vals[n++]; }
+    return getenv(name) != NULL;
+}
 
 uint8_t *guest_ptr(cpu *c, uint64_t va, uint64_t len) {
     static uint8_t zero_length;
     if (len == 0) return &zero_length;
-    for (int i = 0; i < c->nvma; i++) {
+    /* Newest mapping wins: a later MAP_FIXED region must shadow whatever was
+     * reserved at that address before (musl reserves the whole file, then maps
+     * each PT_LOAD segment over it). */
+    for (int i = c->nvma - 1; i >= 0; i--) {
         guest_vma *v = &c->vmas[i];
         if (va >= v->base && va + len <= v->base + v->size)
             return v->host + (va - v->base);
@@ -42,7 +79,54 @@ uint8_t *guest_ptr(cpu *c, uint64_t va, uint64_t len) {
         return c->stack + (va - c->stack_base);
     if (c->heap && va >= c->heap_base && va + len <= c->heap_base + c->heap_size)
         return c->heap + (va - c->heap_base);
-    if (getenv("MINI_PTR_DEBUG"))
+    if (mk_dbg("MINI_PTR_VMA"))
+        for (int i = 0; i < c->nvma; i++)
+            fprintf(stderr, "  vma[%d] base=%#llx size=%#llx end=%#llx\n", i,
+                    (unsigned long long)c->vmas[i].base,
+                    (unsigned long long)c->vmas[i].size,
+                    (unsigned long long)(c->vmas[i].base + c->vmas[i].size));
+    if (mk_dbg("MINI_PTR_STK")) {
+        uint8_t *sp = guest_ptr(c, c->r[4], 128);
+        if (sp) for (int i = 0; i < 12; i++)
+            fprintf(stderr, "  stk[%d] %#llx\n", i, (unsigned long long)((uint64_t*)sp)[i]);
+    }
+    if (mk_dbg("MINI_PTR_REG"))
+        fprintf(stderr, "regs rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx rbp=%llx rsp=%llx r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r15=%llx\n",
+                (unsigned long long)c->r[0], (unsigned long long)c->r[3], (unsigned long long)c->r[1],
+                (unsigned long long)c->r[2], (unsigned long long)c->r[6], (unsigned long long)c->r[7],
+                (unsigned long long)c->r[5], (unsigned long long)c->r[4], (unsigned long long)c->r[8],
+                (unsigned long long)c->r[9], (unsigned long long)c->r[10], (unsigned long long)c->r[11],
+                (unsigned long long)c->r[12], (unsigned long long)c->r[13], (unsigned long long)c->r[15]);
+    {   /* always log to a file: stderr probes shift the host heap and hide it */
+        char lb[512];
+        int ln = snprintf(lb, sizeof lb,
+            "va=%llx len=%llx rip=%llx nvma=%d maptop=%llx\n  rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx rbp=%llx rsp=%llx r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx\n",
+            (unsigned long long)va, (unsigned long long)len,
+            (unsigned long long)c->rip, c->nvma, (unsigned long long)c->map_top,
+            (unsigned long long)c->r[0], (unsigned long long)c->r[3], (unsigned long long)c->r[1],
+            (unsigned long long)c->r[2], (unsigned long long)c->r[6], (unsigned long long)c->r[7],
+            (unsigned long long)c->r[5], (unsigned long long)c->r[4], (unsigned long long)c->r[8],
+            (unsigned long long)c->r[9], (unsigned long long)c->r[10], (unsigned long long)c->r[11],
+            (unsigned long long)c->r[12], (unsigned long long)c->r[13], (unsigned long long)c->r[14],
+            (unsigned long long)c->r[15]);
+        mk_store_dump(va - 0x1000, va + 0x1000);
+        {   /* heap-window forensics */
+            int fd2 = open("/tmp/mini_heap.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            char hb[128];
+            for (unsigned i = 0; i < 4096 && i < g_hp_n; i++) {
+                mk_store *e = &g_hp[(g_hp_n - 1 - i) & 65535];
+                int n = snprintf(hb, sizeof hb, "rip=%llx addr=%llx w=%u val=%llx\n",
+                                 (unsigned long long)e->rip, (unsigned long long)e->addr,
+                                 e->w, (unsigned long long)e->val);
+                if (fd2 >= 0) { if (write(fd2, hb, n) < 0) {} }
+            }
+            if (fd2 >= 0) close(fd2);
+        }
+        int fd = open("/tmp/mini_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (ln > (int)sizeof lb - 1) ln = (int)sizeof lb - 1;
+        if (fd >= 0) { if (write(fd, lb, ln) < 0) {} close(fd); }
+    }
+    if (mk_dbg("MINI_PTR_DEBUG"))
         fprintf(stderr, "ptr fail va=%llx len=%llx rip=%llx base=%llx size=%llx stack=%llx+%llx heap=%llx+%llx nvma=%d\n",
                 (unsigned long long)va, (unsigned long long)len,
                 (unsigned long long)c->rip, (unsigned long long)c->base,
@@ -80,7 +164,18 @@ uint8_t read8(cpu *c, uint64_t va) {
     return *p;
 }
 
+static inline void st_rec(cpu *c, uint64_t va, uint64_t v, int w) {
+    mk_store *e = &g_st[g_st_n++ & 8191];
+    e->addr = va; e->rip = c->rip; e->val = v; e->w = (uint32_t)w;
+    if (va >= 0x10000000 && va < 0x10010000) {
+        mk_store *h = &g_hp[g_hp_n++ & 65535];
+        h->addr = va; h->rip = c->rip; h->val = v; h->w = (uint32_t)w;
+    }
+}
+void mk_store_dump(uint64_t lo, uint64_t hi);
+
 void write8(cpu *c, uint64_t va, uint8_t v) {
+    st_rec(c, va, v, 1);
     uint8_t *p = guest_ptr(c, va, 1);
     if (!p) die("write outside guest memory");
     *p = v;
@@ -103,6 +198,7 @@ uint32_t read32(cpu *c, uint64_t va) {
 }
 
 void write16(cpu *c, uint64_t va, uint16_t v) {
+    st_rec(c, va, v, 2);
     uint8_t *p = guest_ptr(c, va, 2);
     if (!p) die("write outside guest memory");
     memcpy(p, &v, 2);
@@ -110,12 +206,19 @@ void write16(cpu *c, uint64_t va, uint16_t v) {
 
 uint64_t read64(cpu *c, uint64_t va) { return fetch64(c, va); }
 void write64(cpu *c, uint64_t va, uint64_t v) {
+    st_rec(c, va, v, 8);
     uint8_t *p = guest_ptr(c, va, 8);
-    if (!p) die("write outside guest memory");
+    if (!p) {
+        if (mk_dbg("MINI_PTR_DEBUG"))
+            fprintf(stderr, "write8 fail va=%#llx rip=%#llx nvma=%d\n",
+                    (unsigned long long)va, (unsigned long long)c->rip, c->nvma);
+        die("write outside guest memory");
+    }
     memcpy(p, &v, 8);
 }
 
 void write32(cpu *c, uint64_t va, uint32_t v) {
+    st_rec(c, va, v, 4);
     uint8_t *p = guest_ptr(c, va, 4);
     if (!p) die("write outside guest memory");
     memcpy(p, &v, 4);
@@ -136,7 +239,7 @@ static void read128(cpu *c, uint64_t addr, uint8_t out[16]) {
 }
 
 static void write128(cpu *c, uint64_t addr, const uint8_t in[16]) {
-    if (getenv("MINI_WATCH") && addr <= 0x7009f890 && 0x7009f890 < addr + 16)
+    if (mk_dbg("MINI_WATCH") && addr <= 0x7009f890 && 0x7009f890 < addr + 16)
         fprintf(stderr, "WATCH write128 addr=%llx rip=%llx\n",
                 (unsigned long long)addr, (unsigned long long)c->rip);
     uint8_t *p = guest_ptr(c, addr, 16);
@@ -516,26 +619,324 @@ static void interpose_copy_relocations(cpu *c, uint64_t app, uint64_t interp) {
     }
 }
 
-static uint64_t g_ring[512];
+static uint64_t g_ring[65536];
 static unsigned g_ring_n;
 
 static void ring_dump(void) {
-    unsigned n = g_ring_n < 512 ? g_ring_n : 512;
+    unsigned n = g_ring_n < 65536 ? g_ring_n : 65536;
     fprintf(stderr, "== ring last %u ==\n", n);
+    setenv("MINI_RING_OFF", "1", 1);
     for (unsigned i = 0; i < n; i++)
-        fprintf(stderr, "%#llx\n", (unsigned long long)g_ring[(g_ring_n - n + i) & 511]);
+        fprintf(stderr, "%#llx\n", (unsigned long long)g_ring[(g_ring_n - n + i) & 65535]);
+}
+
+static FILE *g_asm;
+
+/* ------------------------------------------------------------------ */
+/* x87 FPU. musl's strtod/printf use long double, so a subset of the   */
+/* 8087 stack machine is required: loads/stores, arithmetic, compares. */
+/* ------------------------------------------------------------------ */
+#define XST(i) c->st[(c->ftop + (i)) & 7]
+static void x87_push(cpu *c, long double v)
+{
+    c->ftop = (c->ftop - 1) & 7;
+    c->st[c->ftop] = v;
+}
+static long double x87_pop(cpu *c)
+{
+    long double v = c->st[c->ftop];
+    c->st[c->ftop] = 0.0L;
+    c->ftop = (c->ftop + 1) & 7;
+    return v;
+}
+
+static int x87(cpu *c, uint8_t op, int rex)
+{
+    operand o = decode_modrm(c, rex);
+    int reg = o.reg & 7, i = o.rm & 7;
+    uint8_t m = (uint8_t)(0xc0 | (reg << 3) | i);
+    long double a, b;
+    int32_t i32;
+    int16_t i16;
+    double d;
+    uint64_t raw;
+    float f;
+
+    if (!o.is_reg) {
+        switch (op) {
+        case 0xd8: case 0xdc: {          /* f32 / f64 arithmetic */
+            if (op == 0xd8) { uint32_t r = read32(c, o.addr); memcpy(&f, &r, 4); a = f; }
+            else            { raw = read64(c, o.addr); memcpy(&d, &raw, 8); a = d; }
+            b = XST(0);
+            switch (reg) {
+            case 0: XST(0) = b + a; break;
+            case 1: XST(0) = b * a; break;
+            case 2: c->cf = (b < a); c->zf = (b == a); break;
+            case 3: c->cf = (b < a); c->zf = (b == a); x87_pop(c); break;
+            case 4: XST(0) = b - a; break;
+            case 5: XST(0) = a - b; break;
+            case 6: XST(0) = b / a; break;
+            case 7: XST(0) = a / b; break;
+            }
+            return 1;
+        }
+        case 0xda: case 0xde: {          /* int32 / int16 arithmetic */
+            if (op == 0xda) { i32 = (int32_t)read32(c, o.addr); a = i32; }
+            else            { i16 = (int16_t)read16(c, o.addr); a = i16; }
+            b = XST(0);
+            switch (reg) {
+            case 0: XST(0) = b + a; break;
+            case 1: XST(0) = b * a; break;
+            case 2: c->cf = (b < a); c->zf = (b == a); break;
+            case 3: c->cf = (b < a); c->zf = (b == a); x87_pop(c); break;
+            case 4: XST(0) = b - a; break;
+            case 5: XST(0) = a - b; break;
+            case 6: XST(0) = b / a; break;
+            case 7: XST(0) = a / b; break;
+            }
+            return 1;
+        }
+        case 0xd9:
+            switch (reg) {
+            case 0: { uint32_t r = read32(c, o.addr); memcpy(&f, &r, 4); x87_push(c, f); return 1; }
+            case 2: { f = (float)XST(0); uint32_t r; memcpy(&r, &f, 4); write32(c, o.addr, r); return 1; }
+            case 3: { f = (float)x87_pop(c); uint32_t r; memcpy(&r, &f, 4); write32(c, o.addr, r); return 1; }
+            case 5: c->fcw = read16(c, o.addr); return 1;
+            case 7: write16(c, o.addr, c->fcw); return 1;
+            default: return 1;
+            }
+        case 0xdb:
+            switch (reg) {
+            case 0: i32 = (int32_t)read32(c, o.addr); x87_push(c, i32); return 1;
+            case 2: i32 = (int32_t)XST(0); write32(c, o.addr, (uint32_t)i32); return 1;
+            case 3: i32 = (int32_t)x87_pop(c); write32(c, o.addr, (uint32_t)i32); return 1;
+            case 5: { /* fld m80 */
+                uint64_t mant = read64(c, o.addr);
+                uint16_t se = read16(c, o.addr + 8);
+                long double v;
+                if ((se & 0x7fff) == 0 && mant == 0) v = 0.0L;
+                else if ((se & 0x7fff) == 0x7fff) v = (mant << 1) ? __builtin_nanl("") : __builtin_infl();
+                else {
+                    int e = (se & 0x7fff) - 16383;
+                    v = (long double)mant * __builtin_powl(2.0L, (long double)(e - 63));
+                }
+                if (se & 0x8000) v = -v;
+                x87_push(c, v);
+                return 1;
+            }
+            case 7: { /* fstp m80 */
+                long double v = x87_pop(c);
+                uint16_t se = 0;
+                uint64_t mant = 0;
+                if (v == 0.0L) { se = 0; mant = 0; }
+                else {
+                    int e;
+                    long double n = __builtin_fabsl(v);
+                    mant = (uint64_t)__builtin_ldexpl(n, 63 - (e = __builtin_ilogbl(n)));
+                    se = (uint16_t)(e + 16383);
+                    if (v < 0) se |= 0x8000;
+                }
+                write64(c, o.addr, mant);
+                write16(c, o.addr + 8, se);
+                return 1;
+            }
+            default: return 1;
+            }
+        case 0xdd:
+            switch (reg) {
+            case 0: raw = read64(c, o.addr); memcpy(&d, &raw, 8); x87_push(c, d); return 1;
+            case 1: { i32 = (int32_t)__builtin_truncl(XST(0)); (void)i32; return 1; }
+            case 2: { d = (double)XST(0); memcpy(&raw, &d, 8); write64(c, o.addr, raw); return 1; }
+            case 3: { d = (double)x87_pop(c); memcpy(&raw, &d, 8); write64(c, o.addr, raw); return 1; }
+            case 7: write16(c, o.addr, (uint16_t)(c->zf ? 0x4000 : 0)); return 1;
+            default: return 1;
+            }
+        case 0xdf:
+            switch (reg) {
+            case 0: i16 = (int16_t)read16(c, o.addr); x87_push(c, (long double)i16); return 1;
+            case 2: i16 = (int16_t)XST(0); write16(c, o.addr, (uint16_t)i16); return 1;
+            case 3: i16 = (int16_t)x87_pop(c); write16(c, o.addr, (uint16_t)i16); return 1;
+            case 5: { raw = read64(c, o.addr); x87_push(c, (long double)(int64_t)raw); return 1; }
+            case 7: { int64_t v = (int64_t)__builtin_truncl(x87_pop(c)); write64(c, o.addr, (uint64_t)v); return 1; }
+            default: return 1;
+            }
+        default: return 1;
+        }
+    }
+
+    /* register forms */
+    switch (op) {
+    case 0xd8:
+        switch (reg) {
+        case 0: XST(0) += XST(i); break;
+        case 1: XST(0) *= XST(i); break;
+        case 2: c->cf = (XST(0) < XST(i)); c->zf = (XST(0) == XST(i)); break;
+        case 3: c->cf = (XST(0) < XST(i)); c->zf = (XST(0) == XST(i)); x87_pop(c); break;
+        case 4: XST(0) -= XST(i); break;
+        case 5: a = XST(i) - XST(0); XST(0) = a; break;
+        case 6: XST(0) /= XST(i); break;
+        case 7: a = XST(i) / XST(0); XST(0) = a; break;
+        }
+        return 1;
+    case 0xdc:
+        switch (reg) {
+        case 0: XST(i) += XST(0); break;
+        case 1: XST(i) *= XST(0); break;
+        case 2: c->cf = (XST(i) < XST(0)); c->zf = (XST(i) == XST(0)); break;
+        case 3: c->cf = (XST(i) < XST(0)); c->zf = (XST(i) == XST(0)); x87_pop(c); break;
+        case 4: a = XST(0) - XST(i); XST(i) = a; break;
+        case 5: XST(i) = XST(i) - XST(0); break;
+        case 6: a = XST(0) / XST(i); XST(i) = a; break;
+        case 7: XST(i) = XST(i) / XST(0); break;
+        }
+        return 1;
+    case 0xde:
+        if (m == 0xd9) { x87_pop(c); x87_pop(c); return 1; }          /* fcompp */
+        switch (reg) {
+        case 0: a = x87_pop(c); XST(0) += a; return 1;                  /* faddp */
+        case 1: a = x87_pop(c); XST(0) *= a; return 1;                  /* fmulp */
+        case 4: a = x87_pop(c); b = XST(0); XST(0) = a - b; break;       /* fsubrp */
+        case 5: a = x87_pop(c); XST(0) -= a; return 1;                   /* fsubp */
+        case 6: a = x87_pop(c); b = XST(0); XST(0) = a / b; break;       /* fdivrp */
+        case 7: a = x87_pop(c); XST(0) /= a; return 1;                   /* fdivp */
+        }
+        return 1;
+    case 0xda:
+        switch (m) {
+        case 0xe9: x87_pop(c); x87_pop(c); return 1;                     /* fucompp */
+        default:
+            if (reg == 0) { if (c->cf) XST(0) = XST(i); return 1; }      /* fcmovb */
+            if (reg == 1) { if (c->zf) XST(0) = XST(i); return 1; }      /* fcmove */
+            if (reg == 2) { if (c->cf || c->zf) XST(0) = XST(i); return 1; }
+            if (reg == 3) { if (c->cf || c->zf) XST(0) = XST(i); return 1; }
+            return 1;
+        }
+    case 0xd9:
+        switch (m) {
+        case 0xc0: case 0xc1: case 0xc2: case 0xc3:
+        case 0xc4: case 0xc5: case 0xc6: case 0xc7:              /* fld st(i) */
+            a = XST(i); x87_push(c, a); return 1;
+        case 0xc8: case 0xc9: case 0xca: case 0xcb:
+        case 0xcc: case 0xcd: case 0xce: case 0xcf: {            /* fxch */
+            long double t = XST(0); XST(0) = XST(i); XST(i) = t; return 1;
+        }
+        case 0xd0: return 1;                                     /* fnop */
+        case 0xe0: XST(0) = -XST(0); return 1;                   /* fchs */
+        case 0xe1: XST(0) = __builtin_fabsl(XST(0)); return 1;   /* fabs */
+        case 0xe4: c->cf = c->zf = 0; XST(0) = XST(0); return 1; /* ftst */
+        case 0xe8: x87_push(c, 1.0L); return 1;                  /* fld1 */
+        case 0xe9: x87_push(c, 3.32192809488736234787L); return 1; /* fldl2t */
+        case 0xea: x87_push(c, 1.44269504088896340736L); return 1; /* fldl2e */
+        case 0xeb: x87_push(c, 3.14159265358979323846L); return 1; /* fldpi */
+        case 0xec: x87_push(c, 0.30102999566398119521L); return 1; /* fldlg2 */
+        case 0xed: x87_push(c, 0.69314718055994530942L); return 1; /* fldln2 */
+        case 0xee: x87_push(c, 0.0L); return 1;                  /* fldz */
+        case 0xf8: {                                             /* fprem */
+            if (XST(1) != 0.0L) {
+                long double q = __builtin_truncl(XST(0) / XST(1));
+                XST(0) = XST(0) - q * XST(1);
+            }
+            return 1;
+        }
+        case 0xfa:                                               /* fsqrt */
+            XST(0) = __builtin_sqrtl(XST(0));
+            return 1;
+        case 0xfc: XST(0) = __builtin_truncl(XST(0)); return 1;  /* frndint */
+        case 0xfe: XST(0) = __builtin_sinl(XST(0)); return 1;    /* fsin */
+        case 0xff: XST(0) = __builtin_cosl(XST(0)); return 1;    /* fcos */
+        default:
+            if (mk_dbg("MINI_DEBUG"))
+                fprintf(stderr, "mini: x87 d9 %02x at %#llx\n", m, (unsigned long long)c->rip);
+            return 1;
+        }
+    case 0xdb:
+        switch (m) {
+        case 0xe2: return 1;                                     /* fnclex */
+        case 0xe3: c->fcw = 0x037f; return 1;                    /* fninit */
+        default:
+            if (m >= 0xe8 && m <= 0xef) {                        /* fucomi */
+                c->cf = (XST(0) < XST(i)); c->zf = (XST(0) == XST(i)); return 1;
+            }
+            if (m >= 0xf0 && m <= 0xf7) {                        /* fcomi */
+                c->cf = (XST(0) < XST(i)); c->zf = (XST(0) == XST(i)); return 1;
+            }
+            return 1;
+        }
+    case 0xdd:
+        switch (m) {
+        case 0xe0: case 0xe1: case 0xe2: case 0xe3:
+        case 0xe4: case 0xe5: case 0xe6: case 0xe7:              /* fucom */
+            c->cf = (XST(0) < XST(i)); c->zf = (XST(0) == XST(i)); return 1;
+        case 0xe8: case 0xe9: case 0xea: case 0xeb:
+        case 0xec: case 0xed: case 0xee: case 0xef:              /* fucomp */
+            c->cf = (XST(0) < XST(i)); c->zf = (XST(0) == XST(i)); x87_pop(c); return 1;
+        default:
+            if (m >= 0xc0 && m <= 0xc7) { c->st[(c->ftop + i) & 7] = 0.0L; return 1; } /* ffree */
+            if (m >= 0xd0 && m <= 0xd7) { XST(i) = XST(0); return 1; }                 /* fst st(i) */
+            if (m >= 0xd8 && m <= 0xdf) {                 /* fstp st(i) */
+                int idx = (c->ftop + i) & 7;              /* target uses the old top */
+                long double v = c->st[c->ftop];
+                c->st[idx] = v;
+                x87_pop(c);
+                return 1;
+            }
+            return 1;
+        }
+    case 0xdf:
+        if (m == 0xe0) { set_reg(c, 0, (uint16_t)(c->zf ? 0x4000 : 0)); return 1; } /* fnstsw ax */
+        if (m >= 0xe8 && m <= 0xef) {                                                /* fucomip */
+            c->cf = (XST(0) < XST(i)); c->zf = (XST(0) == XST(i)); x87_pop(c); return 1;
+        }
+        if (m >= 0xf0 && m <= 0xf7) {                                                /* fcomip */
+            c->cf = (XST(0) < XST(i)); c->zf = (XST(0) == XST(i)); x87_pop(c); return 1;
+        }
+        return 1;
+    }
+    return 1;
 }
 
 static int step(cpu *c) {
-    if (getenv("MINI_RING")) g_ring[g_ring_n++ & 511] = c->rip;
-    if (getenv("MINI_LEX_DEBUG") && (c->rip == 0x40046c2e || c->rip == 0x40046c53)) {
+    if (mk_dbg("MINI_ASM_TRACE")) {
+        if (!g_asm) g_asm = fopen("/tmp/mk_asm.log", "w");
+        if (g_asm) fprintf(g_asm, "%llx\n", (unsigned long long)c->rip);
+        if (c->rip == 0xbadbadbadULL) { fclose(g_asm); g_asm = NULL; }
+    }
+    if (mk_dbg("MINI_RING")) g_ring[g_ring_n++ & 65535] = c->rip;
+    static const char *bp;
+    if (!bp && mk_dbg("MINI_BREAK")) bp = getenv("MINI_BREAK");
+    if (bp) {
+        char buf[512]; snprintf(buf, sizeof buf, "%s", bp);
+        for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
+            if (strtoull(tok, NULL, 16) == c->rip) {
+                const char *pk = getenv("MINI_PEEK");
+                if (pk) {
+                    uint64_t pa = strtoull(pk, NULL, 16);
+                    uint8_t *pp = guest_ptr(c, pa, 8);
+                    if (pp) fprintf(stderr, "   peek %#llx = %#llx\n",
+                                    (unsigned long long)pa,
+                                    (unsigned long long)(*(uint64_t *)pp));
+                    uint8_t *ps = guest_ptr(c, c->r[6], 8);
+                    if (ps) fprintf(stderr, "   rsi str = '%c%c%c'\n",
+                                    ps[0] >= 32 && ps[0] < 127 ? ps[0] : '.',
+                                    ps[1] >= 32 && ps[1] < 127 ? ps[1] : '.',
+                                    ps[2] >= 32 && ps[2] < 127 ? ps[2] : '.');
+                }
+                fprintf(stderr, "== break %#llx rax=%llx rdi=%llx rsi=%llx rdx=%llx rcx=%llx r8=%llx r9=%llx\n",
+                        (unsigned long long)c->rip, (unsigned long long)c->r[0],
+                        (unsigned long long)c->r[7], (unsigned long long)c->r[6],
+                        (unsigned long long)c->r[2], (unsigned long long)c->r[1],
+                        (unsigned long long)c->r[8], (unsigned long long)c->r[9]);
+            }
+        }
+    }
+    if (mk_dbg("MINI_LEX_DEBUG") && (c->rip == 0x40046c2e || c->rip == 0x40046c53)) {
         uint64_t pf = read64(c, 0x400c6010);
         fprintf(stderr, "CH %d '%c' pf=%#llx nleft=%d nextc=%#llx strpush=%#llx\n", (int)reg(c,0),
                 reg(c,0) >= 32 && reg(c,0) < 127 ? (char)reg(c,0) : '.',
                 (unsigned long long)pf, (int)read32(c, pf + 0x10), (unsigned long long)read64(c, pf + 0x18),
                 (unsigned long long)read64(c, pf + 0x28));
     }
-    if (getenv("MINI_ERR_DEBUG") && c->rip == 0x40044433) {
+    if (mk_dbg("MINI_ERR_DEBUG") && c->rip == 0x40044433) {
         uint64_t pf = read64(c, 0x400c6010);
         for (int i = 0; i < 4 && pf; i++) {
             fprintf(stderr, "PF[%d] %#llx nleft=%d nextc=%#llx buf=%#llx strpush=%#llx fd=%d\n", i,
@@ -558,14 +959,14 @@ static int step(cpu *c) {
             fprintf(stderr, "\n");
         }
     }
-    if (getenv("MINI_LEX_DEBUG") && (c->rip == 0x40046c2e || c->rip == 0x40046c53)) {
+    if (mk_dbg("MINI_LEX_DEBUG") && (c->rip == 0x40046c2e || c->rip == 0x40046c53)) {
         uint64_t pf = read64(c, 0x400c6010);
         fprintf(stderr, "CH %d '%c' pf=%#llx nleft=%d nextc=%#llx strpush=%#llx\n", (int)reg(c,0),
                 reg(c,0) >= 32 && reg(c,0) < 127 ? (char)reg(c,0) : '.',
                 (unsigned long long)pf, (int)read32(c, pf + 0x10), (unsigned long long)read64(c, pf + 0x18),
                 (unsigned long long)read64(c, pf + 0x28));
     }
-    if (getenv("MINI_ERR_DEBUG") && c->rip == 0x40044433) {
+    if (mk_dbg("MINI_ERR_DEBUG") && c->rip == 0x40044433) {
         for (uint64_t g = 0x400c6500; g < 0x400c6560; g += 8) {
             uint64_t v = read64(c, g);
             fprintf(stderr, "G %#llx = %#llx\n", (unsigned long long)g, (unsigned long long)v);
@@ -573,24 +974,47 @@ static int step(cpu *c) {
         for (uint64_t g = 0x400c6690; g < 0x400c66a0; g += 8)
             fprintf(stderr, "S %#llx = %#llx\n", (unsigned long long)g, (unsigned long long)read64(c, g));
     }
-    if (getenv("MINI_ERR_DEBUG") && c->rip == 0x40044433)
+    if (mk_dbg("MINI_ERR_DEBUG") && c->rip == 0x40044433)
         fprintf(stderr, "SYNTAXERROR caller=%#llx tok=%d\n", (unsigned long long)read64(c, reg(c,4)), (int)reg(c,7));
-    if (getenv("MINI_ERR_DEBUG") && c->rip == 0x4004440b)
+    if (mk_dbg("MINI_ERR_DEBUG") && c->rip == 0x4004440b)
         fprintf(stderr, "SYNERR caller=%#llx msg=%#llx col=%d\n", (unsigned long long)read64(c, reg(c,4)), (unsigned long long)reg(c,7), (int)read32(c,0x400c6010+8));
     if (c->img_fix_pending && c->img_entry && c->rip == c->img_entry) {
         if (c->img_ibase) interpose_copy_relocations(c, c->img_base, c->img_ibase);
         c->img_fix_pending = 0;
     }
     uint8_t op = fetch8(c, c->rip++);
-    if (getenv("MINI_TRACE_ALL"))
+    /* Address-size prefix: in 64-bit mode it only truncates effective
+     * addresses, which guest code uses for 32-bit pointer arithmetic; treat it
+     * as a no-op so the decoder sees the real opcode. */
+    while (op == 0x67) op = fetch8(c, c->rip++);
+    if (mk_dbg("MINI_TRACE_ALL"))
         fprintf(stderr, "T %#llx op=%02x rdi=%#llx rsi=%#llx rbp=%#llx rax=%#llx rbx=%#llx r12=%#llx\n",
             (unsigned long long)c->rip, op, (unsigned long long)reg(c,7),
             (unsigned long long)reg(c,6), (unsigned long long)reg(c,5),
             (unsigned long long)reg(c,0), (unsigned long long)reg(c,3),
             (unsigned long long)reg(c,12));
     c->fs_prefix = 0;
-    if (op == 0x64) { c->fs_prefix = 1; op = fetch8(c, c->rip++); }
+    /* Segment overrides. Only fs (and gs) change what an address means; the
+     * rest are legacy hints that the hardware ignores, so drop them. */
+    while (op == 0x64 || op == 0x65 || op == 0x2e || op == 0x3e || op == 0x26 || op == 0x36) {
+        if (op == 0x64) c->fs_prefix = 1;
+        op = fetch8(c, c->rip++);
+    }
     if (op == 0xf0) op = fetch8(c, c->rip++); /* lock prefix */
+    if (op >= 0xd8 && op <= 0xdf) { /* x87 stack machine */
+        if (mk_dbg("MINI_X87_LOG")) {
+            uint64_t r0 = c->rip;
+            int t0 = c->ftop;
+            long double a0 = c->st[c->ftop];
+            x87(c, op, 0);
+            if (r0 >= 0x70050000 && r0 < 0x70057000)
+                fprintf(stderr, "X %#llx %02x top %d->%d st0 %Lg->%Lg\n",
+                        (unsigned long long)r0, op, t0, c->ftop, a0, c->st[c->ftop]);
+            return 0;
+        }
+        x87(c, op, 0);
+        return 0;
+    }
 
     int rex = 0;
     while ((op & 0xf0) == 0x40) {
@@ -642,6 +1066,38 @@ static int step(cpu *c) {
         if (p == 0x8b) { /* mov r16, r/m16 */
             operand o = decode_modrm(c, rex);
             uint16_t v = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
+            c->r[o.reg] = (c->r[o.reg] & ~0xffffULL) | v;
+            return 0;
+        }
+        if (p == 0x85) { /* test r/m16, r16 */
+            operand o = decode_modrm(c, rex);
+            uint16_t a = (uint16_t)reg(c, o.reg);
+            uint16_t v = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
+            uint16_t r = (uint16_t)(a & v);
+            c->zf = (r == 0);
+            c->sf = (r & 0x8000) != 0;
+            c->cf = c->of = 0;
+            return 0;
+        }
+        if (p == 0x39 || p == 0x3b) { /* cmp r/m16, r16 / cmp r16, r/m16 */
+            operand o = decode_modrm(c, rex);
+            uint16_t a = (p == 0x39) ? (o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr))
+                                     : (uint16_t)reg(c, o.reg);
+            uint16_t b2 = (p == 0x39) ? (uint16_t)reg(c, o.reg)
+                                      : (o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr));
+            uint16_t r = (uint16_t)(a - b2);
+            c->zf = (r == 0);
+            c->sf = (r & 0x8000) != 0;
+            c->cf = (a < b2);
+            c->of = ((a ^ b2) & (a ^ r) & 0x8000) != 0;
+            return 0;
+        }
+        if (p == 0x87) { /* xchg r/m16, r16 */
+            operand o = decode_modrm(c, rex);
+            uint16_t v = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
+            uint16_t a = (uint16_t)reg(c, o.reg);
+            if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | a;
+            else write16(c, o.addr, a);
             c->r[o.reg] = (c->r[o.reg] & ~0xffffULL) | v;
             return 0;
         }
@@ -726,6 +1182,43 @@ static int step(cpu *c) {
             c->cf = (a < imm);
             c->sf = ((int16_t)r < 0);
             c->of = (((a ^ imm) & (a ^ r)) >> 15) & 1;
+            return 0;
+        }
+        if ((p & 0xc7) == 0x01 || (p & 0xc7) == 0x03) { /* 16-bit ALU r/m,r and r,r/m */
+            operand o = decode_modrm(c, rex);
+            uint16_t rm = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
+            uint16_t rv = (uint16_t)reg(c, o.reg);
+            int kind = (p >> 3) & 7;
+            int dst_is_reg = (p & 7) == 3;
+            uint16_t a = dst_is_reg ? rv : rm;
+            uint16_t b = dst_is_reg ? rm : rv;
+            uint16_t r = 0;
+            switch (kind) {
+            case 0: r = (uint16_t)(a + b); break;
+            case 1: r = (uint16_t)(a | b); break;
+            case 2: r = (uint16_t)(a + b + (c->cf ? 1 : 0)); break;
+            case 3: r = (uint16_t)(a - b - (c->cf ? 1 : 0)); break;
+            case 4: r = (uint16_t)(a & b); break;
+            case 5: r = (uint16_t)(a - b); break;
+            case 6: r = (uint16_t)(a ^ b); break;
+            case 7: r = (uint16_t)(a - b); break;
+            }
+            c->zf = (r == 0);
+            c->sf = (r & 0x8000) != 0;
+            if (kind == 0 || kind == 2 || kind == 5 || kind == 7) {
+                c->cf = (kind == 5 || kind == 7) ? (a < b) : (r < a);
+                c->of = ((a ^ r) & (b ^ r) & 0x8000) != 0;
+            } else if (kind == 3 || kind == 6) {
+                c->cf = (kind == 3) ? (a < b) : 0;
+                c->of = ((a ^ b) & (a ^ r) & 0x8000) != 0;
+            } else if (kind != 7) {
+                c->cf = c->of = 0;
+            }
+            if (kind != 7) {
+                if (dst_is_reg) c->r[o.reg] = (c->r[o.reg] & ~0xffffULL) | r;
+                else if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | r;
+                else write16(c, o.addr, r);
+            }
             return 0;
         }
         if (p == 0x3b) { /* cmp ax, r/m16 */
@@ -821,6 +1314,43 @@ static int step(cpu *c) {
                 }
                 return 0;
             }
+            if (q == 0x2e || q == 0x2f) { /* ucomisd / comisd */
+                operand o = decode_modrm(c, rex);
+                double a, b;
+                memcpy(&a, c->xmm[o.reg], 8);
+                if (o.is_reg) memcpy(&b, c->xmm[o.rm], 8);
+                else { uint64_t r = read64(c, o.addr); memcpy(&b, &r, 8); }
+                int un = (a != a) || (b != b);
+                c->zf = (a == b) || un;
+                c->cf = (a < b) || un;
+                c->of = 0;
+                return 0;
+            }
+            if (q == 0x28 || q == 0x29 || q == 0x10 || q == 0x11) { /* movapd / movupd */
+                operand o = decode_modrm(c, rex);
+                if (q == 0x28 || q == 0x10) {
+                    if (o.is_reg) memcpy(c->xmm[o.reg], c->xmm[o.rm], 16);
+                    else read128(c, o.addr, c->xmm[o.reg]);
+                } else {
+                    if (o.is_reg) memcpy(c->xmm[o.rm], c->xmm[o.reg], 16);
+                    else write128(c, o.addr, c->xmm[o.reg]);
+                }
+                return 0;
+            }
+            if (q == 0x54 || q == 0x55 || q == 0x56 || q == 0x57) { /* and/andn/or/xorpd */
+                operand o = decode_modrm(c, rex);
+                uint8_t b[16];
+                sse_src(c, o, b);
+                for (int i = 0; i < 16; i++) {
+                    switch (q) {
+                    case 0x54: c->xmm[o.reg][i] &= b[i]; break;
+                    case 0x55: c->xmm[o.reg][i] = (uint8_t)(~c->xmm[o.reg][i] & b[i]); break;
+                    case 0x56: c->xmm[o.reg][i] |= b[i]; break;
+                    case 0x57: c->xmm[o.reg][i] ^= b[i]; break;
+                    }
+                }
+                return 0;
+            }
             if (q == 0x6e) { /* movq xmm, r/m64 */
                 operand o = decode_modrm(c, rex);
                 uint64_t v = o.is_reg ? reg(c, o.rm) : read64(c, o.addr);
@@ -846,12 +1376,43 @@ static int step(cpu *c) {
                 }
                 return 0;
             }
-            die("unsupported 66 0f opcode");
+            { char m[64]; snprintf(m, sizeof m, "unsupported 66 0f opcode %02x", q); die(m); }
         }
         if (p == 0x90) return 0; /* 66 90: two-byte nop */
-        if (getenv("MINI_DEBUG"))
+        if (mk_dbg("MINI_DEBUG"))
             fprintf(stderr, "mini: 66 %02x at %#llx\n", p, (unsigned long long)(c->rip - 2));
-        die("unsupported 66 opcode");
+        if (p == 0xff) { /* 16-bit FF group */
+            operand o = decode_modrm(c, rex);
+            uint16_t v = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
+            switch (o.reg) {
+            case 0: case 1: { /* inc / dec */
+                uint16_t r = (o.reg == 0) ? (uint16_t)(v + 1) : (uint16_t)(v - 1);
+                if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | r;
+                else write16(c, o.addr, r);
+                break;
+            }
+            case 6: { /* pushw */
+                uint64_t sp = reg(c, 4) - 2;
+                set_reg(c, 4, sp);
+                write16(c, sp, v);
+                break;
+            }
+            case 4: c->rip = v; break;
+            default: break;
+            }
+            return 0;
+        }
+        { char m[64]; snprintf(m, sizeof m, "unsupported 66 opcode %02x", p); die(m); }
+    }
+
+    if (op == 0x8f) { /* group 1A: pop r/m64 */
+        operand o = decode_modrm(c, rex);
+        if (o.reg != 0) die("unsupported 8f group");
+        uint64_t v = read64(c, c->r[4]);
+        c->r[4] += 8;
+        if (o.is_reg) set_reg(c, o.rm, v);
+        else write64(c, o.addr, v);
+        return 0;
     }
 
     if (op >= 0x90 && op <= 0x97) { /* xchg eax/rax, r; 0x90 is NOP without REX.B */
@@ -865,8 +1426,121 @@ static int step(cpu *c) {
         }
         return 0;
     }
+    if (op == 0xf2) { /* scalar double-precision SSE, or repne prefix */
+        uint8_t a = fetch8(c, c->rip++);
+        while (a == 0x66 || a == 0x67 || a == 0x2e || a == 0x3e || a == 0x26 ||
+               a == 0x36 || a == 0x64 || a == 0x65 || (a & 0xf0) == 0x40)
+            a = fetch8(c, c->rip++);
+        if (a == 0xae || a == 0xa6 || a == 0xa7) { /* repne scas/cmps */
+            while (reg(c, 1)) {
+                if (a == 0xae) {
+                    uint8_t v = read8(c, reg(c, 7));
+                    set_reg(c, 7, reg(c, 7) + 1);
+                    set_reg(c, 1, reg(c, 1) - 1);
+                    c->zf = (v == (uint8_t)reg(c, 0));
+                    if (c->zf) break;
+                } else {
+                    int w = (a == 0xa7) ? 4 : 1;
+                    uint64_t lhs = (w == 4) ? read32(c, reg(c, 6)) : read8(c, reg(c, 6));
+                    uint64_t rhs = (w == 4) ? read32(c, reg(c, 7)) : read8(c, reg(c, 7));
+                    set_reg(c, 6, reg(c, 6) + w);
+                    set_reg(c, 7, reg(c, 7) + w);
+                    set_reg(c, 1, reg(c, 1) - 1);
+                    c->zf = (lhs == rhs);
+                    if (c->zf) break;
+                }
+            }
+            return 0;
+        }
+        if (a == 0x0f) {
+            uint8_t b = fetch8(c, c->rip++);
+            operand o = decode_modrm(c, rex);
+            double src = 0.0, dst = 0.0;
+            uint64_t raw = 0;
+            switch (b) {
+            case 0x10: case 0x11: { /* movsd */
+                if (b == 0x10) {
+                    if (o.is_reg) memcpy(&raw, c->xmm[o.rm], 8);
+                    else raw = read64(c, o.addr);
+                    memset(c->xmm[o.reg], 0, 16);
+                    memcpy(c->xmm[o.reg], &raw, 8);
+                } else {
+                    memcpy(&raw, c->xmm[o.reg], 8);
+                    if (o.is_reg) { memset(c->xmm[o.rm], 0, 16); memcpy(c->xmm[o.rm], &raw, 8); }
+                    else write64(c, o.addr, raw);
+                }
+                return 0;
+            }
+            case 0x2a: { /* cvtsi2sd */
+                int64_t iv;
+                if (o.is_reg) iv = (rex & 8) ? (int64_t)reg(c, o.rm) : (int64_t)(int32_t)reg(c, o.rm);
+                else iv = (rex & 8) ? (int64_t)read64(c, o.addr) : (int64_t)(int32_t)read32(c, o.addr);
+                src = (double)iv;
+                memset(c->xmm[o.reg], 0, 16);
+                memcpy(c->xmm[o.reg], &src, 8);
+                return 0;
+            }
+            case 0x2c: case 0x2d: { /* cvttsd2si / cvtsd2si */
+                if (o.is_reg) memcpy(&src, c->xmm[o.rm], 8);
+                else { raw = read64(c, o.addr); memcpy(&src, &raw, 8); }
+                if (rex & 8) {
+                    int64_t iv = (int64_t)src;   /* truncate toward zero */
+                    set_reg(c, o.reg, (uint64_t)iv);
+                } else {
+                    int32_t iv = (int32_t)src;
+                    set_reg(c, o.reg, (uint32_t)iv);
+                }
+                return 0;
+            }
+            case 0x51: case 0x58: case 0x59: case 0x5c: case 0x5e:
+            case 0x5d: case 0x5f: { /* sqrtsd / add / mul / sub / div / min / max */
+                memcpy(&dst, c->xmm[o.reg], 8);
+                if (o.is_reg) memcpy(&src, c->xmm[o.rm], 8);
+                else { raw = read64(c, o.addr); memcpy(&src, &raw, 8); }
+                switch (b) {
+                case 0x51: dst = __builtin_sqrt(src); break;
+                case 0x58: dst += src; break;
+                case 0x59: dst *= src; break;
+                case 0x5c: dst -= src; break;
+                case 0x5e: dst /= src; break;
+                case 0x5d: dst = (dst < src) ? dst : src; break;
+                case 0x5f: dst = (dst > src) ? dst : src; break;
+                }
+                memset(c->xmm[o.reg], 0, 16);
+                memcpy(c->xmm[o.reg], &dst, 8);
+                return 0;
+            }
+            case 0x5a: { /* cvtsd2ss */
+                memcpy(&src, c->xmm[o.reg], 8);
+                float fv = (float)src;
+                memset(c->xmm[o.reg], 0, 16);
+                memcpy(c->xmm[o.reg], &fv, 4);
+                return 0;
+            }
+            case 0x2e: case 0x2f: { /* ucomisd / comisd (usually 66-prefixed) */
+                memcpy(&dst, c->xmm[o.reg], 8);
+                if (o.is_reg) memcpy(&src, c->xmm[o.rm], 8);
+                else { raw = read64(c, o.addr); memcpy(&src, &raw, 8); }
+                c->zf = (dst == src) || (dst != dst) || (src != src);
+                c->cf = (dst < src) || (dst != dst) || (src != src);
+                c->of = 0;
+                return 0;
+            }
+            default:
+                if (mk_dbg("MINI_DEBUG"))
+                    fprintf(stderr, "mini: f2 0f %02x at %#llx\n", b, (unsigned long long)c->rip);
+                die("unsupported f2 0f opcode");
+            }
+        }
+        { char m[64]; snprintf(m, sizeof m, "unsupported f2 opcode %02x", a); die(m); }
+    }
+
     if (op == 0xf3) {
         uint8_t a = fetch8(c, c->rip++);
+        while (a == 0x66 || a == 0x67 || a == 0x64 || a == 0x65 || (a & 0xf0) == 0x40) {
+            if ((a & 0xf0) == 0x40) rex = a;
+            a = fetch8(c, c->rip++);
+        }
         if (a == 0x0f) {
             uint8_t b = fetch8(c, c->rip++);
             if (b == 0x6f || b == 0x7f) { /* movdqu / movdqa store */
@@ -880,28 +1554,118 @@ static int step(cpu *c) {
                 }
                 return 0;
             }
-            uint8_t d = fetch8(c, c->rip++);
-            if (b == 0x1e && (d == 0xfa || d == 0xfb)) return 0;
-            if (getenv("MINI_DEBUG"))
-                fprintf(stderr, "mini: f3 0f %02x %02x at %#llx\n", b, d,
+            if (b == 0x1e) {
+                uint8_t d = fetch8(c, c->rip++);
+                if (d == 0xfa || d == 0xfb) return 0;   /* endbr64 / endbr32 */
+                die("unsupported f3 0f 1e");
+            }
+            if (b == 0x7e || b == 0xd6) { /* movq xmm, r/m64 / r/m64, xmm */
+                operand o = decode_modrm(c, rex);
+                if (b == 0x7e) {
+                    uint64_t v;
+                    if (o.is_reg) memcpy(&v, c->xmm[o.rm], 8);
+                    else v = read64(c, o.addr);
+                    memset(c->xmm[o.reg], 0, 16);
+                    memcpy(c->xmm[o.reg], &v, 8);
+                } else {
+                    uint64_t v;
+                    memcpy(&v, c->xmm[o.reg], 8);
+                    if (o.is_reg) { memset(c->xmm[o.rm], 0, 16); memcpy(c->xmm[o.rm], &v, 8); }
+                    else write64(c, o.addr, v);
+                }
+                return 0;
+            }
+            if (b == 0x10 || b == 0x11) { /* movss */
+                operand o = decode_modrm(c, rex);
+                if (b == 0x10) {
+                    uint32_t v = o.is_reg ? 0 : read32(c, o.addr);
+                    if (o.is_reg) memcpy(&v, c->xmm[o.rm], 4);
+                    memset(c->xmm[o.reg], 0, 16);
+                    memcpy(c->xmm[o.reg], &v, 4);
+                } else {
+                    uint32_t v;
+                    memcpy(&v, c->xmm[o.reg], 4);
+                    if (o.is_reg) { memset(c->xmm[o.rm], 0, 16); memcpy(c->xmm[o.rm], &v, 4); }
+                    else write32(c, o.addr, v);
+                }
+                return 0;
+            }
+            if (b == 0x2a || b == 0x2c || b == 0x2d || b == 0x51 ||
+                (b >= 0x58 && b <= 0x5f)) { /* scalar single-precision SSE */
+                operand o = decode_modrm(c, rex);
+                float src = 0.0f, dst = 0.0f;
+                uint32_t raw = 0;
+                if (b == 0x2a) { /* cvtsi2ss */
+                    int64_t iv = o.is_reg ? ((rex & 8) ? (int64_t)reg(c, o.rm) : (int64_t)(int32_t)reg(c, o.rm))
+                                          : ((rex & 8) ? (int64_t)read64(c, o.addr) : (int64_t)(int32_t)read32(c, o.addr));
+                    src = (float)iv;
+                    memset(c->xmm[o.reg], 0, 16);
+                    memcpy(c->xmm[o.reg], &src, 4);
+                    return 0;
+                }
+                if (b == 0x2c || b == 0x2d) { /* cvttss2si / cvtss2si */
+                    if (o.is_reg) memcpy(&src, c->xmm[o.rm], 4);
+                    else { raw = read32(c, o.addr); memcpy(&src, &raw, 4); }
+                    if (rex & 8) set_reg(c, o.reg, (uint64_t)(int64_t)src);
+                    else set_reg(c, o.reg, (uint32_t)(int32_t)src);
+                    return 0;
+                }
+                memcpy(&dst, c->xmm[o.reg], 4);
+                if (o.is_reg) memcpy(&src, c->xmm[o.rm], 4);
+                else { raw = read32(c, o.addr); memcpy(&src, &raw, 4); }
+                switch (b) {
+                case 0x51: dst = __builtin_sqrtf(src); break;
+                case 0x58: dst += src; break;
+                case 0x59: dst *= src; break;
+                case 0x5c: dst -= src; break;
+                case 0x5e: dst /= src; break;
+                case 0x5d: dst = (dst < src) ? dst : src; break;
+                case 0x5f: dst = (dst > src) ? dst : src; break;
+                case 0x5a: { double dv = (double)src; memset(c->xmm[o.reg], 0, 16); memcpy(c->xmm[o.reg], &dv, 8); return 0; }
+                default: return 0;
+                }
+                memset(c->xmm[o.reg], 0, 16);
+                memcpy(c->xmm[o.reg], &dst, 4);
+                return 0;
+            }
+            if (b == 0xb8 || b == 0xbc || b == 0xbd) { /* popcnt / tzcnt / lzcnt */
+                operand o = decode_modrm(c, rex);
+                uint64_t v = o.is_reg ? reg(c, o.rm) : read64(c, o.addr);
+                int w = (rex & 8) ? 64 : 32;
+                if (w == 32) v &= 0xffffffffULL;
+                uint64_t r = 0;
+                if (b == 0xb8) { uint64_t t = v; while (t) { r += t & 1; t >>= 1; } }
+                else if (b == 0xbc) { if (!v) r = w; else { while (!(v & 1)) { r++; v >>= 1; } } }
+                else { if (!v) r = w; else { uint64_t t = v; while (!(t >> (w - 1))) { r++; t <<= 1; } } }
+                set_reg(c, o.reg, r);
+                return 0;
+            }
+            if (mk_dbg("MINI_DEBUG"))
+                fprintf(stderr, "mini: f3 0f %02x at %#llx\n", b,
                         (unsigned long long)c->rip);
         }
         if (a == 0xc3) { c->rip = pop(c); return 0; }
         if (a == 0x90) return 0;
+        if (a == 0xfc) { c->df = 0; return 0; }  /* cld */
+        if (a == 0xfd) { c->df = 1; return 0; }  /* std */
         if (a == 0xa4) { /* rep movsb */
+            int64_t step = c->df ? -1 : 1;
             while (reg(c, 1)) {
                 write8(c, reg(c, 7), read8(c, reg(c, 6)));
-                set_reg(c, 7, reg(c, 7) + 1);
-                set_reg(c, 6, reg(c, 6) + 1);
+                set_reg(c, 7, reg(c, 7) + step);
+                set_reg(c, 6, reg(c, 6) + step);
                 set_reg(c, 1, reg(c, 1) - 1);
             }
             return 0;
         }
-        if (a == 0xa5) { /* rep movsd */
+        if (a == 0xa5) { /* rep movsd / movsq */
+            int w = (rex & 8) ? 8 : 4;
+            int64_t step = c->df ? -w : w;
             while (reg(c, 1)) {
-                write32(c, reg(c, 7), read32(c, reg(c, 6)));
-                set_reg(c, 7, reg(c, 7) + 4);
-                set_reg(c, 6, reg(c, 6) + 4);
+                if (w == 8) write64(c, reg(c, 7), read64(c, reg(c, 6)));
+                else write32(c, reg(c, 7), read32(c, reg(c, 6)));
+                set_reg(c, 7, reg(c, 7) + step);
+                set_reg(c, 6, reg(c, 6) + step);
                 set_reg(c, 1, reg(c, 1) - 1);
             }
             return 0;
@@ -909,7 +1673,7 @@ static int step(cpu *c) {
         if (a == 0xaa) { /* rep stosb */
             while (reg(c, 1)) {
                 write8(c, reg(c, 7), (uint8_t)reg(c, 0));
-                set_reg(c, 7, reg(c, 7) + 1);
+                set_reg(c, 7, reg(c, 7) + (c->df ? -1 : 1));
                 set_reg(c, 1, reg(c, 1) - 1);
             }
             return 0;
@@ -945,8 +1709,8 @@ static int step(cpu *c) {
             }
             return 0;
         }
-        if (getenv("MINI_DEBUG")) fprintf(stderr, "mini: f3 %02x at %#llx\n", a, (unsigned long long)c->rip);
-        die("unsupported f3 prefix");
+        if (mk_dbg("MINI_DEBUG")) fprintf(stderr, "mini: f3 %02x at %#llx\n", a, (unsigned long long)c->rip);
+        { char m[64]; snprintf(m, sizeof m, "unsupported f3 prefix %02x", a); die(m); }
     }
 
     /* The complete ModRM and accumulator ALU families share width semantics. */
@@ -1220,6 +1984,7 @@ static int step(cpu *c) {
 
     if (op == 0xc0 || op == 0xd0 || op == 0xd2) { /* shifts, byte */
         operand o = decode_modrm(c, rex);
+        if (o.rip_rel && op == 0xc0) o.addr += 1;
         uint8_t v = o.is_reg ? (uint8_t)reg(c, o.rm) : read8(c, o.addr);
         unsigned n = (op == 0xd0) ? 1 : (op == 0xd2) ? (unsigned)(reg(c, 1) & 7) : fetch8(c, c->rip++);
         if (n == 0) return 0;
@@ -1242,14 +2007,25 @@ static int step(cpu *c) {
         operand o = decode_modrm_imm(c, rex, op == 0xc1 ? 1 : 0);
         uint64_t v = o.is_reg ? reg(c, o.rm) : read64(c, o.addr);
         unsigned n = (op == 0xd1) ? 1 : (op == 0xd3) ? (unsigned)(reg(c, 1) & 63) : fetch8(c, c->rip++);
-        if (n == 0) return 0;
+        int w = (rex & 8) != 0;
+        if (!w) n &= 31;
+        if (n == 0) { c->zf = ((w ? v : (uint32_t)v) == 0); return 0; }
         switch (o.reg) {
-        case 4: v <<= n; break;
-        case 5: v >>= n; break;
-        case 7: v = (uint64_t)((int64_t)v >> n); break;
+        case 4:
+            if (w) v <<= n; else v = (uint64_t)(uint32_t)((uint32_t)v << n);
+            break;
+        case 5:
+            if (w) v >>= n; else v = (uint64_t)((uint32_t)v >> n);
+            break;
+        case 7:
+            /* arithmetic shift must see the operand's own width, not the
+             * zero-extended 64-bit copy in the register. */
+            if (w) v = (uint64_t)((int64_t)v >> n);
+            else v = (uint64_t)(uint32_t)((int32_t)(uint32_t)v >> n);
+            break;
         default: die("unsupported shift");
         }
-        if (!(rex & 8)) v = (uint32_t)v;
+        if (!w) v = (uint32_t)v;
         if (o.is_reg) set_reg(c, o.rm, v); else write64(c, o.addr, v);
         c->zf = (v == 0);
         c->sf = ((int64_t)v < 0);
@@ -1314,10 +2090,17 @@ static int step(cpu *c) {
 
     if (op == 0xf6) { /* group 3 byte */
         operand o = decode_modrm(c, rex);
+        /* RIP-relative operand: the displacement is measured from the end of
+         * the whole instruction, immediate included. */
+        if (o.rip_rel && (o.reg == 0 || o.reg == 1)) o.addr += 1;
         uint8_t v = o.is_reg ? (uint8_t)reg(c, o.rm) : read8(c, o.addr);
         switch (o.reg) {
         case 0: {
             uint8_t imm = fetch8(c, c->rip++);
+            if (mk_dbg("MINI_TEST_DEBUG"))
+                fprintf(stderr, "testb addr=%#llx v=%#x imm=%#x rip=%#llx\n",
+                        (unsigned long long)o.addr, v, imm,
+                        (unsigned long long)(c->rip - 2));
             c->zf = ((v & imm) == 0);
             c->cf = 0;
             return 0;
@@ -1333,6 +2116,7 @@ static int step(cpu *c) {
 
     if (op == 0xf7) { /* group 3 */
         operand o = decode_modrm(c, rex);
+        if (o.rip_rel && (o.reg == 0 || o.reg == 1)) o.addr += 4;
         uint64_t v = o.is_reg ? reg(c, o.rm) : read64(c, o.addr);
         switch (o.reg) {
         case 0: { /* test r/m, imm32 */
@@ -1651,7 +2435,7 @@ static int step(cpu *c) {
         c->rip += 4;
         push(c, c->rip);
         c->rip += (uint64_t)(int64_t)rel;
-        if (getenv("MINI_DEBUG") && (c->rip == 0x401b36 || c->rip == 0x401aa6 || c->rip == 0x401b87))
+        if (mk_dbg("MINI_DEBUG") && (c->rip == 0x401b36 || c->rip == 0x401aa6 || c->rip == 0x401b87))
             fprintf(stderr, "call %#llx rdi=%#llx rsi=%#llx rdx=%#llx rcx=%#llx\n",
                 (unsigned long long)c->rip, (unsigned long long)reg(c,7),
                 (unsigned long long)reg(c,6), (unsigned long long)reg(c,2), (unsigned long long)reg(c,1));
@@ -1713,6 +2497,9 @@ static int step(cpu *c) {
         c->rip = pop(c);
         return 0;
     }
+
+    if (op == 0xfc) { c->df = 0; return 0; }  /* cld */
+    if (op == 0xfd) { c->df = 1; return 0; }  /* std */
 
     if (op == 0x0f) {
         uint8_t op2 = fetch8(c, c->rip++);
@@ -1982,8 +2769,20 @@ static int step(cpu *c) {
             }
             return 0;
         }
-        if (getenv("MINI_DEBUG")) fprintf(stderr, "mini: 0f %02x at %#llx\n", op2, (unsigned long long)(c->rip - 2));
-        die("unsupported 0f opcode");
+        if (mk_dbg("MINI_DEBUG")) fprintf(stderr, "mini: 0f %02x at %#llx\n", op2, (unsigned long long)(c->rip - 2));
+        if (op2 == 0x2e || op2 == 0x2f) { /* ucomiss / comiss */
+            operand o = decode_modrm(c, rex);
+            float a, b;
+            memcpy(&a, c->xmm[o.reg], 4);
+            if (o.is_reg) memcpy(&b, c->xmm[o.rm], 4);
+            else { uint32_t r = read32(c, o.addr); memcpy(&b, &r, 4); }
+            int un = (a != a) || (b != b);
+            c->zf = (a == b) || un;
+            c->cf = (a < b) || un;
+            c->of = 0;
+            return 0;
+        }
+        { char m[64]; snprintf(m, sizeof m, "unsupported 0f opcode %02x", op2); die(m); }
     }
 
     fprintf(stderr, "mini: unimplemented opcode %02x at %#llx\n", op, (unsigned long long)(c->rip - 1));
@@ -2021,7 +2820,7 @@ static void build_stack(cpu *c, int argc, char **argv, char **envv, const Elf64_
         top = push_cstr(c, top, argv[i]);
         argp[i] = top;
     }
-    if (getenv("MINI_ARGV_DEBUG")) {
+    if (mk_dbg("MINI_ARGV_DEBUG")) {
         for (int i = 0; i < argc; i++) {
             uint8_t *q = (uint8_t *)(uintptr_t)argp[i];
             fprintf(stderr, "ARGV[%d] %#llx [", i, (unsigned long long)argp[i]);
@@ -2066,7 +2865,7 @@ static void build_stack(cpu *c, int argc, char **argv, char **envv, const Elf64_
     AUX(AT_CLKTCK, 100);
     AUX(AT_NULL, 0);
 #undef AUX
-    if (getenv("MINI_AUX")) {
+    if (mk_dbg("MINI_AUX")) {
         for (int i = 0; i < auxc; i += 2)
             fprintf(stderr, "AUX %llx = %llx\n",
                     (unsigned long long)aux[i], (unsigned long long)aux[i+1]);
@@ -2354,7 +3153,7 @@ int mk_task_wait(cpu *c, int pid, int *status) {
         found_any = 1;
         if (t->state != 2) continue;
         if (pid > 0 && t->pid != pid) continue;
-        *status = t->status << 8;
+        *status = t->status << 8;   /* wstatus layout: exit code in bits 8..15 */
         int rpid = t->pid;
         task **pp = &g_tasks;
         while (*pp && *pp != t) pp = &(*pp)->next;
@@ -2504,7 +3303,7 @@ static void load(const char *path, int argc, char **argv) {
     if (rc != 0) { fprintf(stderr, "mk: cannot load %s (%d)\n", path, rc); _exit(127); }
     g_tasks = t;
     int st = sched_run();
-    if (getenv("MINI_RING")) ring_dump();
+    if (mk_dbg("MINI_RING")) ring_dump();
     if (getenv("MOTOKO_KERNEL_VERBOSE"))
         fprintf(stderr, "mk: guest exited %d\n", st >> 8);
     _exit(st >> 8);

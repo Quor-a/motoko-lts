@@ -174,6 +174,16 @@ static int resolve_in_root(cpu *c, const char *guest, int follow_final,
             ssize_t tl = readlink(host, target, sizeof(target) - 1);
             if (tl < 0) return -errno;
             target[tl] = 0;
+            {   /* links written by older builds stored the host path */
+                size_t rl0 = strlen(c->root);
+                if (rl0 > 1 && strncmp(target, c->root, rl0) == 0 &&
+                    (target[rl0] == '/' || target[rl0] == 0)) {
+                    char t2[PATH_MAX];
+                    snprintf(t2, sizeof(t2), "%s", target + rl0);
+                    if (!t2[0]) snprintf(t2, sizeof(t2), "/");
+                    snprintf(target, sizeof(target), "%s", t2);
+                }
+            }
             if (++depth > 40) return -ELOOP;
             char rest[PATH_MAX];
             snprintf(rest, sizeof(rest), "%s", p);
@@ -203,7 +213,7 @@ static int secure_host_path(cpu *c, const char *host,
 static int do_openat(cpu *c, int dirfd, const char *guest,
                      int flags, mode_t mode) {
     char host[PATH_MAX], real[PATH_MAX], norm[PATH_MAX];
-    if (getenv("MK_OPEN_DEBUG")) fprintf(stderr, "open[%d] '%s' flags=%#x dirfd=%d\n", c->pid, guest, flags, dirfd);
+    if (mk_dbg("MK_OPEN_DEBUG")) fprintf(stderr, "open[%d] '%s' flags=%#x dirfd=%d\n", c->pid, guest, flags, dirfd);
     int e = guest_norm_at(c, dirfd, guest, norm, sizeof(norm));
     if (e != 0) return e;
     /* Guest O_DIRECTORY / O_LARGEFILE bits are x86_64 numbers; the Android
@@ -213,17 +223,17 @@ static int do_openat(cpu *c, int dirfd, const char *guest,
     int hflags = flags & ~0x10000 & ~0x8000;
     if (flags & O_CREAT) mode &= ~(mode_t)c->umask;
     const char *dev = dev_lookup(norm);
-    if (getenv("MK_OPEN_DEBUG")) fprintf(stderr, "  norm=%s dev=%s err=%d\n", norm, dev ? dev : "-", e);
+    if (mk_dbg("MK_OPEN_DEBUG")) fprintf(stderr, "  norm=%s dev=%s err=%d\n", norm, dev ? dev : "-", e);
     if (dev) {
         int dfd = open(dev, hflags | O_CLOEXEC, mode);
-        if (getenv("MK_OPEN_DEBUG")) fprintf(stderr, "  dev open host=%d errno=%d\n", dfd, errno);
+        if (mk_dbg("MK_OPEN_DEBUG")) fprintf(stderr, "  dev open host=%d errno=%d\n", dfd, errno);
         if (dfd < 0) return -errno;
         int g = alloc_fd(c, dfd, dev);
         if (g < 0) { close(dfd); return -EMFILE; }
         return g;
     }
     e = guest_path(c, norm, host, sizeof(host));
-    if (e != 0) { if (getenv("MK_OPEN_DEBUG")) fprintf(stderr, "mk open norm=%s -> %d\n", norm, e); return e; }
+    if (e != 0) { if (mk_dbg("MK_OPEN_DEBUG")) fprintf(stderr, "mk open norm=%s -> %d\n", norm, e); return e; }
     int follow = (flags & O_NOFOLLOW) ? 0 : 1;
     e = secure_host_path(c, host, follow, real, sizeof(real));
     if (e != 0) return e;
@@ -232,7 +242,7 @@ static int do_openat(cpu *c, int dirfd, const char *guest,
         struct stat dst;
         if (fstat(fd, &dst) != 0 || !S_ISDIR(dst.st_mode)) { close(fd); return -ENOTDIR; }
     }
-    if (getenv("MK_OPEN_DEBUG"))
+    if (mk_dbg("MK_OPEN_DEBUG"))
         fprintf(stderr, "mk open norm=%s real=%s flags=%#x -> %d (%s)\n", norm, real, flags, fd, fd < 0 ? strerror(errno) : "ok");
     if (fd < 0) return -errno;
     int gfd = alloc_fd(c, fd, real);
@@ -383,13 +393,13 @@ static int mk_syscall_inner(cpu *c);
 
 int mk_syscall(cpu *c) {
     uint64_t trnr = c->r[0];
-    if (getenv("MK_SYSCALL_TRACE"))
+    if (mk_dbg("MK_SYSCALL_TRACE"))
         fprintf(stderr, "mk[%d]: nr=%llu a0=%#llx a1=%#llx a2=%#llx rip=%#llx\n",
                 c->pid, (unsigned long long)c->r[0], (unsigned long long)c->r[7],
                 (unsigned long long)c->r[6], (unsigned long long)c->r[2],
                 (unsigned long long)c->rip);
     int r = mk_syscall_inner(c);
-    if (getenv("MK_SYSCALL_TRACE") && trnr <= 300)
+    if (mk_dbg("MK_SYSCALL_TRACE") && trnr <= 300)
         fprintf(stderr, "mk[%d] <= nr=%llu ret=%#llx (%lld)\n",
                 c->pid, (unsigned long long)trnr, (unsigned long long)c->r[0], (long long)c->r[0]);
     return r;
@@ -424,7 +434,7 @@ static int mk_syscall_inner(cpu *c) {
                 uint64_t fd = reg(c, 7), buf = reg(c, 6), len = reg(c, 2);
                 uint8_t *p = guest_ptr(c, buf, len);
                 if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
-                if (getenv("MINI_DEBUG")) {
+                if (mk_dbg("MINI_DEBUG")) {
                     fprintf(stderr, "mini: write fd=%llu buf=%#llx len=%llu bytes=",
                             (unsigned long long)fd, (unsigned long long)buf,
                             (unsigned long long)len);
@@ -469,7 +479,7 @@ static int mk_syscall_inner(cpu *c) {
                 return 0;
             }
             if (nr == 257 || nr == 2) { /* openat / open */
-                if (getenv("MK_OPEN_DEBUG"))
+                if (mk_dbg("MK_OPEN_DEBUG"))
                     fprintf(stderr, "mk open nr=%llu dirfd=%lld pathva=%#llx\n",
                             (unsigned long long)nr, (long long)(nr == 257 ? (int64_t)reg(c, 7) : AT_FDCWD),
                             (unsigned long long)(nr == 257 ? reg(c, 6) : reg(c, 7)));
@@ -483,7 +493,7 @@ static int mk_syscall_inner(cpu *c) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
                 int r = do_openat(c, dirfd, guest, flags, mode);
-                if (getenv("MK_OPEN_DEBUG")) fprintf(stderr, "  openat[%d] '%s' -> %d\n", c->pid, guest, r);
+                if (mk_dbg("MK_OPEN_DEBUG")) fprintf(stderr, "  openat[%d] '%s' -> %d\n", c->pid, guest, r);
                 set_reg(c, 0, (uint64_t)r);
                 return 0;
             }
@@ -506,7 +516,7 @@ static int mk_syscall_inner(cpu *c) {
                  * confining every path to the guest root; reject unknown bits. */
                 if (resolve & ~0x3fULL) { set_reg(c, 0, (uint64_t)-EINVAL); return 0; }
                 int r = do_openat(c, dirfd, guest, flags, mode);
-                if (getenv("MK_OPEN_DEBUG")) fprintf(stderr, "  openat[%d] '%s' -> %d\n", c->pid, guest, r);
+                if (mk_dbg("MK_OPEN_DEBUG")) fprintf(stderr, "  openat[%d] '%s' -> %d\n", c->pid, guest, r);
                 set_reg(c, 0, (uint64_t)r);
                 return 0;
             }
@@ -529,7 +539,7 @@ static int mk_syscall_inner(cpu *c) {
                 int nh = dup(hfd);
                 if (nh < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
                 if (c->fds[newfd] >= 0) close(c->fds[newfd]);
-                if (getenv("MK_FD_DEBUG")) fprintf(stderr, "mk[%d] dup2 g=%d->%d h=%d->%d\n", c->pid, oldfd, newfd, hfd, nh);
+                if (mk_dbg("MK_FD_DEBUG")) fprintf(stderr, "mk[%d] dup2 g=%d->%d h=%d->%d\n", c->pid, oldfd, newfd, hfd, nh);
                 c->fds[newfd] = nh;
                 snprintf(c->fdpath[newfd], sizeof(c->fdpath[newfd]), "%s", c->fdpath[oldfd]);
                 set_reg(c, 0, (uint64_t)newfd);
@@ -542,7 +552,7 @@ static int mk_syscall_inner(cpu *c) {
                 fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL, 0) | O_NONBLOCK);
                 int g0 = alloc_fd(c, p[0], "");
                 int g1 = (g0 < 0) ? -1 : alloc_fd(c, p[1], "");
-                if (getenv("MK_FD_DEBUG"))
+                if (mk_dbg("MK_FD_DEBUG"))
                     fprintf(stderr, "mk[%d] pipe host=%d,%d guest=%d,%d\n", c->pid, p[0], p[1], g0, g1);
                 if (g0 < 0 || g1 < 0) {
                     if (g0 >= 0) { close(c->fds[g0]); c->fds[g0] = -1; c->fdpath[g0][0] = 0; }
@@ -593,12 +603,9 @@ static int mk_syscall_inner(cpu *c) {
                     guest_str(c, linkva, linkg, sizeof(linkg)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
-                if (target[0] == '/') {
-                    int e = guest_path(c, target, thost, sizeof(thost));
-                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
-                } else {
-                    snprintf(thost, sizeof(thost), "%s", target);
-                }
+                /* Link content must be the guest-visible path: the guest view is
+                 * what readlink() reports and what our resolver parses. */
+                snprintf(thost, sizeof(thost), "%s", target);
                 int e = guest_path_at(c, newdir, linkg, linkh, sizeof(linkh));
                 if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
                 e = secure_host_path(c, linkh, 0, linkr, sizeof(linkr));
@@ -863,7 +870,7 @@ static int mk_syscall_inner(cpu *c) {
                 int hfd = guest_fd(c, gfd);
                 if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
                 int r = close(hfd);
-                if (getenv("MK_FD_DEBUG")) fprintf(stderr, "mk[%d] close g=%d h=%d\n", c->pid, gfd, hfd);
+                if (mk_dbg("MK_FD_DEBUG")) fprintf(stderr, "mk[%d] close g=%d h=%d\n", c->pid, gfd, hfd);
                 c->fds[gfd] = -1;
                 c->fdpath[gfd][0] = 0;
                 set_reg(c, 0, r < 0 ? (uint64_t)-errno : 0);
@@ -884,7 +891,7 @@ static int mk_syscall_inner(cpu *c) {
                 int hfd = guest_fd(c, (int)fd);
                 if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
                 ssize_t n = read(hfd, p, (size_t)len);
-                if (getenv("MK_FD_DEBUG")) fprintf(stderr, "mk[%d] read g=%d h=%d n=%zd\n", c->pid, (int)fd, hfd, n);
+                if (mk_dbg("MK_FD_DEBUG")) fprintf(stderr, "mk[%d] read g=%d h=%d n=%zd\n", c->pid, (int)fd, hfd, n);
                 if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return mk_task_block(c);
                 set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
                 return 0;
@@ -910,6 +917,7 @@ static int mk_syscall_inner(cpu *c) {
                 if (guest_str(c, pathva, name, sizeof(name)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
+
                 char dnorm[PATH_MAX];
                 if (guest_norm_at(c, AT_FDCWD, name, dnorm, sizeof(dnorm)) == 0) {
                     const char *dev = dev_lookup(dnorm);
@@ -1055,7 +1063,7 @@ static int mk_syscall_inner(cpu *c) {
                 int gfd = (int)reg(c, 8);
                 uint64_t off = reg(c, 9);
                 (void)addr;
-                if (getenv("MK_MMAP_DEBUG"))
+                if (mk_dbg("MK_MMAP_DEBUG"))
                     fprintf(stderr, "mk mmap addr=%llx len=%llx prot=%x flags=%x fd=%lld off=%llx map_top=%llx\n",
                             (unsigned long long)addr, (unsigned long long)len, prot, flags,
                             (long long)gfd, (unsigned long long)off, (unsigned long long)c->map_top);
@@ -1077,16 +1085,20 @@ static int mk_syscall_inner(cpu *c) {
                     if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
                 }
                 if (c->nvma >= 2048) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
+                /* Every guest mapping carries one trailing guard page: musl and
+                 * bash routinely touch the word just past a buffer, and a real
+                 * kernel would have a whole page there anyway. */
+                uint64_t guard = rounded + 4096;
                 if (c->map_top + rounded < c->map_top) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
                 uint64_t base = fixed ? addr : c->map_top;
                 if (!fixed && c->map_top < 0x0000600000000000ULL && addr == 0 && 0) {}
 
                 uint8_t *host;
                 if (shared) {
-                    host = mmap(NULL, rounded, prot, MAP_SHARED, hfd, (off_t)off);
+                    host = mmap(NULL, guard, prot, MAP_SHARED, hfd, (off_t)off);
                     if (host == MAP_FAILED) { set_reg(c, 0, (uint64_t)-errno); return 0; }
                 } else {
-                    host = mmap(NULL, rounded, PROT_READ | PROT_WRITE,
+                    host = mmap(NULL, guard, PROT_READ | PROT_WRITE,
                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                     if (host == MAP_FAILED) { set_reg(c, 0, (uint64_t)-ENOMEM); return 0; }
                     if (hfd >= 0) {
@@ -1094,7 +1106,7 @@ static int mk_syscall_inner(cpu *c) {
                         while (done < rounded) {
                             ssize_t n = pread(hfd, host + done, rounded - done, (off_t)(off + done));
                             if (n < 0) {
-                                munmap(host, rounded);
+                                munmap(host, guard);
                                 set_reg(c, 0, (uint64_t)-errno);
                                 return 0;
                             }
@@ -1104,7 +1116,7 @@ static int mk_syscall_inner(cpu *c) {
                     }
                 }
                 c->vmas[c->nvma].base = base;
-                c->vmas[c->nvma].size = rounded;
+                c->vmas[c->nvma].size = rounded + 4096;   /* visible guard page */
                 c->vmas[c->nvma].host = host;
                 c->vmas[c->nvma].shared = shared;
                 c->vmas[c->nvma].prot = prot;
@@ -1115,7 +1127,7 @@ static int mk_syscall_inner(cpu *c) {
             }
             if (nr == 11) { /* munmap: exact VMA only */
                 uint64_t addr = reg(c, 7), len = reg(c, 6);
-                if (getenv("MK_MMAP_DEBUG"))
+                if (mk_dbg("MK_MMAP_DEBUG"))
                     fprintf(stderr, "mk munmap addr=%llx len=%llx nvma=%d\n",
                             (unsigned long long)addr, (unsigned long long)len, c->nvma);
                 for (int i = 0; i < c->nvma; i++) {
@@ -1182,7 +1194,7 @@ static int mk_syscall_inner(cpu *c) {
             if (nr == 10) { set_reg(c, 0, 0); return 0; } /* mprotect */
             if (nr == 12) { /* brk */
                 uint64_t req = reg(c, 7);
-                if (getenv("MK_BRK_DEBUG"))
+                if (mk_dbg("MK_BRK_DEBUG"))
                     fprintf(stderr, "mk brk req=%llx cur=%llx range=%llx+%llx\n",
                             (unsigned long long)req, (unsigned long long)c->heap_cur,
                             (unsigned long long)c->heap_base, (unsigned long long)c->heap_size);
@@ -1343,7 +1355,7 @@ static int mk_syscall_inner(cpu *c) {
             }
             if (nr == 16) { set_reg(c, 0, (uint64_t)-ENOTTY); return 0; } /* ioctl */
             if (nr == 202) {
-                if (getenv("MINI_DEBUG")) fprintf(stderr, "futex at=%#llx u=%#llx op=%d val=%d lock=%d\n",
+                if (mk_dbg("MINI_DEBUG")) fprintf(stderr, "futex at=%#llx u=%#llx op=%d val=%d lock=%d\n",
                     (unsigned long long)c->rip, (unsigned long long)reg(c,7), (int)reg(c,6), (int)reg(c,2),
                     (int)read32(c, reg(c,7)));
                 if ((reg(c, 6) & 0x7f) == 0) {
@@ -1382,11 +1394,13 @@ static int mk_syscall_inner(cpu *c) {
                 uint64_t stva = reg(c, 6);
                 int st = 0;
                 int r = mk_task_wait(c, pid, &st);
+
                 if (r == 0) return mk_task_block(c);
                 if (r < 0) { set_reg(c, 0, (uint64_t)r); return 0; }
                 if (stva) {
                     uint8_t *p = guest_ptr(c, stva, 4);
                     if (p) { int32_t v = st; memcpy(p, &v, 4); }
+
                 }
                 set_reg(c, 0, (uint64_t)r);
                 return 0;
@@ -1468,8 +1482,36 @@ static int mk_syscall_inner(cpu *c) {
                 free_strvec(gargv); free_strvec(genvp);
                 return 0;
             }
-            fprintf(stderr, "mini: syscall %llu not implemented (ENOSYS)\n",
-                    (unsigned long long)nr);
+            /* rlimits: report a plausible desktop-ish set. */
+            if (nr == 97 || nr == 302) { /* getrlimit / prlimit64 */
+                /* getrlimit(resource, rlim*) / prlimit64(pid, resource, new, old) */
+                uint64_t which = (nr == 302) ? reg(c, 6) : reg(c, 7);
+                uint64_t addr  = (nr == 302) ? reg(c, 9) : reg(c, 6);
+                struct { uint64_t cur, max; } l;
+                switch (which) {
+                case 3:  l.cur = 8ULL << 20; l.max = UINT64_MAX; break; /* RLIMIT_STACK */
+                case 6:  l.cur = 256; l.max = 4096; break;             /* RLIMIT_NPROC */
+                case 7:  l.cur = 1024; l.max = 4096; break;            /* RLIMIT_NOFILE */
+                case 0:  l.cur = UINT64_MAX; l.max = UINT64_MAX; break;/* CPU */
+                case 9:  l.cur = UINT64_MAX; l.max = UINT64_MAX; break;/* AS */
+                default: l.cur = UINT64_MAX; l.max = UINT64_MAX; break;
+                }
+                if (addr) {
+                    write64(c, addr, l.cur);
+                    write64(c, addr + 8, l.max);
+                }
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 160) { set_reg(c, 0, 0); return 0; }  /* setrlimit: accept */
+            if (nr == 121) { set_reg(c, 0, (uint64_t)c->pid); return 0; } /* getpgid */
+            if (nr == 41 || nr == 43 || nr == 288) {        /* socket family we do not host */
+                set_reg(c, 0, (uint64_t)-EAFNOSUPPORT);
+                return 0;
+            }
+            if (getenv("MK_ENOSYS_VERBOSE"))
+                fprintf(stderr, "mini: syscall %llu not implemented (ENOSYS)\n",
+                        (unsigned long long)nr);
             set_reg(c, 0, (uint64_t)-ENOSYS);
             return 0;
         }
