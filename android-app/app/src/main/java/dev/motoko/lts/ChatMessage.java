@@ -24,6 +24,10 @@ public final class ChatMessage {
     /** Tool identity for compact tool cards. */
     public String toolName;
     public String toolCallId;
+    /** Raw tool arguments, kept so the execution trace can show the actual command. */
+    public String toolArgs;
+    public int toolStep;
+    public long toolElapsed;
     /** Raw OpenAI tool_calls JSON for an assistant turn that requested tools. */
     public String toolCalls;
 
@@ -43,6 +47,9 @@ public final class ChatMessage {
         o.put("time", time); o.put("error", error); o.put("hidden", hidden);
         o.put("toolName", toolName == null ? "" : toolName);
         o.put("toolCallId", toolCallId == null ? "" : toolCallId);
+        o.put("toolArgs", toolArgs == null ? "" : toolArgs);
+        o.put("toolStep", toolStep);
+        o.put("toolElapsed", toolElapsed);
         o.put("toolCalls", toolCalls == null ? "" : toolCalls);
         org.json.JSONArray aa = new org.json.JSONArray();
         if (attachments != null) for (Attachment a : attachments) if (a != null) aa.put(a.toJson());
@@ -58,6 +65,9 @@ public final class ChatMessage {
         m.hidden = o.optBoolean("hidden", false);
         m.toolName = o.optString("toolName", "");
         m.toolCallId = o.optString("toolCallId", "");
+        m.toolArgs = o.optString("toolArgs", "");
+        m.toolStep = o.optInt("toolStep", 0);
+        m.toolElapsed = o.optLong("toolElapsed", 0);
         m.toolCalls = o.optString("toolCalls", "");
         org.json.JSONArray aa = o.optJSONArray("attachments");
         if (aa != null) for (int i = 0; i < aa.length(); i++) {

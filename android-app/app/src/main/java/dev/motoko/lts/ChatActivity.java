@@ -461,8 +461,9 @@ public class ChatActivity extends Activity {
                         scheduleFlush();
                     }
                     @Override public void onThinking(String text) {
-                        if (seq != runSeq || stopped) return;
+                        if (seq != runSeq || stopped || streaming == null) return;
                         streaming.thinking = (streaming.thinking == null ? "" : streaming.thinking) + text;
+                        updateThinking(streaming);
                     }
                     @Override public void onDone(List<AiClient.ToolCall> calls) {
                         ui.post(() -> { if (seq == runSeq) handleDone(calls); });
@@ -587,6 +588,8 @@ public class ChatActivity extends Activity {
                         ? "call_" + System.currentTimeMillis() + "_" + Math.abs(call.name.hashCode()) : call.id;
                 ChatMessage tm = new ChatMessage(nativeCalls ? "tool" : "user", "");
                 tm.toolName = call.name;
+                tm.toolArgs = call.args == null ? "" : call.args;
+                tm.toolStep = step + 1;
                 tm.toolCallId = nativeCalls ? id : "";
                 tm.content = Lang.zh(this) ? "执行中…" : "Running…";
                 tm.time = System.currentTimeMillis();
@@ -594,6 +597,7 @@ public class ChatActivity extends Activity {
                 runOnUiThread(() -> { addToolCard(tm); scrollBottom(); });
 
                 toolStartAt = System.currentTimeMillis();
+                final long toolStarted = toolStartAt;
                 toolLabelName = ToolRegistry.label(call.name);
                 runOnUiThread(this::startToolTicker);
                 ToolRegistry.Result r;
@@ -604,6 +608,7 @@ public class ChatActivity extends Activity {
                 }
                 String body = r.text == null ? "" : r.text;
                 if (body.length() > 9000) body = body.substring(0, 9000) + "\n[输出已截断]";
+                tm.toolElapsed = Math.max(0, System.currentTimeMillis() - toolStarted);
                 tm.content = nativeCalls ? body : ("[" + call.name + " 结果]\n" + body);
                 tm.error = !r.ok;
                 if (r.ok) anyToolOk = true;
@@ -901,145 +906,244 @@ public class ChatActivity extends Activity {
     }
 
     private View addUserBubble(ChatMessage m, boolean animate) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(HORIZONTAL);
-        row.setGravity(Gravity.END);
-        row.setPadding(0, dp(6), 0, dp(6));
-        LinearLayout bubble = new LinearLayout(this);
-        bubble.setOrientation(VERTICAL);
-        bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
-        bubble.setBackground(bg(USER, 18, 0, 0));
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(VERTICAL);
+        block.setPadding(0, dp(14), 0, dp(10));
+
+        View rule = new View(this);
+        rule.setBackgroundColor(LINE);
+        block.addView(rule, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(0, dp(8), 0, dp(4));
+        TextView who = label("YOU / 指令", COPPER);
+        head.addView(who, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView at = label(new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(m.time)), MUTED);
+        head.addView(at);
+        block.addView(head);
+
         if (m.content != null && m.content.length() > 0) {
             TextView t = new TextView(this);
             t.setText(m.content);
-            t.setTextColor(0xFFF5F1E6);
+            t.setTextColor(INK);
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             t.setLineSpacing(dp(4), 1.0f);
             t.setTextIsSelectable(true);
-            bubble.addView(t);
+            t.setPadding(0, dp(1), 0, dp(2));
+            block.addView(t);
         }
-        if (!m.attachments.isEmpty()) addAttachments(bubble, m.attachments, true);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(48);
-        row.addView(bubble, lp);
-        feed.addView(row);
-        return row;
+        if (!m.attachments.isEmpty()) addAttachments(block, m.attachments, false);
+        feed.addView(block);
+        return block;
+    }
+
+    private TextView label(String text, int color) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        t.setTypeface(Typeface.MONOSPACE);
+        t.setLetterSpacing(0.08f);
+        t.setTextColor(color);
+        t.setSingleLine(true);
+        return t;
     }
 
     private RichView addAssistantBubble(ChatMessage m, boolean animate) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(HORIZONTAL);
-        row.setGravity(Gravity.TOP);
-        row.setPadding(0, dp(8), 0, dp(6));
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(VERTICAL);
+        block.setPadding(0, dp(4), 0, dp(12));
 
-        TextView avatar = new TextView(this);
-        avatar.setText("M");
-        avatar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        avatar.setTypeface(Typeface.create("serif", Typeface.BOLD));
-        avatar.setTextColor(0xFFF7F4EA);
-        avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(bg(ACCENT, 14, 0, 0));
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(28), dp(28));
-        alp.rightMargin = dp(8);
-        alp.topMargin = dp(2);
-        row.addView(avatar, alp);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(0, dp(7), 0, dp(3));
+        TextView who = label(m.error ? "AGENT / 失败" : "AGENT / 执行", m.error ? 0xFFC05A4B : ACCENT);
+        head.addView(who, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView at = label(new java.text.SimpleDateFormat("HH:mm", Locale.US).format(new java.util.Date(m.time)), MUTED);
+        head.addView(at);
+        block.addView(head);
 
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(VERTICAL);
-        TextView name = new TextView(this);
-        name.setText("MoAgent");
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
-        name.setTextColor(MUTED);
-        name.setLetterSpacing(0.08f);
-        name.setTypeface(Typeface.MONOSPACE);
-        name.setPadding(0, 0, 0, dp(2));
-        col.addView(name);
+        // Thinking is a trace panel, not a speech bubble. It stays collapsed
+        // once the answer starts but can be reopened with a tap.
+        LinearLayout thinkBox = thinkingBox(m);
+        block.addView(thinkBox);
 
-        LinearLayout bubble = new LinearLayout(this);
-        bubble.setOrientation(VERTICAL);
-        bubble.setPadding(dp(14), dp(9), dp(14), dp(9));
-        bubble.setBackground(bg(m.error ? 0xFFFBEDE8 : CARD, 18, m.error ? 0xFFE5B9AB : LINE, 1));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(VERTICAL);
+        body.setPadding(0, 0, 0, 0);
         RichView rv = new RichView(this);
         rv.setActions(new RichView.Actions() {
             public void onRun(String code, String lang) { runSnippet(code, lang); }
             public void onOpenIde(String code, String lang) { openIde(code, lang); }
         });
         if (m.content != null && m.content.length() > 0) rv.setMarkdown(m.content);
-        else if (m.toolCalls != null && m.toolCalls.length() > 2) rv.setPlain(Lang.zh(this) ? "已调用工具" : "Tool call");
+        else if (m.toolCalls != null && m.toolCalls.length() > 2) rv.setPlain(Lang.zh(this) ? "已请求工具，等待执行结果…" : "Tool requested; waiting for result…");
         else rv.setPlain(typing());
-        bubble.addView(rv);
-        if (!m.attachments.isEmpty()) addAttachments(bubble, m.attachments, false);
-        col.addView(bubble);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.rightMargin = dp(26);
-        row.addView(col, lp);
-        feed.addView(row);
-        if (animate) entrance(row);
+        body.addView(rv);
+        if (!m.attachments.isEmpty()) addAttachments(body, m.attachments, false);
+        block.addView(body);
+        feed.addView(block);
+        if (animate) entrance(block);
         return rv;
     }
 
-    private View addToolCard(ChatMessage m) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(VERTICAL);
-        card.setPadding(dp(12), dp(9), dp(12), dp(9));
-        card.setBackground(bg(0xFFF1EBDD, 14, 0xFFDDD3BF, 1));
-        card.setTag("msg-" + m.id);
-        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(
+    private LinearLayout thinkingBox(ChatMessage m) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(VERTICAL);
+        box.setTag("thinkbox-" + m.id);
+        box.setPadding(dp(10), dp(8), dp(10), dp(8));
+        box.setBackground(bg(0xFFF0EADB, 10, 0, 0));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        outer.topMargin = dp(3); outer.bottomMargin = dp(3); outer.leftMargin = dp(36);
-        card.setLayoutParams(outer);
+        lp.topMargin = dp(3); lp.bottomMargin = dp(4);
+        box.setLayoutParams(lp);
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView dot = new TextView(this);
-        dot.setText("●");
-        dot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
-        dot.setTextColor(m.error ? 0xFFC05A4B : ACCENT);
-        head.addView(dot);
-        TextView title = new TextView(this);
-        title.setText("TOOL · " + ToolRegistry.label(m.toolName));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        title.setTextColor(INK);
-        title.setTypeface(Typeface.MONOSPACE);
-        title.setLetterSpacing(0.06f);
-        title.setPadding(dp(6), 0, dp(6), 0);
+        TextView title = label("THINKING / 思考", MUTED);
         head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView state = new TextView(this);
-        state.setText(m.error ? "FAILED" : "OK");
-        state.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
-        state.setTextColor(m.error ? 0xFFC05A4B : MUTED);
-        state.setTypeface(Typeface.MONOSPACE);
-        head.addView(state);
-        card.addView(head);
+        TextView hint = label("展开/收起", 0xFF9A9486);
+        head.addView(hint);
+        box.addView(head);
 
         TextView body = new TextView(this);
-        body.setText(clip(m.content, 1400));
+        body.setTag("think-" + m.id);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        body.setTypeface(Typeface.MONOSPACE);
+        body.setTextColor(0xFF5D6357);
+        body.setLineSpacing(dp(2), 1.0f);
+        body.setTextIsSelectable(true);
+        body.setPadding(0, dp(4), 0, 0);
+        body.setMaxLines(8);
+        body.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        String t = m.thinking == null ? "" : m.thinking.trim();
+        body.setText(t);
+        box.addView(body);
+
+        if (t.length() == 0) box.setVisibility(View.GONE);
+        box.setOnClickListener(v -> {
+            MoUi.haptic(v);
+            body.setMaxLines(body.getMaxLines() == Integer.MAX_VALUE ? 8 : Integer.MAX_VALUE);
+            body.setEllipsize(body.getMaxLines() == Integer.MAX_VALUE ? null : android.text.TextUtils.TruncateAt.END);
+            if (body.getMaxLines() == Integer.MAX_VALUE) scrollBottom();
+        });
+        return box;
+    }
+
+    private void updateThinking(ChatMessage m) {
+        if (m == null || feed == null) return;
+        LinearLayout box = feed.findViewWithTag("thinkbox-" + m.id);
+        if (box == null) return;
+        TextView body = feed.findViewWithTag("think-" + m.id);
+        String t = m.thinking == null ? "" : m.thinking.trim();
+        if (t.length() == 0) { box.setVisibility(View.GONE); return; }
+        box.setVisibility(View.VISIBLE);
+        if (body != null) body.setText(t);
+    }
+
+    private View addToolCard(ChatMessage m) {
+        // Execution trace, not a chat bubble: a left rail, a step header,
+        // the actual command, then a collapsible monospace output block.
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(HORIZONTAL);
+        outer.setTag("msg-" + m.id);
+        LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        op.topMargin = dp(3); op.bottomMargin = dp(5);
+        outer.setLayoutParams(op);
+
+        View rail = new View(this);
+        boolean running = m.content != null && (m.content.startsWith("执行中") || m.content.startsWith("Running"));
+        rail.setBackgroundColor(m.error ? 0xFFC05A4B : (running ? COPPER : ACCENT));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(3), ViewGroup.LayoutParams.MATCH_PARENT);
+        rlp.rightMargin = dp(10);
+        outer.addView(rail, rlp);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(VERTICAL);
+        col.setPadding(0, dp(2), 0, dp(2));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        String stepText = m.toolStep > 0 ? String.format(Locale.US, "STEP %02d", m.toolStep) : "TOOL";
+        TextView step = label(stepText, MUTED);
+        step.setPadding(0, 0, dp(8), 0);
+        head.addView(step);
+        TextView title = label(ToolRegistry.label(m.toolName), INK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        String state;
+        if (running) state = "RUNNING";
+        else state = m.error ? "FAILED" : "OK";
+        if (m.toolElapsed > 0) state += " · " + String.format(Locale.US, "%.1fs", m.toolElapsed / 1000.0);
+        TextView st = label(state, m.error ? 0xFFC05A4B : (state.startsWith("RUNNING") ? COPPER : MUTED));
+        head.addView(st);
+        col.addView(head);
+
+        String cmd = toolCommand(m.toolArgs);
+        if (cmd.length() > 0) {
+            TextView c = new TextView(this);
+            c.setText("$ " + cmd);
+            c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            c.setTypeface(Typeface.MONOSPACE);
+            c.setTextColor(0xFF3D493F);
+            c.setLineSpacing(dp(2), 1.0f);
+            c.setPadding(dp(8), dp(5), dp(8), dp(5));
+            c.setBackground(bg(0xFFEDE6D6, 7, 0, 0));
+            c.setMaxLines(3);
+            c.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            c.setTextIsSelectable(true);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.topMargin = dp(5); clp.bottomMargin = dp(4);
+            col.addView(c, clp);
+        }
+
+        String bodyText = m.content == null ? "" : m.content;
+        if (bodyText.startsWith("执行中")) bodyText = Lang.zh(this) ? "等待工具输出…" : "Waiting for output…";
+        TextView outLabel = label("OUTPUT", 0xFF9A9486);
+        outLabel.setPadding(0, dp(1), 0, dp(1));
+        col.addView(outLabel);
+        TextView body = new TextView(this);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         body.setTypeface(Typeface.MONOSPACE);
-        body.setTextColor(0xFF4D574C);
+        body.setTextColor(m.error ? 0xFF8E3F34 : 0xFF4D574C);
         body.setLineSpacing(dp(2), 1.0f);
-        body.setPadding(dp(10), dp(7), dp(8), dp(4));
+        body.setText(bodyText);
+        body.setPadding(0, dp(2), 0, dp(2));
         body.setMaxLines(10);
         body.setEllipsize(android.text.TextUtils.TruncateAt.END);
         body.setTextIsSelectable(true);
-        card.addView(body);
-        card.setOnClickListener(v -> {
+        col.addView(body);
+        col.setOnClickListener(v -> {
             MoUi.haptic(v);
-            if (body.getMaxLines() == Integer.MAX_VALUE) {
-                body.setMaxLines(10);
-                body.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            } else {
-                body.setMaxLines(Integer.MAX_VALUE);
-                body.setEllipsize(null);
-                scrollBottom();
-            }
+            body.setMaxLines(body.getMaxLines() == Integer.MAX_VALUE ? 10 : Integer.MAX_VALUE);
+            body.setEllipsize(body.getMaxLines() == Integer.MAX_VALUE ? null : android.text.TextUtils.TruncateAt.END);
+            if (body.getMaxLines() == Integer.MAX_VALUE) scrollBottom();
         });
-        if (!m.attachments.isEmpty()) addAttachments(card, m.attachments, false);
-        feed.addView(card);
-        return card;
+
+        if (!m.attachments.isEmpty()) addAttachments(col, m.attachments, false);
+        outer.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        feed.addView(outer);
+        return outer;
+    }
+
+    private String toolCommand(String args) {
+        if (args == null || args.length() == 0) return "";
+        try {
+            JSONObject o = new JSONObject(args);
+            for (String k : new String[]{"command", "cmd", "path", "query", "url", "text"}) {
+                if (o.has(k) && !o.isNull(k)) {
+                    String v = o.optString(k, "");
+                    if (v.length() > 0) return v;
+                }
+            }
+            return o.toString();
+        } catch (Exception e) { return args; }
     }
 
     private void updateToolCard(ChatMessage m) {
