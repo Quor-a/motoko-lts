@@ -65,11 +65,11 @@ public final class ToolRegistry {
 
     public static JSONArray schema() {
         JSONArray tools = new JSONArray();
-        tools.put(fn("terminal_exec", "在 Motoko LTS rootfs 内通过 proot/msh 执行 shell 命令，返回 stdout/stderr 与退出码；不是 Android 宿主 Toybox。用于查看 Motoko 系统、运行脚本、调试。",
+        tools.put(fn("terminal_exec", "在 Motoko LTS rootfs 内通过 mk 内核执行 shell 命令，返回 stdout/stderr 与退出码；不是 Android 宿主 Toybox。用于查看 Motoko 系统、运行脚本、调试。",
                 "command", "string", "要执行的 Motoko shell 命令"));
         tools.put(fn("shizuku_exec", "通过 Shizuku 的 Android shell UID 执行宿主命令，拥有高于普通应用的权限。仅用于 Android 系统操作、/data、系统设置、截图；不是 Motoko 终端。",
                 "command", "string", "要执行的 shell 命令"));
-        tools.put(fn("android_api", "直接调用 Android 宿主 API（不经过 proot/Shizuku）：info、battery、display、packages、setting、storage、network、power、user、vibrate；native 用于验证 C->JNI->Java 宿主桥。只读优先；写 setting 需要对应权限，失败会明确返回。",
+        tools.put(fn("android_api", "直接调用 Android 宿主 API（不经过 mk/Shizuku）：info、battery、display、packages、setting、storage、network、power、user、vibrate；native 用于验证 C->JNI->Java 宿主桥。只读优先；写 setting 需要对应权限，失败会明确返回。",
                 "action", "string", "info / battery / display / packages / setting / storage / network / power / user / vibrate / native",
                 "query", "string", "可选：setting 用 system:key 或 secure:key[=value]；packages 用过滤词；vibrate 用毫秒；native 用 info/clock/random:N/android:action"));
         tools.put(fn("screenshot", "截取当前屏幕，返回一张 PNG 图片附件，可直接查看。无需参数。",
@@ -175,7 +175,7 @@ public final class ToolRegistry {
             });
             String out = b.toString();
             if (b.length() >= 12000) out += "[输出已截断]\n";
-            return new Result("Motoko LTS · msh · proot\n" + out + "exit " + code, code == 0);
+            return new Result("Motoko LTS · mk kernel\n" + out + "exit " + code, code == 0);
         } catch (Exception e) {
             return new Result("Motoko 终端执行失败：" + e, false);
         } finally {

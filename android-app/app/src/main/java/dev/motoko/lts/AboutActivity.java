@@ -29,7 +29,7 @@ public class AboutActivity extends Activity {
         app.value.setTextColor(MoUi.GREEN);
         app.order(1);
         MoUi.Row runtime = MoUi.row(content, this, "02", t("运行时", "runtime"),
-                "proot · Motoko LTS 1.0 · " + Build.SUPPORTED_ABIS[0], null);
+                "mk 内核 · Motoko LTS 1.0 · " + Build.SUPPORTED_ABIS[0], null);
         runtime.order(2);
         MoUi.Row rootfs = MoUi.row(content, this, "03", "rootfs",
                 t("3.0 · /opt/alpine 可作为包层使用", "3.0 · /opt/alpine available as package layer"), null);

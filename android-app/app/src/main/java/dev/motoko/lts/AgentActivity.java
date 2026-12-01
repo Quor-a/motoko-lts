@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
 
 /**
  * The agent surface: a transcript that can drive the same Motoko userland as the terminal.
- * Commands are real fenced blocks; when run, output is read from a proot shell. The
+ * Commands are real fenced blocks; when run, output is read from the mk kernel. The
  * interface stays deliberately close to a terminal, never a generic chat app.
  */
 public class AgentActivity extends Activity {
@@ -219,7 +219,7 @@ public class AgentActivity extends Activity {
                 bs.ensure(text -> {});
                 shellReady = true;
                 ui.post(() -> {
-                    status.setText(t("rootfs  就绪  ·  proot", "rootfs  ready  ·  proot"));
+                    status.setText(t("rootfs  就绪  ·  mk", "rootfs  ready  ·  mk"));
                     status.setTextColor(MoUi.GREEN_DIM);
                 });
             } catch (Exception e) {

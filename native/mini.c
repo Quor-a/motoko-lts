@@ -2220,7 +2220,7 @@ static int space_load(cpu *c, const char *hostpath, int argc, char **argv, char 
     c->img_ibase = interp_base;
     c->img_fix_pending = 1;
 
-    c->heap_size = 16 << 20;
+    c->heap_size = 256 << 20;   /* reserved lazily; guest brk can grow into it */
     c->heap_base = 0x10000000ULL;
     c->heap = mmap(NULL, c->heap_size, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -2430,6 +2430,56 @@ static int sched_run(void) {
     return g_tasks ? g_tasks->status : 0;
 }
 
+
+/* Resolve a host-side path whose absolute symlink targets are re-rooted at the
+ * guest root. The kernel does this for every execve; the first image needs it
+ * too, since /bin/sh is usually a symlink. */
+static int resolve_guest_host(const char *root, const char *in, char *out, size_t cap) {
+    char rem[PATH_MAX], cur[PATH_MAX];
+    snprintf(rem, sizeof(rem), "%s", in);
+    snprintf(cur, sizeof(cur), "%s", root);
+    size_t rl = strlen(root);
+    int depth = 0;
+    char *p = rem;
+    while (*p) {
+        char comp[NAME_MAX + 1];
+        size_t n = 0;
+        while (*p == '/') p++;
+        if (!*p) break;
+        while (*p && *p != '/') { if (n < NAME_MAX) comp[n++] = *p; p++; }
+        comp[n] = 0;
+        if (!strcmp(comp, ".")) continue;
+        if (!strcmp(comp, "..")) {
+            char *sl = strrchr(cur, '/');
+            if (sl && (size_t)(sl - cur) >= rl && sl != cur) *sl = 0;
+            continue;
+        }
+        char host[PATH_MAX];
+        if (snprintf(host, sizeof(host), "%s/%s", cur, comp) >= (int)sizeof(host)) return -1;
+        struct stat st;
+        if (lstat(host, &st) != 0) {
+            if (snprintf(out, cap, "%s", host) >= (int)cap) return -1;
+            return 0;
+        }
+        if (S_ISLNK(st.st_mode)) {
+            char tgt[PATH_MAX];
+            ssize_t tl = readlink(host, tgt, sizeof(tgt) - 1);
+            if (tl < 0) return -1;
+            tgt[tl] = 0;
+            if (++depth > 40) return -1;
+            char rest[PATH_MAX];
+            snprintf(rest, sizeof(rest), "%s", p);
+            if (tgt[0] == '/') snprintf(cur, sizeof(cur), "%s", root);
+            if (snprintf(rem, sizeof(rem), "%s%s", tgt, rest) >= (int)sizeof(rem)) return -1;
+            p = rem;
+            continue;
+        }
+        snprintf(cur, sizeof(cur), "%s", host);
+    }
+    if (snprintf(out, cap, "%s", cur) >= (int)cap) return -1;
+    return 0;
+}
+
 static void load(const char *path, int argc, char **argv) {
     extern char **environ;
     task *t = calloc(1, sizeof(*t));
@@ -2443,15 +2493,19 @@ static void load(const char *path, int argc, char **argv) {
     if (root_len > 1 && c->root[root_len - 1] == '/') c->root[root_len - 1] = 0;
     char real_root[PATH_MAX];
     if (realpath(c->root, real_root) != NULL) snprintf(c->root, sizeof(c->root), "%s", real_root);
-    snprintf(c->cwd, sizeof(c->cwd), "/");
+    {
+        const char *cwd = getenv("MOTOKO_GUEST_CWD");
+        snprintf(c->cwd, sizeof(c->cwd), "%s", cwd && cwd[0] == '/' ? cwd : "/");
+    }
     t->pid = 1; t->ppid = 0; t->state = 0;
     c->pid = 1; c->ppid = 0;
     int rc = space_load(c, path, argc, argv, environ);
-    if (rc != 0) { fprintf(stderr, "mini: cannot load %s (%d)\n", path, rc); _exit(127); }
+    if (rc != 0) { fprintf(stderr, "mk: cannot load %s (%d)\n", path, rc); _exit(127); }
     g_tasks = t;
     int st = sched_run();
     if (getenv("MINI_RING")) ring_dump();
-    fprintf(stderr, "mini: guest exited %d\n", st >> 8);
+    if (getenv("MOTOKO_KERNEL_VERBOSE"))
+        fprintf(stderr, "mk: guest exited %d\n", st >> 8);
     _exit(st >> 8);
 }
 
@@ -2461,7 +2515,66 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: mini <static-x86_64-elf> [args...]\n");
         return 2;
     }
-    load(argv[1], argc - 1, argv + 1);
+    /* argv[1] is a guest path: resolve it inside the guest root, so the shell
+     * can be launched as "/bin/sh" without the caller knowing the host path. */
+    const char *groot = getenv("MOTOKO_GUEST_ROOT");
+    char hostpath[PATH_MAX];
+    if (argv[1][0] == '/' && groot && *groot) {
+        size_t rl = strlen(groot);
+        while (rl > 1 && groot[rl - 1] == '/') rl--;
+        snprintf(hostpath, sizeof(hostpath), "%.*s%s", (int)rl, groot, argv[1]);
+    } else {
+        snprintf(hostpath, sizeof(hostpath), "%s", argv[1]);
+    }
+    /* binfmt_script for the very first image: a "#!" file re-execs with its
+     * interpreter, exactly as the kernel would for any later execve. */
+    {
+        char resolved[PATH_MAX];
+        if (groot && *groot && argv[1][0] == '/' &&
+            resolve_guest_host(groot, argv[1], resolved, sizeof(resolved)) == 0)
+            snprintf(hostpath, sizeof(hostpath), "%s", resolved);
+        int sfd = open(hostpath, O_RDONLY);
+        if (sfd >= 0) {
+            char line[256];
+            ssize_t sn = read(sfd, line, sizeof(line) - 1);
+            close(sfd);
+            if (sn > 1 && line[0] == '#' && line[1] == '!') {
+                line[sn] = 0;
+                char *nl = strchr(line, '\n');
+                if (nl) *nl = 0;
+                char *ip = line + 2;
+                while (*ip == ' ' || *ip == '\t') ip++;
+                char *sp = ip;
+                while (*sp && *sp != ' ' && *sp != '\t') sp++;
+                char opt[PATH_MAX];
+                opt[0] = 0;
+                if (*sp) {
+                    *sp++ = 0;
+                    while (*sp == ' ' || *sp == '\t') sp++;
+                    snprintf(opt, sizeof(opt), "%s", sp);
+                }
+                static char *nav[80];
+                static char ibuf[PATH_MAX];
+                snprintf(ibuf, sizeof(ibuf), "%s", ip);
+                int k = 0;
+                nav[k++] = ibuf;
+                if (opt[0]) nav[k++] = opt;
+                nav[k++] = argv[1];
+                for (int i = 2; i < argc && k < 78; i++) nav[k++] = argv[i];
+                nav[k] = NULL;
+                char ihost[PATH_MAX];
+                if (ibuf[0] == '/' && groot && *groot) {
+                    size_t rl = strlen(groot);
+                    while (rl > 1 && groot[rl - 1] == '/') rl--;
+                    snprintf(ihost, sizeof(ihost), "%.*s%s", (int)rl, groot, ibuf);
+                } else {
+                    snprintf(ihost, sizeof(ihost), "%s", ibuf);
+                }
+                load(ihost, k, nav);
+            }
+        }
+    }
+    load(hostpath, argc - 1, argv + 1);
     return 127;
 }
 #endif

@@ -497,8 +497,8 @@ public class MainActivity extends Activity {
         boolean first = !bs.isReady();
         String arch = System.getProperty("os.arch");
         appendLine(green("MoAgent 5.5.8"));
-        appendLine(dim("terminal agent · Motoko LTS 1.0 · " + arch + " · proot"));
-        appendLine(dim("native: VM/QEMU 已移除；当前仍是 proot 用户空间"));
+        appendLine(dim("terminal agent · Motoko LTS 1.0 · " + arch + " · mk kernel"));
+        appendLine(dim("native: VM/QEMU/proot 已移除；guest 由 mk 内核解释执行"));
         appendLine("");
         if (first) appendLine(dim("moagent: starting rootfs"));
         worker.execute(() -> {

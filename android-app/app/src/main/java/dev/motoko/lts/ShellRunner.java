@@ -8,7 +8,7 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
-/** Executes commands inside the rootfs through the bundled cross-compiled proot. */
+/** Executes commands inside the guest rootfs through the mk user-space kernel. */
 public final class ShellRunner {
     private static final String CWD_MARK = "__MOTOKO_CWD__";
     private static final String ENV_BEGIN = "__MOTOKO_ENV_BEGIN__";
@@ -33,7 +33,7 @@ public final class ShellRunner {
      * Prefer the Motoko shell, but never let a missing /usr/bin/msh (which a
      * runtime repair or an old overlay can leave behind) render the terminal
      * unusable. Bash is the last-resort entry and still runs inside the same
-     * proot rootfs.
+     * guest rootfs.
      */
     private String shellEntry() {
         File msh = new File(bs.rootfs, "usr/bin/msh");
@@ -45,7 +45,7 @@ public final class ShellRunner {
 
     public interface Output { void onLine(String line); }
 
-    /** Ask the current proot process to exit; the reader will then drain and return. */
+    /** Ask the current mk guest to exit; the reader will then drain and return. */
     public void cancel() {
         Process p = proc;
         if (p == null) return;
@@ -62,7 +62,7 @@ public final class ShellRunner {
     }
 
     public int run(String command, Output out) throws IOException, InterruptedException {
-        // Bind sources and guest targets must exist before proot starts.
+        // Guest mount points must exist inside the rootfs before mk starts.
         bs.data.mkdirs();
         bs.security.mkdirs();
         bs.selinuxfs.mkdirs();
@@ -73,45 +73,17 @@ public final class ShellRunner {
         new File(bs.rootfs, "storage").mkdirs();
         new File(bs.rootfs, "host-sys").mkdirs();
         new File(bs.rootfs, "etc/motoko/network").mkdirs();
-        new File(bs.rootfs, "opt/motoko/proot").mkdirs();
-        // POSIX shared memory needs a real /dev/shm. Android does not always
-        // provide one, but proot can bind an app-private directory onto it.
-        File shm = new File(bs.tmp, "shm");
+        // /dev/shm lives inside the guest rootfs; mk maps /dev/null and friends
+        // onto the host device node itself.
+        File shm = new File(bs.rootfs, "dev/shm");
         shm.mkdirs();
         try { Os.chmod(shm.getAbsolutePath(), 01777); } catch (Exception ignored) {}
         for (String d : new String[]{"system", "vendor", "odm", "product", "system_ext", "apex"}) {
             new File(bs.rootfs, d).mkdirs();
         }
         List<String> cmd = new ArrayList<>();
-        cmd.add(new File(bs.prootDir, "proot").getAbsolutePath());
-        cmd.add("--kill-on-exit");
-        cmd.add("--link2symlink");
-        cmd.add("-0");
-        cmd.add("-r"); cmd.add(bs.rootfs.getAbsolutePath());
-        cmd.add("-w"); cmd.add(cwd == null || cwd.length() == 0 ? "/root" : cwd);
-        cmd.add("-b"); cmd.add("/proc");
-        // A complete Linux user-space environment: rootfs + real Linux
-        // /proc, /sys and /dev from the shared Android kernel.
-        cmd.add("-b"); cmd.add("/dev");
-        // A writable POSIX shm mount. Tested with proot 5.5: binding a host
-        // directory onto a non-existent guest /dev/shm creates the mount point.
-        cmd.add("-b"); cmd.add(shm.getAbsolutePath() + ":/dev/shm");
-        cmd.add("-b"); cmd.add("/sys");
-        // Motoko's own /data: app-private host directory, not Android's /data.
-        cmd.add("-b"); cmd.add(bs.data.getAbsolutePath() + ":/data");
-        // Motoko's own selinuxfs, layered after /sys so it hides Android's.
-        cmd.add("-b"); cmd.add(bs.selinuxfs.getAbsolutePath() + ":/sys/fs/selinux");
-        // Expose the bundled proot + Android linker to the guest so
-        // nested tools and the Android linker.
-        cmd.add("-b"); cmd.add(bs.prootDir.getAbsolutePath() + ":/opt/motoko/proot");
-        for (String p : new String[]{"/system", "/vendor", "/odm", "/product", "/system_ext", "/apex"}) {
-            if (new File(p).isDirectory()) { cmd.add("-b"); cmd.add(p); }
-        }
-        File ext = Environment.getExternalStorageDirectory();
-        if (ext != null && ext.isDirectory()) {
-            cmd.add("-b"); cmd.add(ext.getAbsolutePath() + ":/sdcard");
-        }
-        cmd.add("-b"); cmd.add(bs.tmp.getAbsolutePath() + ":/tmp-host");
+        // mk user-space kernel: argv[1] is the guest shell path, not a host path.
+        cmd.add(bs.mkExe.getAbsolutePath());
         cmd.add(shellEntry());
         cmd.add("-lc");
         String prelude = sessionEnv == null || sessionEnv.length() == 0 ? "" : sessionEnv + "\n";
@@ -132,13 +104,11 @@ public final class ShellRunner {
         env.put("LC_ALL", "C.UTF-8");
         env.put("TERM", "xterm-256color");
         env.put("TMPDIR", "/tmp");
+        env.put("MOTOKO_GUEST_ROOT", bs.rootfs.getAbsolutePath());
+        env.put("MOTOKO_GUEST_CWD", cwd == null || cwd.length() == 0 ? "/root" : cwd);
         env.put("MOTOKO_DATA_ROOT", "/data");
         env.put("MOTOKO_SECURITY_ROOT", "/data/motoko/security");
         env.put("MOTOKO_SELINUXFS", "/sys/fs/selinux");
-        env.put("PROOT_TMP_DIR", bs.tmp.getAbsolutePath());
-        env.put("PROOT_NO_SECCOMP", "1");
-        env.put("PROOT_LOADER", new File(bs.prootDir, "loader").getAbsolutePath());
-        env.put("LD_LIBRARY_PATH", new File(bs.prootDir, "lib").getAbsolutePath());
         pb.directory(bs.rootfs);
         pb.redirectErrorStream(true);
 

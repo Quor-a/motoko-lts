@@ -11,11 +11,13 @@ NDK="${ANDROID_NDK_ROOT:-$SDK/ndk/29.0.14206865}"
 HOST_SRC="$ROOT/../kernel/host/host.c"
 JNI_SRC="$ROOT/app/src/main/cpp/host_jni.c"
 
-# Product rule: no QEMU / guest kernel / initramfs in the APK.
-if [ -d "$ROOT/app/src/main/assets/vm" ]; then
-  echo "error: assets/vm exists; this build must not ship QEMU" >&2
-  exit 1
-fi
+# Product rule: no QEMU / guest kernel / initramfs / proot in the APK.
+for bad in assets/vm assets/proot; do
+  if [ -e "$ROOT/app/src/main/$bad" ]; then
+    echo "error: $bad exists; this build must not ship QEMU or proot" >&2
+    exit 1
+  fi
+done
 
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res"
@@ -46,6 +48,11 @@ if [ -d "$NDK/toolchains/llvm/prebuilt/linux-x86_64" ]; then
       -I"$ROOT/app/src/main/cpp" \
       -o "$OUT/native-lib/lib/$abi/libmotoko_host.so" \
       "$JNI_SRC" "$HOST_SRC"
+    # mk user-space kernel: an interpreter, so one guest image (x86_64) runs on
+    # every host ABI without any emulator, VM or ptrace launcher.
+    "$TC/$triplet-clang" -O2 -w -fPIE -pie \
+      -o "$OUT/native-lib/lib/$abi/libmkexec.so" \
+      "$ROOT/../native/mini.c" "$ROOT/../kernel/mk/kernel.c" "$ROOT/../kernel/host/host.c"
   done
 else
   echo "warning: NDK not found, building APK without libmotoko_host.so" >&2

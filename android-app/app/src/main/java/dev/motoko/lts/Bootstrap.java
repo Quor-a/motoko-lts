@@ -10,21 +10,22 @@ import org.tukaani.xz.XZInputStream;
 
 import java.io.*;
 
-/** First-run setup: copy proot, unpack the ABI-matched Motoko LTS rootfs. */
+/** First-run setup: install the mk kernel and unpack the guest rootfs. */
 public final class Bootstrap {
     private static final String TAG = "MotokoBootstrap";
-    public static final String ROOTFS_VERSION = "5.7";
-    private static final String PROOT_VERSION = "5.0";
+    public static final String ROOTFS_VERSION = "6.0";
+    private static final String KERNEL_VERSION = "6.0";
     private static final String TMUX_VERSION = "3.4-1build1-r2";
 
-    public final File base, rootfs, prootDir, tmp, data, security, selinuxfs;
+    public final File base, rootfs, kernelDir, mkExe, tmp, data, security, selinuxfs;
     private final Context ctx;
 
     public Bootstrap(Context ctx) {
         this.ctx = ctx.getApplicationContext();
         this.base = new File(ctx.getFilesDir(), "motoko");
         this.rootfs = new File(base, "rootfs");
-        this.prootDir = new File(base, "proot");
+        this.kernelDir = new File(base, "kernel");
+        this.mkExe = new File(kernelDir, "mk");
         this.tmp = new File(base, "tmp");
         this.data = new File(base, "data");
         this.security = new File(data, "motoko/security");
@@ -58,7 +59,7 @@ public final class Bootstrap {
         tmp.mkdirs();
         cleanupLegacyVm();
         ensureData();
-        installProot(p);
+        installKernel(p);
         if (isReady()) {
             ensureRuntimeDirs();
             installOverlay();
@@ -95,21 +96,21 @@ public final class Bootstrap {
     }
 
     /** Remove the old distribution name from the terminal image. */
-    /** ABI-matched rootfs: arm64-v8a -> arm64, x86_64 -> x86_64. */
+    /** Host ABI is irrelevant to the guest image: mk interprets x86_64. */
     public static boolean isArm() {
         String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
         return abi.startsWith("arm64") || abi.startsWith("aarch64");
     }
 
     private static String rootfsAsset() {
-        return isArm() ? "motoko-rootfs-arm64.tar.xz" : "motoko-rootfs-x86_64.tar.xz";
+        return "motoko-rootfs-x86_64.tar.xz";
     }
 
     private void rebrandRootfs() {
         File os = new File(rootfs, "etc/os-release");
         if (os.isFile()) {
             try {
-                writeText(os, "PRETTY_NAME=\"Motoko LTS 1.0 (Android proot)\"\n"
+                writeText(os, "PRETTY_NAME=\"Motoko LTS 1.0 (mk kernel)\"\n"
                         + "NAME=\"Motoko LTS\"\n"
                         + "VERSION_ID=\"1.0\"\n"
                         + "VERSION=\"1.0 (Aurora)\"\n"
@@ -153,7 +154,7 @@ public final class Bootstrap {
 
     /**
      * Motoko's own /data. It lives in the app's private files, is bound to
-     * /data inside proot, and survives rootfs replacement. Android's system
+     * /data inside the guest, and survives rootfs replacement. Android's system
      * /data is never touched or exposed here.
      */
     private void ensureData() throws IOException {
@@ -396,7 +397,7 @@ public final class Bootstrap {
             Log.w(TAG, "could not write /etc/timezone: " + e.getMessage());
         }
 
-        // proot has no /etc/localtime from the host; use the bundled tzdata.
+        // The guest has no host /etc/localtime; use the bundled tzdata.
         forceSymlink(new File(rootfs, "etc/localtime"), "/usr/share/zoneinfo/" + tz);
 
         // Old images (and some in-app repairs) hard-coded Asia/Shanghai in
@@ -520,24 +521,39 @@ public final class Bootstrap {
         }
     }
 
-    private void installProot(Progress p) throws IOException {
-        p.onStep("安装 proot 运行层…");
-        File stamp = new File(prootDir, ".version");
+    /**
+     * Install the mk user-space kernel. The kernel is an interpreter: the same
+     * binary runs the x86_64 guest image on any host ABI, so the APK carries no
+     * emulator, no QEMU and no ptrace launcher.
+     */
+    private void installKernel(Progress p) throws IOException {
+        p.onStep("安装 mk 内核…");
+        File stamp = new File(kernelDir, ".version");
         String have = stamp.isFile() ? readText(stamp).trim() : "";
-        if (!PROOT_VERSION.equals(have)) {
-            // APK upgrades may ship a different proot; never keep the old binary.
-            deleteTree(prootDir);
+        if (!KERNEL_VERSION.equals(have)) deleteTree(kernelDir);
+        kernelDir.mkdirs();
+        String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+        File src = new File(ctx.getApplicationInfo().nativeLibraryDir, "libmkexec.so");
+        if (src.isFile()) {
+            copyFile(src, new File(kernelDir, "mk"));
+        } else {
+            // Fall back to the packaged copy for installers that skip extraction.
+            copyAsset("mk/" + (isArm() ? "arm64-v8a" : "x86_64") + "/libmkexec.so",
+                      new File(kernelDir, "mk"), 0700);
         }
-        prootDir.mkdirs();
-        new File(prootDir, "lib").mkdirs();
-        String abi = isArm() ? "arm64" : "x86_64";
-        copyAsset("proot/" + abi + "/proot", new File(prootDir, "proot"), 0700);
-        copyAsset("proot/" + abi + "/loader", new File(prootDir, "loader"), 0700);
-        copyAsset("proot/" + abi + "/libtalloc.so.2", new File(prootDir, "lib/libtalloc.so.2"), 0700);
-        copyAsset("proot/" + abi + "/libandroid-shmem.so", new File(prootDir, "lib/libandroid-shmem.so"), 0700);
-        chmod(new File(prootDir, "proot"), 0700);
-        chmod(new File(prootDir, "loader"), 0700);
-        writeText(stamp, PROOT_VERSION);
+        chmod(new File(kernelDir, "mk"), 0700);
+        writeText(stamp, KERNEL_VERSION);
+        Log.i(TAG, "mk kernel installed: " + mkExe + " (" + mkExe.length() + " bytes)");
+    }
+
+    private void copyFile(File src, File out) throws IOException {
+        try (InputStream in = new FileInputStream(src);
+             FileOutputStream fos = new FileOutputStream(out)) {
+            byte[] b = new byte[65536];
+            int n;
+            while ((n = in.read(b)) > 0) fos.write(b, 0, n);
+        }
+        chmod(out, 0700);
     }
 
     private void copyAsset(String name, File out, int mode) throws IOException {

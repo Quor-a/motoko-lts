@@ -27,14 +27,8 @@ public final class LicenseCatalog {
     }
 
     public static final Component[] BUNDLED = {
-            new Component("PRoot", "GPL-2.0-or-later", "https://github.com/proot-me/proot",
-                    "用户态 chroot/proot 执行器，随 APK 分发。"),
-            new Component("PRoot loader", "GPL-2.0-or-later", "https://github.com/proot-me/proot",
-                    "PRoot 的 Android loader，随 APK 分发。"),
-            new Component("talloc", "LGPL-3.0-or-later", "https://git.samba.org/?p=samba.git;a=tree;f=lib/talloc",
-                    "PRoot 依赖的 talloc 共享库，随 APK 分发。"),
-            new Component("libandroid-shmem", "BSD-3-Clause", "https://github.com/termux/libandroid-shmem",
-                    "Android 共享内存兼容库，随 APK 分发。"),
+            new Component("Motoko mk kernel", "Apache-2.0", "https://github.com/Quor-a/motoko-lts",
+                    "自有用户态内核：x86_64 解释器 + VFS + 进程模型，随 APK 分发。"),
             new Component("XZ for Java 1.9", "0BSD", "https://tukaani.org/xz/java.html",
                     "rootfs 的 xz 解压实现，随 APK 分发。"),
             new Component("Motoko LTS userland", "Apache-2.0 / GPL / MIT / BSD",
