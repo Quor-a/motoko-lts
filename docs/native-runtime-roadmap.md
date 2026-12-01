@@ -122,7 +122,23 @@ cd native && make run
 ./mini tests/readpath.elf /../etc/passwd  DENIED, exit 2
 ```
 
-`tests/ls.c` 是自建的静态 musl 目录遍历程序，不是 GNU `ls`；它只输出名字和 `dir`/`file`。`openat2`/`readlink`、`chdir`/`getcwd` 以及真正的 Android `/data` 隔离仍未完成。
+`tests/ls.c` 是自建的静态 musl 目录遍历程序，不是 GNU `ls`；它只输出名字和 `dir`/`file`。
+
+第三批（N2.5）补齐 guest 工作目录与符号链接读取：
+
+- guest 增加单一 cwd，默认 `/`；`chdir`/`fchdir` 要求目标是 root 内真实目录，`getcwd` 回写 guest 路径；`AT_FDCWD` 相对路径从 cwd 起算。
+- `readlink`/`readlinkat` 先校验父目录，再读 host 符号链接；绝对宿主目标在 root 外返回拒绝，root 内目标剥回 guest 路径，相对目标用 `realpath` 复核。
+- 新增 `tests/cwdread.c`、`tests/cat.c`、`tests/echo.c`；`cat`/`echo` 是静态 musl 最小验收程序，不是 coreutils 替代品。
+- 修复两个真实解码 bug：`C7 /0` 的 REX.W 立即数没有符号扩展，导致 `mov rax, -1` 变成 `0x00000000ffffffff`，musl 把 syscall 错误当成功；`neg` 未更新 CF/OF，且没有 `sbb` 指令形式，影响 musl `readlink` 与 `cat` 的返回路径。两者都是源码修复。
+
+```text
+./mini tests/cwdread.elf              /dir1, nested, hello.txt, exit 0
+./mini tests/cat.elf /hello.txt       hello from guest rootfs, exit 0
+./mini tests/cat.elf /outside/passwd  cat: open failed, exit 3
+./mini tests/echo.elf motoko native echo  motoko native echo, exit 0
+```
+
+`openat2`、可回退的 `..` 解析、`statx`/`faccessat`、文件映射和真正的 Android `/data` 隔离仍未完成；`chdir("..")` 当前被拒绝。原生运行时仍未进入 APK。
 
 验收：静态 `cat`、`ls`、`echo` 能跑；路径不会泄漏到 Android 的真实 `/data`。
 
@@ -161,4 +177,4 @@ cd native && make run
 
 ## 5. 下一步
 
-N1/N1.5/N2.2 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 和 `ls /../etc` 分别得到正常列表和拒绝结果。下一步做 N2.5：`openat2`/`readlink`、`chdir`/`getcwd`，以及一组真正的静态 `cat`/`echo` 命令；不同时接 Android。等路径层稳定，再把同一套 syscall 接口接到 aarch64 qemu。
+N1/N1.5/N2.2/N2.5 的构建机 x86_64 验收已经完成：静态 musl 的 `openat`/`read`、`getdents64`、`newfstatat`、`chdir`/`getcwd`、`readlink` 和目录相对打开都能走 Motoko 的 guest fd/路径层；`ls /` 和 `ls /../etc` 分别得到正常列表和拒绝结果。下一步做 N2.6：`openat2`、可在 root 内回退的 `..` 解析、`statx`/`faccessat`，以及同一套路径层在 aarch64 上的解释器验证；不同时接 Android。

@@ -45,7 +45,8 @@ small file/directory programs need: `read`, `write`, `writev`, `ioctl`,
 `mprotect`, `brk`, `mmap`/`munmap` (anonymous only), `arch_prctl`
 (`ARCH_SET_FS` / `ARCH_GET_FS`), `set_tid_address`, `set_robust_list`, `futex`,
 `rseq`, `openat`/`open`, `close`, `lseek`, `fcntl`, `fstat`, `stat`/`lstat`,
-`newfstatat`, `getdents64`, `uname`, `getuid`/`geteuid`/`getgid`/`getegid`,
+`newfstatat`, `getdents64`, `chdir`/`fchdir`/`getcwd`, `readlink`/`readlinkat`,
+`uname`, `getuid`/`geteuid`/`getgid`/`getegid`,
 `getpid`/`getppid`/`gettid` and `exit`/`exit_group`. `futex` is a
 single-threaded stub: it does not block and it clears a waiting lock so the
 prototype can make progress; it is not a real futex implementation.
@@ -100,6 +101,48 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/symlink.elf
 `tests/ls.c` is a small static-musl directory walker for the gate, not GNU
 `ls`. It prints a name and `dir`/`file`, not a full `ls` listing.
 
+## N2.5: cwd, readlink and the error-return fix
+
+The guest now has a working-directory string, defaulting to `/`. `chdir` and
+`fchdir` verify the target is a directory under the guest root before changing
+it; `getcwd` copies it back. `openat` with `AT_FDCWD` starts from the guest cwd,
+so a shell can `chdir("/dir1")` and then open `nested.txt` by relative name.
+`readlink`/`readlinkat` read a host symlink only after the parent passes the
+root check. A target that is an absolute host path outside the root is denied;
+a target already expressed as a guest path is stripped back to `/...`; a
+relative target is checked by resolving it under the root.
+
+Two real decoder bugs were found by the new tests and fixed in the interpreter:
+
+- `mov r/m64, imm32` (`C7 /0` with REX.W) was zero-extending the immediate
+  instead of sign-extending it. `mov rax, -1` therefore became
+  `0x00000000ffffffff`, and musl's `__syscall_ret` treated an error as success.
+  This was why the first `readlink` denial test appeared to succeed.
+- `neg` did not update CF/OF, and the decoder had no `sbb` form. musl's
+  `readlink` wrapper and `cat`'s return path use `neg` + `sbb`; both now follow
+  the x86 flags.
+
+```bash
+make MUSL_CC=/tmp/musl/bin/musl-gcc tests/cwdread.elf tests/cat.elf tests/echo.elf
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/cwdread.elf
+# /dir1
+# nested
+# hello.txt
+# mini: guest exited 0
+
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/cat.elf /hello.txt
+# hello from guest rootfs
+# mini: guest exited 0
+
+MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/echo.elf motoko native echo
+# motoko native echo
+# mini: guest exited 0
+```
+
+`tests/cat.c` and `tests/echo.c` are minimal static-musl programs for the
+syscall gate, not a full coreutils replacement. `tests/cwdread.c` checks
+`chdir`/`getcwd`, relative `open`, and a denied `readlink("/outside")`.
+
 ## Current limits, on purpose
 
 - x86_64 host and x86_64 guest only; there is no aarch64 backend yet.
@@ -108,13 +151,16 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./mini tests/symlink.elf
 - the guest image is still mapped RWX. W^X, a soft-MMU and per-guest VMA
   permissions come with N2/N5.
 - the path layer is a root-scoped prefix plus `realpath` hardening, not a VFS;
-  there is no inode table, mount table, `readlink` or `openat2` yet.
-- no process model, signals, PTY or working-directory model (`chdir`/`getcwd`).
+  there is no inode table, mount table or `openat2` yet. `..` is still rejected
+  instead of being folded, and `chdir("..")` is not supported.
+- no process model, signals or PTY. There is a single guest cwd, not one per
+  process, and no file-backed mmap/COW.
 - no Android integration. `mini` has only run on the build host; there is no
   device or emulator result to report, and none should be claimed.
 - the host `write`/`read` implementations stand in for the syscall layer; guest
   code still cannot call the host kernel itself.
 
-The next gate is N2.5: `openat2`/`readlink`, `chdir`/`getcwd`, a real static
-`cat`/`echo` command set, and then the same path layer on aarch64. Android
-integration remains N5; none of these host results are device results.
+The next gate is N2.6: `openat2`, a proper `..`/cwd model that can climb within
+the root, and `statx`/`faccessat` coverage, then the same path layer on
+aarch64. Android integration remains N5; none of these host results are device
+results.

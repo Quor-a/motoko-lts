@@ -39,6 +39,7 @@ typedef struct {
     int fds[16];
     char fdpath[16][PATH_MAX];
     char root[PATH_MAX];
+    char cwd[PATH_MAX];
     guest_vma vmas[32];
     int nvma;
     uint64_t map_top;
@@ -86,15 +87,46 @@ static int bad_dotdot(const char *path) {
 static int guest_path(cpu *c, const char *guest, char *out, size_t cap);
 static int under_root(cpu *c, const char *path);
 
+/* Normalize an absolute guest path without touching the host. `..` is rejected
+ * rather than folded, so a cwd cannot climb above the guest root. */
+static int guest_abs(const char *in, char *out, size_t cap) {
+    if (in[0] != '/') return -EINVAL;
+    size_t used = 0;
+    const char *p = in;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *q = p;
+        while (*q && *q != '/') q++;
+        size_t n = (size_t)(q - p);
+        if (n == 2 && p[0] == '.' && p[1] == '.') return -ENOENT;
+        if (n == 1 && p[0] == '.') { p = q; continue; }
+        if (used + 1 + n >= cap) return -ENAMETOOLONG;
+        out[used++] = '/';
+        memcpy(out + used, p, n);
+        used += n;
+        p = q;
+    }
+    if (used == 0) {
+        if (cap < 2) return -ENAMETOOLONG;
+        out[used++] = '/';
+    }
+    out[used] = 0;
+    return 0;
+}
+
 /* Resolve an absolute or dirfd-relative guest path to a host path. */
 static int guest_path_at(cpu *c, int dirfd, const char *name, char *out, size_t cap) {
     if (!name[0]) return -ENOENT;
     if (name[0] == '/') return guest_path(c, name, out, cap);
     if (bad_dotdot(name)) return -ENOENT;
 
+    char cwdhost[PATH_MAX];
     const char *base;
     if (dirfd == AT_FDCWD) {
-        base = c->root;
+        int e = guest_path(c, c->cwd, cwdhost, sizeof(cwdhost));
+        if (e != 0) return e;
+        base = cwdhost;
     } else {
         if (dirfd < 0 || dirfd >= 16 || c->fds[dirfd] < 0 || !c->fdpath[dirfd][0])
             return -EBADF;
@@ -153,6 +185,31 @@ static int secure_host_path(cpu *c, const char *host,
     if (used == 0 || rp[used - 1] != '/') out[used++] = '/';
     memcpy(out + used, base, bl + 1);
     return 0;
+}
+
+static int readlink_guest(cpu *c, int dirfd, const char *name,
+                          uint8_t *buf, size_t len) {
+    char host[PATH_MAX], real[PATH_MAX], target[PATH_MAX];
+    int e = guest_path_at(c, dirfd, name, host, sizeof(host));
+    if (e != 0) return e;
+    e = secure_host_path(c, host, 0, real, sizeof(real));
+    if (e != 0) return e;
+    ssize_t n = readlink(real, target, sizeof(target) - 1);
+    if (n < 0) return -errno;
+    target[n] = 0;
+    if (target[0] == '/') {
+        if (!under_root(c, target)) return -EACCES;
+        size_t rl = strlen(c->root);
+        if (strlen(target) == rl) snprintf(target, sizeof(target), "/");
+        else snprintf(target, sizeof(target), "%s", target + rl);
+    } else {
+        char resolved[PATH_MAX];
+        if (realpath(real, resolved) == NULL || !under_root(c, resolved)) return -EACCES;
+    }
+    n = (ssize_t)strlen(target);
+    size_t copy = (size_t)n < len ? (size_t)n : len;
+    if (copy) memcpy(buf, target, copy);
+    return (int)n;
 }
 
 static int guest_str(cpu *c, uint64_t va, char *out, size_t cap) {
@@ -465,10 +522,6 @@ static int step(cpu *c) {
         fprintf(stderr, "T %#llx op=%02x rdi=%#llx rax=%#llx\n",
             (unsigned long long)c->rip, op, (unsigned long long)reg(c,7),
             (unsigned long long)reg(c,0));
-    if (getenv("MINI_TRACE") && c->rip >= 0x401b87 && c->rip < 0x401bc0)
-        fprintf(stderr, "exec %#llx op=%02x rdi=%#llx rdx=%#llx rcx=%#llx\n",
-            (unsigned long long)c->rip, op, (unsigned long long)reg(c,7),
-            (unsigned long long)reg(c,2), (unsigned long long)reg(c,1));
     c->fs_prefix = 0;
     if (op == 0x64) { c->fs_prefix = 1; op = fetch8(c, c->rip++); }
     if (op == 0xf0) op = fetch8(c, c->rip++); /* lock prefix */
@@ -684,13 +737,44 @@ static int step(cpu *c) {
         return 0;
     }
 
-    if (op == 0xc7) {
+    if (op == 0xc7) { /* mov r/m, imm32; REX.W sign-extends imm32 */
         operand o = decode_modrm(c, rex);
         uint32_t imm = fetch32(c, c->rip);
         c->rip += 4;
-        if (o.is_reg) set_reg(c, o.rm, (rex & 8) ? (uint64_t)imm : imm);
-        else if (rex & 8) write64(c, o.addr, imm);
+        uint64_t v = (rex & 8) ? (uint64_t)(int64_t)(int32_t)imm : imm;
+        if (o.is_reg) set_reg(c, o.rm, v);
+        else if (rex & 8) write64(c, o.addr, v);
         else write32(c, o.addr, imm);
+        return 0;
+    }
+
+    if (op == 0x19 || op == 0x1b) { /* sbb r/m, r / sbb r, r/m */
+        operand o = decode_modrm(c, rex);
+        uint64_t a = o.is_reg ? reg(c, o.rm) : (rex & 8 ? read64(c, o.addr) : read32(c, o.addr));
+        uint64_t b = (op == 0x19)
+            ? reg(c, o.reg)
+            : (o.is_reg ? reg(c, o.rm) : (rex & 8 ? read64(c, o.addr) : read32(c, o.addr)));
+        int dest = (op == 0x19) ? o.rm : o.reg;
+        uint64_t r;
+        int borrow = c->cf ? 1 : 0;
+        if (rex & 8) {
+            r = a - b - (uint64_t)borrow;
+            c->cf = (a < b) || (borrow && a == b);
+            c->zf = (r == 0);
+            c->sf = ((int64_t)r < 0);
+            c->of = (((a ^ b) & (a ^ r)) >> 63) & 1;
+        } else {
+            uint32_t aa = (uint32_t)a, bb = (uint32_t)b;
+            uint32_t rr = aa - bb - (uint32_t)borrow;
+            r = rr;
+            c->cf = (aa < bb) || (borrow && aa == bb);
+            c->zf = (rr == 0);
+            c->sf = ((int32_t)rr < 0);
+            c->of = (((aa ^ bb) & (aa ^ rr)) >> 31) & 1;
+        }
+        if (o.is_reg) set_reg(c, dest, r);
+        else if (rex & 8) write64(c, o.addr, r);
+        else write32(c, o.addr, (uint32_t)r);
         return 0;
     }
 
@@ -904,11 +988,22 @@ static int step(cpu *c) {
             v = ~v;
             if (!(rex & 8)) v = (uint32_t)v;
             break;
-        case 3: /* neg */
-            v = (uint64_t)(-(int64_t)v);
-            if (!(rex & 8)) v = (uint32_t)v;
+        case 3: { /* neg */
+            uint64_t old = v;
+            if (rex & 8) {
+                v = 0ULL - old;
+                c->cf = (old != 0);
+                c->of = (old == 0x8000000000000000ULL);
+            } else {
+                uint32_t old32 = (uint32_t)v;
+                v = 0U - old32;
+                c->cf = (old32 != 0);
+                c->of = (old32 == 0x80000000U);
+            }
             c->zf = (v == 0);
+            c->sf = (rex & 8) ? ((int64_t)v < 0) : ((int32_t)v < 0);
             break;
+        }
         case 4: { /* mul r/m */
             unsigned __int128 p = (unsigned __int128)reg(c, 0) * v;
             set_reg(c, 0, (uint64_t)p);
@@ -1261,6 +1356,63 @@ static int step(cpu *c) {
                 set_reg(c, 0, r < 0 ? (uint64_t)-errno : (uint64_t)r);
                 return 0;
             }
+            if (nr == 80) { /* chdir */
+                uint64_t pathva = reg(c, 7);
+                char name[PATH_MAX], joined[PATH_MAX], guest[PATH_MAX], host[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                if (name[0] == '/') {
+                    if (strlen(name) >= sizeof(joined)) { set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0; }
+                    snprintf(joined, sizeof(joined), "%s", name);
+                } else {
+                    size_t cl = strlen(c->cwd), nl = strlen(name);
+                    if (cl + 1 + nl >= sizeof(joined)) { set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0; }
+                    memcpy(joined, c->cwd, cl);
+                    joined[cl] = '/';
+                    memcpy(joined + cl + 1, name, nl + 1);
+                }
+                int e = guest_abs(joined, guest, sizeof(guest));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                e = guest_path(c, guest, host, sizeof(host));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                char real[PATH_MAX];
+                e = secure_host_path(c, host, 1, real, sizeof(real));
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                struct stat st;
+                if (stat(real, &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                if (!S_ISDIR(st.st_mode)) { set_reg(c, 0, (uint64_t)-ENOTDIR); return 0; }
+                snprintf(c->cwd, sizeof(c->cwd), "%s", guest);
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 81) { /* fchdir */
+                int gfd = (int)reg(c, 7);
+                int hfd = guest_fd(c, gfd);
+                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                const char *hp = c->fdpath[gfd];
+                size_t rl = strlen(c->root);
+                if (!under_root(c, hp)) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                char guest[PATH_MAX];
+                if (strlen(hp) == rl) snprintf(guest, sizeof(guest), "/");
+                else snprintf(guest, sizeof(guest), "%s", hp + rl);
+                struct stat st;
+                if (fstat(hfd, &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                if (!S_ISDIR(st.st_mode)) { set_reg(c, 0, (uint64_t)-ENOTDIR); return 0; }
+                snprintf(c->cwd, sizeof(c->cwd), "%s", guest);
+                set_reg(c, 0, 0);
+                return 0;
+            }
+            if (nr == 79) { /* getcwd */
+                uint64_t buf = reg(c, 7), size = reg(c, 6);
+                size_t n = strlen(c->cwd);
+                if (size < n + 1) { set_reg(c, 0, (uint64_t)-ERANGE); return 0; }
+                uint8_t *p = guest_ptr(c, buf, size);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                memcpy(p, c->cwd, n + 1);
+                set_reg(c, 0, n);
+                return 0;
+            }
             if (nr == 3) { /* close */
                 int gfd = (int)reg(c, 7);
                 int hfd = guest_fd(c, gfd);
@@ -1287,6 +1439,21 @@ static int step(cpu *c) {
                 if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
                 ssize_t n = read(hfd, p, (size_t)len);
                 set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
+                return 0;
+            }
+            if (nr == 89 || nr == 267) { /* readlink / readlinkat */
+                int dirfd = (nr == 267) ? (int)reg(c, 7) : AT_FDCWD;
+                uint64_t pathva = (nr == 267) ? reg(c, 6) : reg(c, 7);
+                uint64_t bufva = (nr == 267) ? reg(c, 2) : reg(c, 6);
+                uint64_t len = (nr == 267) ? reg(c, 10) : reg(c, 2);
+                char name[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                uint8_t *p = guest_ptr(c, bufva, len);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                int r = readlink_guest(c, dirfd, name, p, (size_t)len);
+                set_reg(c, 0, (uint64_t)(int64_t)r);
                 return 0;
             }
             if (nr == 4 || nr == 6) { /* stat / lstat */
@@ -1774,6 +1941,7 @@ static void load(const char *path, int argc, char **argv) {
     if (root_len > 1 && c.root[root_len - 1] == '/') c.root[root_len - 1] = 0;
     char real_root[PATH_MAX];
     if (realpath(c.root, real_root) != NULL) snprintf(c.root, sizeof(c.root), "%s", real_root);
+    snprintf(c.cwd, sizeof(c.cwd), "/");
     c.map_top = 0x0000600000000000ULL;
     c.mem = p; c.base = lo; c.size = span; c.rip = eh.e_entry;
     for (int i = 0; i < eh.e_phnum; i++) {

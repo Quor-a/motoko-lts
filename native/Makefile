@@ -42,6 +42,15 @@ tests/relopen.elf: tests/relopen.c
 tests/symlink.elf: tests/symlink.c
 	$(MUSL_CC) -static -O2 -o $@ $<
 
+tests/cwdread.elf: tests/cwdread.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
+tests/cat.elf: tests/cat.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
+tests/echo.elf: tests/echo.c
+	$(MUSL_CC) -static -O2 -o $@ $<
+
 ls: tests/ls.elf
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/ls.elf /
 
@@ -53,7 +62,17 @@ symlink: tests/symlink.elf
 	ln -sfn hello.txt $${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root}/alias
 	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/symlink.elf
 
+cwdread: tests/cwdread.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/cwdread.elf
+
+cat: tests/cat.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/cat.elf /hello.txt
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/cat.elf /alias
+
+echo: tests/echo.elf
+	MOTOKO_GUEST_ROOT=$${MOTOKO_GUEST_ROOT:-/tmp/motoko-guest-root} ./mini tests/echo.elf motoko native echo
+
 clean:
 	rm -f mini tests/*.elf
 
-.PHONY: all run musl readpath ls relopen symlink clean
+.PHONY: all run musl readpath ls relopen symlink cwdread cat echo clean
