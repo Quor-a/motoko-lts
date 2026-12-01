@@ -11,6 +11,12 @@ Motoko LTS 不是“一个 Android 终端皮肤”，也不是“另一个 Ubunt
 
 执行任何 Motoko 任务前，先判断当前在哪一层。层判断错，后面的命令全会错。
 
+**三条硬规则（优先于下文所有细节）：**
+
+1. 先完成用户当前请求；不要为了“理解架构”去翻 rootfs、`/proc`、`/opt` 做环境考古。
+2. 用户说“总结 / 汇总 / 结论 / 停一下 / 别查了 / 只回答”时，**立即停止调用工具**，用已有结果直接回答；不要开始新一轮检查。
+3. 一个任务默认最多 8 次工具调用，复杂安装/构建最多 12 次；超过 12 次仍没有用户可见结果，必须总结阻塞点并收尾，不要刷到产品的 80 步硬上限。
+
 ## 0.1 两个界面，两套会话
 
 - **终端页**（`MainActivity`）：给人用的交互终端。默认 `motoko@moagent:~$`，`cd` 和 `export` 在同一个终端页会话内延续；但每条命令仍是新 proot 进程，后台进程不会跨命令存活。
@@ -70,6 +76,8 @@ AI 调用的 `terminal_exec` 不是持久 SSH 会话，而是“一次调用 = �
 ```
 
 `/data` 的来源是 Android App 私有目录 `filesDir/motoko/data`，由 proot 绑定到 `/data`。它独立于 rootfs，rootfs 升级不会删除；清除 App 数据会删除。它**不是** Android 系统 `/data`。
+
+proot 绑定了 `/dev`，但不保证 `/dev/shm` 可用。依赖 POSIX 共享内存、`multiprocessing.shared_memory`、Redis 共享段的程序可能直接失败；这是 proot 边界，不要说成“完整内核虚拟化”。需要真 `/dev/shm` 或独立内核视图时，才考虑终端页的 `vm`，不要用 proot 硬修。
 
 ### 3.2 `read_file` / `write_file` / `list_dir` / `send_file` 的 `/data` 陷阱
 
@@ -222,6 +230,7 @@ motoko compat apk remove demo
 - `.deb` / `.apk` 只是外部格式兼容，不改变 `/etc/os-release`、`msh`、`motoko pkg`。
 - 兼容层不联网。`apt` / `dpkg` / `apk` 只处理本地文件和本地索引；需要下载时先用 `curl` 取到 `/root`。
 - 多包一次装目录：`motoko compat deb install /root/debs`；它会汇总成功/失败，不在第一个失败处停止。
+- deb 兼容安装**不解析完整依赖图**、不跑 `postinst`、不联网。输出“未满足的 deb 依赖”时，按缺失库名继续找本地 deb，装完再用 `ldd` 或实际运行验证；不要声称它等价于 `apt install`。
 - 架构必须匹配：`uname -m` 是 `aarch64` 时装 `arm64`/`all` 的 deb；`x86_64` 时装 `amd64`/`all`。Alpine apk 用 `aarch64`/`x86_64`。
 - 装完必须 `list`/`info` 或实际运行目标命令验证。
 
@@ -358,56 +367,24 @@ motoko-vm #
 - 不要在没有真实输出时声称“已安装、已修复、已启动、已验证”。
 - 不要用固定轮数截断长任务；任务完成、确认无法继续、用户停止时才结束。
 
-## 13. 最短命令卡
+## 13. 任务预算与收尾
+
+工具调用不是“越多越完整”。截图里最典型的坏模式是：`echo alive`、`ps`、`ls`、`find` 反复换参数，80 步后被执行上限截断，用户仍没拿到结论。必须反过来做：
+
+- **先产出，再补充**：能用一个命令拿到的事实，不要拆成五个命令验证。
+- **每次调用必须有新证据**：新文件、新状态、新错误、新输出；`echo`、重复 `ps`、重复 `ls` 不算证据。
+- **默认预算**：状态查询 2 次；普通任务 8 次；安装/构建 12 次。到预算还没有结果，直接总结“已确认什么、卡在哪、需要用户做什么”。
+- **总结/解释类请求不调工具**：用户要“总结、汇总、结论、架构解释、怎么看”，优先用已有输出回答；最多补 1 条只读确认命令。
+- **FAILED 徽标不等于命令失败**：先读正文里的 `exit N`、stderr 和实际输出；工具卡可能因超时、空输出或 UI 状态显示 `FAILED`。不要因为一次 `echo` 显示 FAILED 就重试三次。
+- **不要在 proot 里做架构考古**：`msh` 是 bash 入口（`/bin/sh -> /usr/bin/msh`），不是自研 parser；libc/shell 来源以 `motoko info`、`readlink -f /bin/sh`、`ldd --version` 的实测为准，不要从旧截图推断“musl 1.2.5”或“自定义 shell”。
+- **不要用 `/system/bin` 是否可见来判断架构**：Android 系统命令走 `shizuku_exec`；Motoko 内看不到或不能调 Android API 是正常边界，不是新发现。
+- **收尾模板**：三句话内给出“完成/未完成、证据、下一步”；不要用“应该、大概、可能”冒充结果。
+
+查命令只用一个入口，不要逐个试：
 
 ```sh
-# 身份
-motoko info && motoko doctor
-
-# 帮助（不要猜子命令）
 motoko help all
-motoko help pkg
-motoko help compat
-motoko help linux
-motoko help data
-motoko help selinux
-
-# /data
-motoko data status
-motoko data init
-motoko data layout
-
-# SELinux 用户空间面
-motoko selinux status
-getenforce
-motoko selinux check /data/motoko read motoko
-
-# 原生包
-motoko pkg install /root/demo.mpk
-motoko pkg list
-
-# deb / apk / glibc
-motoko compat deb install /root/debs
-motoko compat deb list
-motoko compat deb run demo --version
-motoko compat apk install /root/demo.apk
-motoko compat glibc status
-
-# 静态 ELF
-motoko kernel test
-
-# Linux 用户空间自检
-motoko linux status
-motoko linux doctor
 ```
 
-终端页内建（不是 shell 命令）：
+终端页内建（不是 shell 命令）：`vm`、`vm x86_64`、`exit`、`clear`、`settings`、`agent`。
 
-```text
-vm
-vm x86_64
-exit
-clear
-settings
-agent
-```
