@@ -249,6 +249,10 @@ static void sb_time(uint8_t *p, size_t off, const struct timespec *ts) {
 
 
 int mk_syscall(cpu *c) {
+    if (getenv("MK_SYSCALL_TRACE"))
+        fprintf(stderr, "mk: nr=%llu a0=%#llx a1=%#llx a2=%#llx\n",
+                (unsigned long long)c->r[0], (unsigned long long)c->r[7],
+                (unsigned long long)c->r[6], (unsigned long long)c->r[2]);
             uint64_t nr = reg(c, 0);
             if (nr == 500) { /* motoko host ABI, not a Linux syscall */
                 int op = (int)reg(c, 7);
@@ -288,6 +292,36 @@ int mk_syscall(cpu *c) {
                 if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
                 ssize_t n = write(hfd, p, (size_t)len);
                 set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
+                return 0;
+            }
+            if (nr == 40) { /* sendfile: guest userspace wants a kernel-side copy */
+                int out = guest_fd(c, (int)reg(c, 7));
+                int in = guest_fd(c, (int)reg(c, 6));
+                uint64_t offva = reg(c, 10), count = reg(c, 2);
+                if (out < 0 || in < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                uint64_t off = 0;
+                int have_off = 0;
+                if (offva) {
+                    uint8_t *op = guest_ptr(c, offva, 8);
+                    if (!op) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                    memcpy(&off, op, 8); have_off = 1;
+                }
+                char buf[4096];
+                uint64_t total = 0;
+                while (total < count) {
+                    size_t want = (size_t)((count - total) > sizeof(buf) ? sizeof(buf) : (count - total));
+                    ssize_t n = have_off ? pread(in, buf, want, (off_t)off) : read(in, buf, want);
+                    if (n <= 0) { if (n < 0 && total == 0) set_reg(c, 0, (uint64_t)-errno); else set_reg(c, 0, total); return 0; }
+                    ssize_t w = write(out, buf, (size_t)n);
+                    if (w <= 0) { set_reg(c, 0, total ? total : (uint64_t)-errno); return 0; }
+                    total += (uint64_t)w;
+                    if (have_off) off += (uint64_t)n;
+                }
+                if (have_off) {
+                    uint8_t *op = guest_ptr(c, offva, 8);
+                    if (op) memcpy(op, &off, 8);
+                }
+                set_reg(c, 0, total);
                 return 0;
             }
             if (nr == 257 || nr == 2) { /* openat / open */

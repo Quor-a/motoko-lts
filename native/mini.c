@@ -394,6 +394,38 @@ static int step(cpu *c) {
             else write16(c, o.addr, a);
             return 0;
         }
+        if (p == 0xc7) { /* mov r/m16, imm16 */
+            operand o = decode_modrm_imm(c, rex, 2);
+            uint16_t imm = read16(c, c->rip);
+            c->rip += 2;
+            if (o.reg != 0) die("unsupported 66 c7 group");
+            if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | imm;
+            else write16(c, o.addr, imm);
+            return 0;
+        }
+        if (p == 0x81) { /* group 1, r/m16, imm16 */
+            operand o = decode_modrm_imm(c, rex, 2);
+            uint16_t imm = read16(c, c->rip);
+            c->rip += 2;
+            uint16_t v = o.is_reg ? (uint16_t)reg(c, o.rm) : read16(c, o.addr);
+            uint16_t a;
+            switch (o.reg) {
+            case 0: a = v + imm; break;
+            case 1: a = v | imm; break;
+            case 4: a = v & imm; break;
+            case 5: a = v - imm; break;
+            case 6: a = v ^ imm; break;
+            case 7: a = v - imm;
+                c->zf = (a == 0); c->cf = (v < imm);
+                c->sf = ((int16_t)a < 0);
+                c->of = (((v ^ imm) & (v ^ a)) >> 15) & 1;
+                return 0;
+            default: die("unsupported 66 81 group");
+            }
+            if (o.is_reg) c->r[o.rm] = (c->r[o.rm] & ~0xffffULL) | a;
+            else write16(c, o.addr, a);
+            return 0;
+        }
         if (p == 0x3d) { /* cmp ax, imm16 */
             uint16_t imm = read16(c, c->rip);
             c->rip += 2;
@@ -507,6 +539,7 @@ static int step(cpu *c) {
             }
             die("unsupported 66 0f opcode");
         }
+        if (p == 0x90) return 0; /* 66 90: two-byte nop */
         if (getenv("MINI_DEBUG"))
             fprintf(stderr, "mini: 66 %02x at %#llx\n", p, (unsigned long long)(c->rip - 2));
         die("unsupported 66 opcode");
@@ -1306,6 +1339,24 @@ static int step(cpu *c) {
 
     if (op == 0x0f) {
         uint8_t op2 = fetch8(c, c->rip++);
+        if (op2 == 0xba) { /* bt/bts/btr/btc r/m, imm8 */
+            operand o = decode_modrm_imm(c, rex, 1);
+            uint8_t imm = fetch8(c, c->rip++);
+            int bits = (rex & 8) ? 64 : 32;
+            uint64_t v = o.is_reg ? reg(c, o.rm) : ((bits == 64) ? read64(c, o.addr) : read32(c, o.addr));
+            uint64_t bit = imm & (bits - 1);
+            c->cf = (v >> bit) & 1;
+            if (o.reg == 5) v |= (1ULL << bit);
+            else if (o.reg == 6) v &= ~(1ULL << bit);
+            else if (o.reg == 7) v ^= (1ULL << bit);
+            else if (o.reg != 4) die("unsupported 0f ba group");
+            if (o.reg != 4) {
+                if (o.is_reg) c->r[o.rm] = v;
+                else if (bits == 64) write64(c, o.addr, v);
+                else write32(c, o.addr, (uint32_t)v);
+            }
+            return 0;
+        }
         if (op2 == 0xef || op2 == 0x57 || op2 == 0x54 || op2 == 0x56) {
             operand o = decode_modrm(c, rex);
             int kind = (op2 == 0xef) ? 0 : (op2 == 0x54) ? 1 : (op2 == 0x56) ? 2 : 0;
