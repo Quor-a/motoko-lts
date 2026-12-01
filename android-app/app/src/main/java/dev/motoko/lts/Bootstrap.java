@@ -14,7 +14,7 @@ import java.util.zip.GZIPInputStream;
 /** First-run setup: copy proot, unpack the ABI-matched Motoko LTS rootfs. */
 public final class Bootstrap {
     private static final String TAG = "MotokoBootstrap";
-    public static final String ROOTFS_VERSION = "5.6";
+    public static final String ROOTFS_VERSION = "5.7";
     private static final String PROOT_VERSION = "5.0";
 
     public final File base, rootfs, prootDir, tmp;

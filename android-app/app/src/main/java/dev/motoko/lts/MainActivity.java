@@ -398,7 +398,7 @@ public class MainActivity extends Activity {
     private void boot() {
         boolean first = !bs.isReady();
         String arch = System.getProperty("os.arch");
-        appendLine(green("MoAgent 5.1.6"));
+        appendLine(green("MoAgent 5.1.7"));
         appendLine(dim("terminal agent · Motoko LTS 1.0 · " + arch + " · proot"));
         appendLine("");
         if (first) appendLine(dim("moagent: starting rootfs"));

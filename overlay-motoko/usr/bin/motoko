@@ -308,7 +308,10 @@ ar_extract() {
     [ -n "$name" ] || { off=$((off+60)); continue; }
     case "$name" in
       *.tar|*.tar.gz|*.tar.xz|*.tar.zst|*.tar.bz2)
-        dd if="$src" bs=1 skip=$((off+60)) count="$size" 2>/dev/null > "$dest/$name" ;;
+        # Copy the ar member in one streaming pass.  The old `dd bs=1 count=$size`
+        # issued one read syscall per byte; under proot a 10 MB data.tar took
+        # millions of syscalls and looked like a dead tool.  tail+head streams it.
+        tail -c +$((off + 61)) "$src" | head -c "$size" > "$dest/$name" ;;
     esac
     off=$((off + 60 + size + (size % 2)))
   done
@@ -333,12 +336,6 @@ motoko_compat_deb_install() {
     arch=$(sed -n 's/^Architecture: *//p' "$tmp/control/control" 2>/dev/null | head -1)
     depends=$(sed -n 's/^Depends: *//p' "$tmp/control/control" 2>/dev/null | head -1)
   fi
-  data=""
-  mkdir -p "$root"
-  for n in data.tar data.tar.gz data.tar.xz data.tar.zst data.tar.bz2; do
-    if extract_tar "$tmp/$n" "$root" 2>/dev/null; then data="$tmp/$n"; break; fi
-  done
-  [ -n "$data" ] || { rm -rf "$tmp"; bad ".deb 缺少可解包的 data.tar"; return 1; }
   case "$arch" in
     amd64|x86_64) want=x86_64 ;;
     arm64|aarch64) want=aarch64 ;;
@@ -348,6 +345,12 @@ motoko_compat_deb_install() {
   if [ -n "$want" ] && [ "$want" != "$ARCH" ]; then
     rm -rf "$tmp"; bad "deb 架构是 $arch，当前是 $ARCH，拒绝安装"; return 1
   fi
+  data=""
+  mkdir -p "$root"
+  for n in data.tar data.tar.gz data.tar.xz data.tar.zst data.tar.bz2; do
+    if extract_tar "$tmp/$n" "$root" 2>/dev/null; then data="$tmp/$n"; break; fi
+  done
+  [ -n "$data" ] || { rm -rf "$tmp"; bad ".deb 缺少可解包的 data.tar"; return 1; }
   if [ -n "$depends" ]; then
     for d in $(printf '%s' "$depends" | tr ',' '\n' | sed 's/|.*//; s/(.*//; s/^ *//; s/ *$//'); do
       [ -n "$d" ] || continue
