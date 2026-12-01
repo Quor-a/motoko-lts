@@ -5,8 +5,8 @@
 # /etc/localtime before the first shell starts. This file is the fallback for
 # shells launched from inside the rootfs (for example a child `bash -l`).
 #
-# C.UTF-8 is built into the bundled glibc, so no locale-archive is required
-# just to get a working UTF-8 locale. Keep LC_ALL explicit for tmux, Python and
+# C.UTF-8 is provided by the bundled /usr/lib/locale/locale-archive.
+# Keep LC_ALL explicit for tmux, Python and
 # other C programs that call setlocale(LC_ALL, "").
 if [ -z "${TZ:-}" ]; then
     _motoko_tz="$(/system/bin/getprop persist.sys.timezone 2>/dev/null)"

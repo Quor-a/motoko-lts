@@ -1,9 +1,9 @@
 #!/bin/sh
 # Motoko LTS locale helper.
 #
-# The bundled glibc has C.UTF-8 built in, but the stripped rootfs does not ship
-# the `locale` program. This helper reports the effective environment and the
-# built-in locale names, without pretending to be a full localedef database.
+# The rootfs ships a small C.UTF-8/POSIX locale archive, but not the full
+# `locale` program. This helper reports the effective environment and the
+# available locale names, without pretending to be a full localedef database.
 #
 # If a real glibc `locale` is installed later (for example through the deb
 # compatibility layer), it takes precedence.

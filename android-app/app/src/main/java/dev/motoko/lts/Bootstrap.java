@@ -17,7 +17,7 @@ public final class Bootstrap {
     public static final String ROOTFS_VERSION = "5.7";
     private static final String PROOT_VERSION = "5.0";
     private static final String VM_VERSION = "1";
-    private static final String TMUX_VERSION = "3.4-1build1";
+    private static final String TMUX_VERSION = "3.4-1build1-r2";
 
     public final File base, rootfs, prootDir, tmp, data, security, selinuxfs;
     public final File vmDir, qemuDir;
