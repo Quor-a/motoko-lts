@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
 
     private Bootstrap bs;
     private ShellRunner runner;
+    private VmRunner vm;
+    private volatile boolean vmMode;
     private volatile boolean busy;
     private volatile boolean canceled;
     private boolean ready;
@@ -398,7 +400,7 @@ public class MainActivity extends Activity {
     private void boot() {
         boolean first = !bs.isReady();
         String arch = System.getProperty("os.arch");
-        appendLine(green("MoAgent 5.3.3"));
+        appendLine(green("MoAgent 5.4.0"));
         appendLine(dim("terminal agent · Motoko LTS 1.0 · " + arch + " · proot"));
         appendLine("");
         if (first) appendLine(dim("moagent: starting rootfs"));
@@ -448,6 +450,27 @@ public class MainActivity extends Activity {
             input.setText("");
             return;
         }
+        if (vmMode && vm != null && vm.isRunning()) {
+            input.setText("");
+            addHistory(cmd);
+            if (cmd.trim().equals("exit") || cmd.trim().equals("logout")) {
+                appendLine(dim("vm: shutting down"));
+                vm.stop();
+                vmMode = false;
+                busy = false;
+                prompt.setText(promptText());
+                showPrompt(true);
+                focusInput(true);
+                return;
+            }
+            append(AnsiText.render(cmd));
+            append("\n");
+            autoScroll = true;
+            scrollDown();
+            vm.feed(cmd);
+            append(promptText());
+            return;
+        }
         if (busy) {
             input.setText("");
             return;
@@ -483,6 +506,11 @@ public class MainActivity extends Activity {
             screen.setText("");
             return;
         }
+        if (builtin.equals("vm") || builtin.startsWith("vm ")) {
+            startVm(builtin);
+            return;
+        }
+
         if (cmd.trim().equals("exit") || cmd.trim().equals("logout")) {
             appendLine(dim("logout"));
             finish();
@@ -518,6 +546,57 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void startVm(String command) {
+        String target = "aarch64";
+        String lower = command.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("x86") || lower.contains("x64")) target = "x86_64";
+        if (lower.contains("arm") || lower.contains("aarch64")) target = "aarch64";
+        if (vm == null) vm = new VmRunner(bs);
+        if (vm.isRunning()) {
+            appendLine(dim("vm: already running"));
+            return;
+        }
+        vmMode = true;
+        busy = true;
+        showPrompt(false);
+        appendLine(green("Motoko VM · " + target + " · QEMU TCG"));
+        appendLine(dim("guest kernel + virtio-9p rootfs; /data is the app-private Motoko /data"));
+        final String t = target;
+        worker.execute(() -> {
+            try {
+                vm.start(t, new VmRunner.Output() {
+                    @Override public void onLine(String line) {
+                        ui.post(() -> appendLine(AnsiText.render(line)));
+                    }
+                    @Override public void onExit(int code) {
+                        ui.post(() -> {
+                            vmMode = false;
+                            busy = false;
+                            appendLine(dim("vm: guest exited " + code));
+                            prompt.setText(promptText());
+                            showPrompt(true);
+                            focusInput(true);
+                        });
+                    }
+                });
+                ui.post(() -> {
+                    prompt.setText(promptText());
+                    showPrompt(true);
+                    focusInput(true);
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    vmMode = false;
+                    busy = false;
+                    appendLine(red("vm: " + e.getMessage()));
+                    prompt.setText(promptText());
+                    showPrompt(true);
+                    focusInput(true);
+                });
+            }
+        });
+    }
+
     private void openSettings() {
         openActivity(SettingsActivity.class);
     }
@@ -535,6 +614,16 @@ public class MainActivity extends Activity {
     }
 
     private void cancelCommand() {
+        if (vmMode) {
+            appendLine(red("^C"));
+            if (vm != null) vm.stop();
+            vmMode = false;
+            busy = false;
+            prompt.setText(promptText());
+            showPrompt(true);
+            focusInput(true);
+            return;
+        }
         if (!busy) {
             append(promptText());
             append(" ^C\n");
@@ -565,6 +654,12 @@ public class MainActivity extends Activity {
     }
 
     private CharSequence promptText() {
+        if (vmMode) {
+            SpannableStringBuilder v = new SpannableStringBuilder();
+            v.append("motoko-vm", new ForegroundColorSpan(GREEN), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            v.append(" # ", new ForegroundColorSpan(TEXT), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            return v;
+        }
         SpannableStringBuilder b = new SpannableStringBuilder();
         b.append("motoko", new ForegroundColorSpan(GREEN), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         b.append("@", new ForegroundColorSpan(DIM), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);

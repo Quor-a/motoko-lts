@@ -16,8 +16,10 @@ public final class Bootstrap {
     private static final String TAG = "MotokoBootstrap";
     public static final String ROOTFS_VERSION = "5.7";
     private static final String PROOT_VERSION = "5.0";
+    private static final String VM_VERSION = "1";
 
     public final File base, rootfs, prootDir, tmp, data, security, selinuxfs;
+    public final File vmDir, qemuDir;
     private final Context ctx;
 
     public Bootstrap(Context ctx) {
@@ -29,6 +31,8 @@ public final class Bootstrap {
         this.data = new File(base, "data");
         this.security = new File(data, "motoko/security");
         this.selinuxfs = new File(security, "selinuxfs");
+        this.vmDir = new File(base, "vm");
+        this.qemuDir = new File(base, "qemu");
     }
 
     public interface Progress { void onStep(String text); }
@@ -80,7 +84,7 @@ public final class Bootstrap {
 
     /** Remove the old distribution name from the terminal image. */
     /** ABI-matched rootfs: arm64-v8a -> arm64, x86_64 -> x86_64. */
-    private static boolean isArm() {
+    public static boolean isArm() {
         String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
         return abi.startsWith("arm64") || abi.startsWith("aarch64");
     }
@@ -236,6 +240,7 @@ public final class Bootstrap {
             if (rel.equals("etc/selinux/config") && out.isFile()) return;
             copyAssetForce(assetPath, out, 0644);
             boolean exec = rel.startsWith("usr/bin/") || rel.startsWith("usr/local/bin/")
+                    || rel.startsWith("bin/")
                     || (rel.startsWith("usr/lib/motoko/security/") && rel.endsWith(".sh"));
             chmod(out, exec ? 0755 : 0644);
             return;
@@ -252,6 +257,7 @@ public final class Bootstrap {
                 if (childRel.equals("etc/selinux/config") && child.isFile()) continue;
                 copyAssetForce(childAsset, child, 0644);
                 boolean exec = childRel.startsWith("usr/bin/") || childRel.startsWith("usr/local/bin/")
+                        || childRel.startsWith("bin/")
                         || (childRel.startsWith("usr/lib/motoko/security/") && childRel.endsWith(".sh"));
                 chmod(child, exec ? 0755 : 0644);
             }
@@ -284,6 +290,35 @@ public final class Bootstrap {
         } catch (Exception e) {
             Log.w(TAG, "figlet shim failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * Lazy VM layer installation. QEMU is large, so it is copied only when the
+     * user actually starts a guest kernel, not on every app boot.
+     */
+    public synchronized void ensureVm(Progress p) throws IOException {
+        String abi = isArm() ? "arm64" : "x86_64";
+        String assetRoot = "vm/qemu/" + abi;
+        try {
+            if (ctx.getAssets().list(assetRoot) == null || ctx.getAssets().list(assetRoot).length == 0) {
+                throw new IOException("本 APK 没有打包 " + abi + " 的 QEMU 运行层");
+            }
+        } catch (IOException e) {
+            throw e;
+        }
+        File marker = new File(qemuDir, ".qemu-ok");
+        String have = marker.isFile() ? readText(marker).trim() : "";
+        if (VM_VERSION.equals(have) && new File(qemuDir, "bin").isDirectory()) return;
+
+        p.onStep("安装 VM 运行层（QEMU TCG，首次约 30–90 秒）…");
+        deleteTree(qemuDir);
+        qemuDir.mkdirs();
+        vmDir.mkdirs();
+        copyAssetTree(assetRoot, qemuDir, "");
+        copyAssetTree("vm/kernel", new File(vmDir, "kernel"), "");
+        copyAssetTree("vm/initramfs", new File(vmDir, "initramfs"), "");
+        writeText(marker, VM_VERSION);
+        p.onStep("VM 运行层就绪");
     }
 
     private void installProot(Progress p) throws IOException {

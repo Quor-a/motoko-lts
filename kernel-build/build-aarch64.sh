@@ -15,9 +15,11 @@ make -C "$K" ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-android21- tinyconfig
   --enable TTY --enable SERIAL_AMBA_PL011 --enable SERIAL_AMBA_PL011_CONSOLE \
   --enable PROC_FS --enable SYSFS --enable DEVTMPFS --enable DEVTMPFS_MOUNT \
   --enable BINFMT_ELF --enable BINFMT_SCRIPT --enable TMPFS --enable EXT4_FS \
-  --enable BLK_DEV --enable PCI --enable VIRTIO --enable VIRTIO_PCI \
-  --enable VIRTIO_BLK --enable VIRTIO_NET --enable NET --enable UNIX \
-  --enable PACKET --disable MODULES --enable MULTIUSER
+  --enable BLK_DEV --enable PCI --enable PCI_HOST_GENERIC --enable VIRTIO_MENU \
+  --enable VIRTIO --enable VIRTIO_PCI --enable VIRTIO_BLK --enable VIRTIO_NET \
+  --enable NET --enable UNIX --enable PACKET --disable MODULES --enable MULTIUSER \
+  --enable NET_9P --enable NET_9P_VIRTIO --enable 9P_FS --enable 9P_FS_POSIX_ACL \
+  --enable VIRTIO_MMIO
 make -C "$K" ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-android21- olddefconfig
 make -C "$K" ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-android21- -j"$(nproc)" Image Image.gz
 
