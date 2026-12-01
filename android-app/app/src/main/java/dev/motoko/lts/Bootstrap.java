@@ -55,6 +55,7 @@ public final class Bootstrap {
             ensureRuntimeDirs();
             installOverlay();
             installShims();
+            repairShellAndEnvironment();
             rebrandRootfs();
             return;
         }
@@ -78,6 +79,7 @@ public final class Bootstrap {
         installOverlay();
         writeText(marker, ROOTFS_VERSION);
         installShims();
+        repairShellAndEnvironment();
         rebrandRootfs();
         p.onStep("rootfs 就绪");
     }
@@ -270,6 +272,191 @@ public final class Bootstrap {
      * package installs them under /opt/alpine. A tiny /usr/local/bin wrapper
      * sets FIGLET_FONTDIR so plain `figlet Motoko` works out of the box.
      */
+    /**
+     * Repair the parts of the rootfs that a previous in-app agent or an
+     * incompatible overlay update could have broken. This is intentionally
+     * idempotent and runs on every launch, not only on a fresh install.
+     *
+     * The shell is the one thing the terminal cannot recover from without
+     * Java being alive: /bin/sh points at /usr/bin/msh. If that script is
+     * missing, the terminal can never start. Re-copy it from the APK and
+     * recreate the symlinks before the first ShellRunner is constructed.
+     */
+    private void repairShellAndEnvironment() {
+        File bin = new File(rootfs, "bin");
+        bin.mkdirs();
+
+        File msh = new File(rootfs, "usr/bin/msh");
+        if (!msh.isFile() || msh.length() == 0) {
+            try {
+                msh.getParentFile().mkdirs();
+                if (isSymlink(msh)) msh.delete();
+                copyAssetForce("motoko-overlay/usr/bin/msh", msh, 0755);
+                Log.i(TAG, "restored missing /usr/bin/msh from APK assets");
+            } catch (Exception e) {
+                Log.w(TAG, "could not restore /usr/bin/msh: " + e.getMessage());
+            }
+        } else {
+            chmod(msh, 0755);
+        }
+
+        // /bin/sh and /usr/bin/sh are aliases of msh. /bin/msh is kept for
+        // scripts that assume it is a real path rather than a command.
+        ensureSymlink(new File(bin, "sh"), "/usr/bin/msh");
+        ensureSymlink(new File(bin, "msh"), "/usr/bin/msh");
+        ensureSymlink(new File(rootfs, "usr/bin/sh"), "/usr/bin/msh");
+
+        // Repair the core busybox/coreutils links that make a terminal usable.
+        // Never replace an existing regular file: some images intentionally
+        // carry a copy instead of a symlink.
+        String[] coreutils = {"ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir",
+                "ln", "chmod", "chown", "date", "echo", "false", "true",
+                "touch", "stat"};
+        File coreutilsBin = new File(rootfs, "usr/bin/coreutils");
+        if (coreutilsBin.isFile()) {
+            for (String name : coreutils) {
+                ensureSymlink(new File(bin, name), "../usr/bin/coreutils");
+            }
+        }
+        File busybox = new File(bin, "busybox");
+        if (busybox.isFile()) {
+            for (String name : new String[]{"kill", "ps", "sed", "grep"}) {
+                ensureSymlink(new File(bin, name), "/bin/busybox");
+            }
+        }
+
+        repairTimezone();
+    }
+
+    private void repairTimezone() {
+        String tz = deviceTimezone();
+        if (!validZone(tz)) tz = readSavedTimezone();
+        if (!validZone(tz)) tz = "Asia/Shanghai";
+
+        File zone = new File(rootfs, "usr/share/zoneinfo/" + tz);
+        if (!zone.isFile()) {
+            File utc = new File(rootfs, "usr/share/zoneinfo/Etc/UTC");
+            if (utc.isFile()) tz = "Etc/UTC";
+            else return;
+        }
+
+        File tzFile = new File(rootfs, "etc/timezone");
+        try {
+            tzFile.getParentFile().mkdirs();
+            // If an old symlink (or a dangling link) points somewhere, replace
+            // it with a plain file. readText must never follow an unknown link.
+            if (isSymlink(tzFile)) tzFile.delete();
+            if (!tzFile.isFile()) {
+                writeText(tzFile, tz + "\n");
+            } else {
+                String old = readAllText(tzFile).trim();
+                if (!tz.equals(old)) writeText(tzFile, tz + "\n");
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "could not write /etc/timezone: " + e.getMessage());
+        }
+
+        // proot has no /etc/localtime from the host; use the bundled tzdata.
+        forceSymlink(new File(rootfs, "etc/localtime"), "/usr/share/zoneinfo/" + tz);
+
+        // Old images (and some in-app repairs) hard-coded Asia/Shanghai in
+        // /etc/profile before profile.d runs. Remove the hard-code so the
+        // dynamic value from profile.d is authoritative.
+        File profile = new File(rootfs, "etc/profile");
+        if (profile.isFile()) {
+            try {
+                String text = readAllText(profile);
+                String fixed = text
+                        .replace("export TZ=${TZ:-Asia/Shanghai}", "# TZ is resolved at runtime; see /etc/profile.d/50-motoko-environment.sh")
+                        .replace("export TZ=Asia/Shanghai", "# TZ is resolved at runtime; see /etc/profile.d/50-motoko-environment.sh");
+                if (!fixed.equals(text)) writeText(profile, fixed);
+            } catch (Exception e) {
+                Log.w(TAG, "could not patch /etc/profile TZ: " + e.getMessage());
+            }
+        }
+    }
+
+    /** Read the device timezone from Android; never from /etc/localtime. */
+    private static String deviceTimezone() {
+        try {
+            Process p = new ProcessBuilder("/system/bin/getprop", "persist.sys.timezone")
+                    .redirectErrorStream(true).start();
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(line);
+                }
+            }
+            p.waitFor();
+            return sb.toString().trim();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String readSavedTimezone() {
+        try {
+            File f = new File(rootfs, "etc/timezone");
+            return f.isFile() ? readAllText(f).trim() : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** A conservative IANA-zone check; rejects absolute or traversal paths. */
+    private static boolean validZone(String tz) {
+        return tz != null && !tz.isEmpty() && tz.length() < 80
+                && !tz.startsWith("/") && !tz.contains("..")
+                && tz.matches("[A-Za-z0-9_+./-]+");
+    }
+
+    private static boolean isSymlink(File f) {
+        try {
+            Os.readlink(f.getAbsolutePath());
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Create a symlink only when the path is missing, broken, or already a
+     * symlink with another target. A real file at the path is left alone.
+     */
+    private void ensureSymlink(File link, String target) {
+        try {
+            File parent = link.getParentFile();
+            if (parent != null) parent.mkdirs();
+            String current = null;
+            try {
+                current = Os.readlink(link.getAbsolutePath());
+            } catch (Exception ignored) {}
+            if (current != null) {
+                if (target.equals(current)) return;
+                link.delete();
+            } else if (link.exists()) {
+                return;
+            }
+            Os.symlink(target, link.getAbsolutePath());
+        } catch (Exception e) {
+            Log.w(TAG, "symlink failed " + link + " -> " + target + ": " + e.getMessage());
+        }
+    }
+
+    /** Replace a symlink unconditionally; used for the device timezone. */
+    private void forceSymlink(File link, String target) {
+        try {
+            File parent = link.getParentFile();
+            if (parent != null) parent.mkdirs();
+            if (link.exists() || isSymlink(link)) link.delete();
+            Os.symlink(target, link.getAbsolutePath());
+        } catch (Exception e) {
+            Log.w(TAG, "symlink failed " + link + " -> " + target + ": " + e.getMessage());
+        }
+    }
+
     private void installShims() {
         File bin = new File(rootfs, "usr/local/bin");
         File shim = new File(bin, "figlet");
@@ -372,6 +559,16 @@ public final class Bootstrap {
             byte[] b = new byte[(int) Math.min(f.length(), 4096)];
             int n = in.read(b);
             return n <= 0 ? "" : new String(b, 0, n, "UTF-8");
+        }
+    }
+
+    private static String readAllText(File f) throws IOException {
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            return new String(out.toByteArray(), "UTF-8");
         }
     }
 

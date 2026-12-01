@@ -1,0 +1,36 @@
+#!/bin/sh
+# Global tmux entry for Motoko LTS.
+#
+# The base rootfs stays small; tmux is an optional glibc/deb compatibility
+# package installed under /opt/compat/deb/root. This wrapper makes it usable
+# without a login-shell PATH edit and selects the right loader for the ABI.
+root=/opt/compat/deb/root
+bin="$root/usr/bin/tmux"
+if [ ! -x "$bin" ]; then
+    echo "tmux: not installed in this Motoko image." >&2
+    echo "      install it with: motoko compat deb install <tmux-and-deps.deb>" >&2
+    exit 127
+fi
+
+case "$(uname -m)" in
+    aarch64|arm64)
+        loader=/opt/compat/glibc/aarch64/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1
+        libdirs="$root/usr/lib/aarch64-linux-gnu:/opt/compat/glibc/aarch64/usr/lib/aarch64-linux-gnu"
+        ;;
+    x86_64|amd64)
+        loader=/opt/compat/glibc/x86_64/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+        libdirs="$root/usr/lib/x86_64-linux-gnu:/opt/compat/glibc/x86_64/usr/lib/x86_64-linux-gnu"
+        ;;
+    *)
+        echo "tmux: unsupported architecture $(uname -m)" >&2
+        exit 1
+        ;;
+esac
+
+if [ ! -x "$loader" ]; then
+    echo "tmux: compat glibc loader missing: $loader" >&2
+    exit 1
+fi
+LD_LIBRARY_PATH="$libdirs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+exec "$loader" "$bin" "$@"

@@ -28,6 +28,20 @@ public final class ShellRunner {
         this.bs = bs;
     }
 
+    /**
+     * Prefer the Motoko shell, but never let a missing /usr/bin/msh (which a
+     * runtime repair or an old overlay can leave behind) render the terminal
+     * unusable. Bash is the last-resort entry and still runs inside the same
+     * proot rootfs.
+     */
+    private String shellEntry() {
+        File msh = new File(bs.rootfs, "usr/bin/msh");
+        if (msh.isFile() && msh.length() > 0) return "/usr/bin/msh";
+        File bash = new File(bs.rootfs, "bin/bash");
+        if (bash.isFile()) return "/bin/bash";
+        return "/bin/sh";
+    }
+
     public interface Output { void onLine(String line); }
 
     /** Ask the current proot process to exit; the reader will then drain and return. */
@@ -89,7 +103,7 @@ public final class ShellRunner {
             cmd.add("-b"); cmd.add(ext.getAbsolutePath() + ":/sdcard");
         }
         cmd.add("-b"); cmd.add(bs.tmp.getAbsolutePath() + ":/tmp-host");
-        cmd.add("/usr/bin/msh");
+        cmd.add(shellEntry());
         cmd.add("-lc");
         String prelude = sessionEnv == null || sessionEnv.length() == 0 ? "" : sessionEnv + "\n";
         cmd.add(prelude + command

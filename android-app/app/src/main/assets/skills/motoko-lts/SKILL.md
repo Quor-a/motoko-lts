@@ -61,6 +61,17 @@ AI 调用的 `terminal_exec` 不是持久 SSH 会话，而是“一次调用 = �
 
 `msh` 是 Motoko 的统一入口，但当前实现仍是 bash 兼容层：`/bin/sh -> /usr/bin/msh`，`msh` 交互时 exec bash。不要把 `msh` 说成“从零写的 shell parser”。
 
+启动时 `Bootstrap` 会从 APK 资产补回缺失的 `/usr/bin/msh`，并修复 `/bin/sh`、`/bin/msh`、`/usr/bin/sh` 与核心 `/bin` 符号链接。若 APK 资产也损坏，终端会退回 `/bin/bash` 而不是直接起不来；看到“msh missing”先检查 `ls -l /usr/bin/msh /bin/sh`，不要先归因于 proot。
+
+时区与 locale 也由源码层保证，而不是让 APK 内 AI 临时改 rootfs：
+
+- `Bootstrap` 每次启动读取 Android `persist.sys.timezone`，写 `/etc/timezone`，重建 `/etc/localtime` 符号链接，并移除 `/etc/profile` 里旧的硬编码 `Asia/Shanghai`。
+- `/etc/profile.d/50-motoko-environment.sh` 与 `/etc/motoko/mshrc` 会在 `TZ` 为空时动态读取设备时区，并设置 `LC_ALL=C.UTF-8`；显式 `TZ=...` 仍然优先。
+- `C.UTF-8` 由 rootfs 内的 glibc 2.39 内置，不依赖 `/usr/lib/locale/locale-archive`；`/usr/local/bin/locale` 是精简的查询辅助脚本（`locale`、`locale -a`），不是完整 localedef 数据库。
+- `/usr/local/bin/uptime` 在 Android 拒绝 `sysinfo()` 时回退读 `/proc/uptime`；`/usr/local/bin/systemctl` 会明确报“Motoko 没有 systemd”，不会伪装成 `0 failed services`。诊断脚本不要假定 systemd。
+
+`tmux` 不在基础 rootfs 内；`/usr/local/bin/tmux` 只是兼容层入口，实际二进制要从 `/opt/compat/deb/root/usr/bin/tmux` 安装，未安装时会报 127。
+
 ### 2.1 在终端里使用 Shizuku（`rish`）
 
 APK 已内置官方 Shizuku 的 `rish` 和 `rish_shizuku.dex`（`/opt/motoko/rish/`），终端里可以直接：

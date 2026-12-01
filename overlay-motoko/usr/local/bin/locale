@@ -1,0 +1,37 @@
+#!/bin/sh
+# Motoko LTS locale helper.
+#
+# The bundled glibc has C.UTF-8 built in, but the stripped rootfs does not ship
+# the `locale` program. This helper reports the effective environment and the
+# built-in locale names, without pretending to be a full localedef database.
+#
+# If a real glibc `locale` is installed later (for example through the deb
+# compatibility layer), it takes precedence.
+real=/usr/bin/locale
+if [ -x "$real" ] && [ "$real" != "$0" ]; then
+    exec "$real" "$@"
+fi
+
+case "${1:-}" in
+    -a|--all-locales)
+        printf 'C\nC.utf8\nPOSIX\n'
+        ;;
+    -m|--charmaps)
+        printf 'UTF-8\n'
+        ;;
+    "")
+        printf 'LANG=%s\n' "${LANG:-C.UTF-8}"
+        for var in LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY \
+                   LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE \
+                   LC_MEASUREMENT LC_IDENTIFICATION; do
+            value=$(printenv "$var" 2>/dev/null)
+            [ -n "$value" ] || value="${LC_ALL:-${LANG:-C.UTF-8}}"
+            printf '%s="%s"\n' "$var" "$value"
+        done
+        printf 'LC_ALL=%s\n' "${LC_ALL:-}"
+        ;;
+    *)
+        echo "locale: unsupported option '$1' in Motoko's fallback helper" >&2
+        exit 1
+        ;;
+esac

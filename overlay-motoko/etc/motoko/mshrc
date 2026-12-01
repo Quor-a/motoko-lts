@@ -5,4 +5,11 @@ shopt -s histappend checkwinsize
 pkg() { motoko pkg "$@"; }
 compat() { motoko compat "$@"; }
 sysinfo() { motoko info; }
+# Device timezone + UTF-8 defaults. Keep this in the shell rc as well as
+# /etc/profile.d because `msh` starts bash with --rcfile, not always as a login shell.
+if [ -r /etc/profile.d/50-motoko-environment.sh ]; then
+  . /etc/profile.d/50-motoko-environment.sh
+fi
+export LC_ALL="${LC_ALL:-C.UTF-8}"
+export LANG="${LANG:-C.UTF-8}"
 if [ -r /etc/bash.bashrc ]; then . /etc/bash.bashrc; fi
