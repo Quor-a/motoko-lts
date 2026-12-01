@@ -43,7 +43,9 @@ vm x86_64       # x86_64 guest
 
 首次启动会从 APK assets 安装 QEMU 运行层（约 90 MB），之后直接启动。guest 内是独立 Linux 内核、独立 `/proc` `/sys` `/dev`，rootfs 来自 Motoko 现有 rootfs，`/data` 来自 app-private `filesDir/motoko/data`。
 
-内核源码与独立镜像在 `kernel-build/`；`kernel-build/aarch64/Image`、`kernel-build/x86_64/bzImage` 均已在 QEMU 下验证启动。
+内核源码与独立镜像在 `kernel-build/`；`kernel-build/aarch64/Image`、`kernel-build/x86_64/bzImage` 均已在宿主机 QEMU 下验证启动，能通过 virtio-9p 进入 Motoko shell。
+
+APK 内的 QEMU 运行层使用 Android/bionic 构建的 Termux 包；宿主机验证的是 guest 内核和 9p rootfs，不是 Android 真机内的 QEMU 进程。构建机没有 KVM，也没有可用的 arm64 Android 模拟器，因此 Android 运行时需要安装 APK 后在设备上确认。
 
 ## 边界
 
