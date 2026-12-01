@@ -253,7 +253,15 @@ public class ChatActivity extends Activity {
             startActivity(in);
             closeDrawer();
         });
-        d.addView(workspace);
+        TextView compact = label("压缩上下文  ›", COPPER);
+        compact.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        compact.setPadding(0, dp(2), 0, dp(6));
+        compact.setOnClickListener(v -> {
+            MoUi.haptic(v);
+            closeDrawer();
+            new Thread(() -> maybeCompact(true), "motoko-compact").start();
+        });
+        d.addView(compact);
         TextView foot = label("Motoko LTS · local-first", MUTED);
         foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
         d.addView(foot);
@@ -1063,7 +1071,9 @@ public class ChatActivity extends Activity {
      * summarized by the model (deterministic fallback if the call fails) and
      * excluded from future requests; the full transcript stays visible in UI.
      */
-    private void maybeCompact() {
+    private void maybeCompact() { maybeCompact(false); }
+
+    private void maybeCompact(boolean force) {
         if (session == null || messages.isEmpty()) return;
         int chars = 0;
         for (int i = Math.max(0, session.contextStart); i < messages.size(); i++) {
