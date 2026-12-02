@@ -496,9 +496,13 @@ public class MainActivity extends Activity {
     private void boot() {
         boolean first = !bs.isReady();
         String arch = System.getProperty("os.arch");
-        appendLine(green("MoAgent 5.5.8"));
-        appendLine(dim("terminal agent · Motoko LTS 1.0 · " + arch + " · proot"));
-        appendLine(dim("native: VM/QEMU 已移除；当前仍是 proot 用户空间"));
+        appendLine(green("Motoko LTS 6.0.0"));
+        boolean armed = Bootstrap.isArm();
+        appendLine(dim("terminal agent · Motoko LTS 6.0.0 · " + arch
+                + (armed ? " · mk 内核（自有用户态）" : " · proot（非 arm64 回退）")));
+        appendLine(dim(armed
+                ? "native: a64mk 指令解释器 + 完整 arm64 用户空间；无 VM/QEMU/ptrace/proot"
+                : "native: 非 arm64 设备回退 proot；arm64 真机走 mk 内核"));
         appendLine("");
         if (first) appendLine(dim("moagent: starting rootfs"));
         worker.execute(() -> {

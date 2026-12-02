@@ -9,6 +9,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,7 +28,13 @@
 #include "mini.h"
 static void die(const char *s) { fprintf(stderr, "mini: %s\n", s); _exit(127); }
 
+uint8_t *(*g_guest_ptr_hook)(uint64_t va, uint64_t len);
+
 uint8_t *guest_ptr(cpu *c, uint64_t va, uint64_t len) {
+    if (g_guest_ptr_hook) {
+        uint8_t *hp = g_guest_ptr_hook(va, len);
+        if (hp) return hp;
+    }
     for (int i = 0; i < c->nvma; i++) {
         guest_vma *v = &c->vmas[i];
         if (va >= v->base && va + len <= v->base + v->size)
@@ -39,6 +46,7 @@ uint8_t *guest_ptr(cpu *c, uint64_t va, uint64_t len) {
         return c->stack + (va - c->stack_base);
     if (c->heap && va >= c->heap_base && va + len <= c->heap_base + c->heap_size)
         return c->heap + (va - c->heap_base);
+    if (getenv("A64_PTR")) fprintf(stderr, "[ptr miss va=%" PRIx64 " len=%" PRIu64 " image=%" PRIx64 "+%" PRIx64 " heap=%" PRIx64 "+%" PRIx64 "]\n", va, len, c->base, c->size, c->heap_base, c->heap_size);
     return NULL;
 }
 

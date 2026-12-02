@@ -29,7 +29,7 @@ typedef struct {
     uint64_t fd_off[16];      /* read offset when fd_kind[i] == 1 */
     char root[PATH_MAX];
     char cwd[PATH_MAX];
-    guest_vma vmas[32];
+    guest_vma vmas[64];
     int nvma;
     uint64_t map_top;
     int zf;
@@ -43,6 +43,9 @@ static inline uint64_t reg(cpu *c, int n) { return c->r[n]; }
 static inline void set_reg(cpu *c, int n, uint64_t v) { c->r[n] = v; }
 
 uint8_t *guest_ptr(cpu *c, uint64_t va, uint64_t len);
+/* When the a64 interpreter owns the address space it installs a resolver so
+   that mk syscalls see the same regions the instruction core sees. */
+extern uint8_t *(*g_guest_ptr_hook)(uint64_t va, uint64_t len);
 uint8_t fetch8(cpu *c, uint64_t va);
 uint32_t fetch32(cpu *c, uint64_t va);
 uint64_t fetch64(cpu *c, uint64_t va);

@@ -38,7 +38,7 @@ public final class LicenseCatalog {
             new Component("XZ for Java 1.9", "0BSD", "https://tukaani.org/xz/java.html",
                     "rootfs 的 xz 解压实现，随 APK 分发。"),
             new Component("Motoko LTS userland", "Apache-2.0 / GPL / MIT / BSD",
-                    "https://motoko.dev/", "Motoko 自有用户态：msh + motoko pkg；Ubuntu/Alpine/Debian 只作为兼容层。"),
+                    "https://motoko.dev/", "Motoko 自有用户态：alpine base + msh + motoko pkg，随 APK 分发。"),
             new Component("Android framework", "Apache-2.0", "https://source.android.com/",
                     "Android 系统运行时，不随 APK 重新分发。")
     };

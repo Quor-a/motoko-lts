@@ -143,10 +143,10 @@ public final class SystemInfo {
 
         Section runtime = new Section("运行时");
         runtime.add("MoAgent", appVersion(ctx));
-        runtime.add("用户态", "Motoko LTS 1.0 · " + join(Build.SUPPORTED_ABIS));
-        runtime.add("rootfs", Bootstrap.rootfsReady(ctx) ? "3.0 · 已解包" : "3.0 · 未解包");
-        runtime.add("软件包", installedPackages(ctx) + " dpkg");
-        runtime.add("进程", "proot · " + System.getProperty("os.arch"));
+        runtime.add("用户态", "Motoko LTS " + Bootstrap.ROOTFS_VERSION + " · " + join(Build.SUPPORTED_ABIS));
+        runtime.add("rootfs", Bootstrap.rootfsReady(ctx) ? Bootstrap.ROOTFS_VERSION + " · 已解包" : Bootstrap.ROOTFS_VERSION + " · 未解包");
+        runtime.add("软件包", installedPackages(ctx) + " motoko pkg");
+        runtime.add("进程", Bootstrap.isArm() ? "mk · a64mk（自有用户态）" : "proot · " + System.getProperty("os.arch"));
         runtime.add("运行时长", uptime(SystemClock.elapsedRealtime()));
         runtime.add("Java VM", System.getProperty("java.vm.name") + " · " + System.getProperty("java.vm.version"));
         out.add(runtime);

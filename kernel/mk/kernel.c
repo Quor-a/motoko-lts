@@ -1,5 +1,5 @@
 /* Motoko user-space kernel: path, fd table, and syscall service.
- * Compiled with the x86_64 interpreter; it never pokes host registers. */
+ * Built for the engine it is linked into; it never pokes host registers. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <elf.h>
@@ -324,6 +324,7 @@ static int secure_host_path(cpu *c, const char *host,
 
 static int do_openat(cpu *c, int dirfd, const char *guest,
                      int flags, mode_t mode) {
+    if (getenv("A64_DEBUG")) fprintf(stderr, "[mk do_openat \"%s\" dirfd=%d flags=%x]\n", guest, dirfd, flags);
     if (mk_obj_ready()) {
         char norm[PATH_MAX];
         int e = guest_norm_at(c, dirfd, guest, norm, sizeof(norm));
@@ -372,6 +373,65 @@ int mk_stat_path(cpu *c, int dirfd, const char *name, int flags,
     if (e != 0) return e;
     if (fstatat(AT_FDCWD, real, out, hflags) < 0) return -errno;
     return 0;
+}
+
+
+/* Object-store aware stat for a guest path (used by statx). */
+static int mk_stat_guest(cpu *c, int dirfd, const char *name, int flags, struct stat *st) {
+    memset(st, 0, sizeof(*st));
+    if (!name[0] && (flags & AT_EMPTY_PATH)) {
+        if (mk_obj_ready() && dirfd >= 0 && dirfd < 16 && c->fd_kind[dirfd] == 1) {
+            return mkobj_stat(&g_obj, c->fd_node[dirfd], st) == 0 ? 0 : -EBADF;
+        }
+        int hfd = guest_fd(c, dirfd);
+        if (hfd < 0) return -EBADF;
+        return fstat(hfd, st) < 0 ? -errno : 0;
+    }
+    if (mk_obj_ready()) {
+        char norm[PATH_MAX];
+        int e = guest_norm_at(c, dirfd, name, norm, sizeof(norm));
+        if (e != 0) return e;
+        if (!mk_is_writable_mount(norm)) {
+            uint64_t nid = mkobj_lookup(&g_obj, norm);
+            if (!nid) return -ENOENT;
+            return mkobj_stat(&g_obj, nid, st) == 0 ? 0 : -ENOENT;
+        }
+    }
+    char host[PATH_MAX], real[PATH_MAX];
+    int e = guest_path_at(c, dirfd, name, host, sizeof(host));
+    if (e != 0) return e;
+    int hflags = flags & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH);
+    e = secure_host_path(c, host, (hflags & AT_SYMLINK_NOFOLLOW) ? 0 : 1, real, sizeof(real));
+    if (e != 0) return e;
+    if (fstatat(AT_FDCWD, real, st, hflags) < 0) return -errno;
+    return 0;
+}
+
+static void mk_fill_statx(uint8_t *p, const struct stat *st) {
+    memset(p, 0, 160);
+    uint32_t u32; uint64_t u64; uint16_t u16;
+    u32 = 0x7ff; memcpy(p + 0, &u32, 4);            /* STATX_BASIC_STATS */
+    u32 = 4096;  memcpy(p + 4, &u32, 4);            /* blksize */
+    u64 = 0;     memcpy(p + 8, &u64, 8);            /* attributes */
+    u32 = (uint32_t)st->st_nlink; memcpy(p + 16, &u32, 4);
+    u32 = (uint32_t)st->st_uid;   memcpy(p + 20, &u32, 4);
+    u32 = (uint32_t)st->st_gid;   memcpy(p + 24, &u32, 4);
+    u16 = (uint16_t)st->st_mode;  memcpy(p + 28, &u16, 2);
+    u16 = 0;                      memcpy(p + 30, &u16, 2);
+    u64 = (uint64_t)st->st_ino;   memcpy(p + 32, &u64, 8);
+    u64 = (uint64_t)st->st_size;  memcpy(p + 40, &u64, 8);
+    u64 = (uint64_t)st->st_blocks; memcpy(p + 48, &u64, 8);
+    u64 = 0;                      memcpy(p + 56, &u64, 8);
+    struct { int64_t sec; uint32_t nsec; int32_t rsv; } ts;
+    ts.sec = st->st_atime; ts.nsec = 0; ts.rsv = 0; memcpy(p + 64, &ts, 16);
+    memset(p + 80, 0, 16);
+    ts.sec = st->st_ctime; memcpy(p + 96, &ts, 16);
+    ts.sec = st->st_mtime; memcpy(p + 112, &ts, 16);
+    u32 = (uint32_t)major(st->st_rdev); memcpy(p + 128, &u32, 4);
+    u32 = (uint32_t)minor(st->st_rdev); memcpy(p + 132, &u32, 4);
+    u32 = (uint32_t)major(st->st_dev);  memcpy(p + 136, &u32, 4);
+    u32 = (uint32_t)minor(st->st_dev);  memcpy(p + 140, &u32, 4);
+    u64 = 0; memcpy(p + 144, &u64, 8);
 }
 
 int mk_fstat_fd(cpu *c, int gfd, struct stat *out) {
@@ -1137,6 +1197,24 @@ statx_fill:
                 set_reg(c, 0, 0);
                 return 0;
             }
+
+            if (nr == 332) { /* statx */
+                int dirfd = (int)reg(c, 7);
+                uint64_t pathva = reg(c, 6), bufva = reg(c, 8);
+                int flags = (int)reg(c, 2);
+                char name[PATH_MAX];
+                if (guest_str(c, pathva, name, sizeof(name)) != 0) {
+                    set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
+                }
+                uint8_t *p = guest_ptr(c, bufva, 160);
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                struct stat st;
+                int e = mk_stat_guest(c, dirfd, name, flags, &st);
+                if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                mk_fill_statx(p, &st);
+                set_reg(c, 0, 0);
+                return 0;
+            }
             if (nr == 217) { /* getdents64 */
                 int gfd = (int)reg(c, 7);
                 uint64_t buf = reg(c, 6), len = reg(c, 2);
@@ -1164,16 +1242,25 @@ statx_fill:
                 snprintf(u.nodename, sizeof(u.nodename), "motoko-native");
                 snprintf(u.release, sizeof(u.release), "N2");
                 snprintf(u.version, sizeof(u.version), "Motoko native runtime");
-                snprintf(u.machine, sizeof(u.machine), "x86_64");
+                snprintf(u.machine, sizeof(u.machine), "aarch64");
                 memcpy(p, &u, sizeof(u));
                 set_reg(c, 0, 0);
                 return 0;
             }
             if (nr == 102 || nr == 107) { set_reg(c, 0, 1000); return 0; } /* getuid/geteuid */
             if (nr == 104 || nr == 108) { set_reg(c, 0, 1000); return 0; } /* getgid/getegid */
-            if (nr == 39) { set_reg(c, 0, 1); return 0; } /* getpid */
-            if (nr == 110) { set_reg(c, 0, 0); return 0; } /* getppid */
-            if (nr == 186) { set_reg(c, 0, 1); return 0; } /* gettid */
+            if (nr == 105 || nr == 106 || nr == 117 || nr == 119 || nr == 116) { set_reg(c, 0, 0); return 0; } /* set*id */
+            if (nr == 39) { set_reg(c, 0, (uint64_t)getpid()); return 0; } /* getpid */
+            if (nr == 110) { set_reg(c, 0, (uint64_t)getppid()); return 0; } /* getppid */
+            if (nr == 109) { /* setpgid(pid, pgid) */
+                int r = setpgid((pid_t)(int)reg(c, 7), (pid_t)(int)reg(c, 6));
+                set_reg(c, 0, r < 0 ? (uint64_t)(-errno) : 0);
+                return 0;
+            }
+            if (nr == 111) { set_reg(c, 0, (uint64_t)getpgrp()); return 0; } /* getpgrp */
+            if (nr == 112) { set_reg(c, 0, (uint64_t)setsid()); return 0; } /* setsid */
+            if (nr == 124) { set_reg(c, 0, (uint64_t)getsid((pid_t)(int)reg(c, 7))); return 0; } /* getsid */
+            if (nr == 186) { set_reg(c, 0, (uint64_t)syscall(SYS_gettid)); return 0; } /* gettid */
             if (nr == 9) { /* mmap: anonymous, private snapshot, or shared file */
                 uint64_t addr = reg(c, 7), len = reg(c, 6);
                 int prot = (int)reg(c, 2);
@@ -1300,6 +1387,12 @@ statx_fill:
                 if (req < c->heap_base || req > c->heap_base + c->heap_size) {
                     set_reg(c, 0, c->heap_cur);
                     return 0;
+                }
+                if (req < c->heap_cur) {
+                    uint64_t from = ((req - c->heap_base + 0xFFF) & ~0xFFFull) + c->heap_base;
+                    uint64_t used = c->heap_cur - c->heap_base;
+                    uint64_t to = c->heap_base + ((used + 0xFFF) & ~0xFFFull);
+                    if (to > from) memset(c->heap + (from - c->heap_base), 0, to - from);
                 }
                 c->heap_cur = req;
                 set_reg(c, 0, req);

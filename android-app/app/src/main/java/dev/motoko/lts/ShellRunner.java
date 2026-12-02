@@ -82,46 +82,58 @@ public final class ShellRunner {
         for (String d : new String[]{"system", "vendor", "odm", "product", "system_ext", "apex"}) {
             new File(bs.rootfs, d).mkdirs();
         }
-        List<String> cmd = new ArrayList<>();
-        cmd.add(new File(bs.prootDir, "proot").getAbsolutePath());
-        cmd.add("--kill-on-exit");
-        cmd.add("--link2symlink");
-        cmd.add("-0");
-        cmd.add("-r"); cmd.add(bs.rootfs.getAbsolutePath());
-        cmd.add("-w"); cmd.add(cwd == null || cwd.length() == 0 ? "/root" : cwd);
-        cmd.add("-b"); cmd.add("/proc");
-        // A complete Linux user-space environment: rootfs + real Linux
-        // /proc, /sys and /dev from the shared Android kernel.
-        cmd.add("-b"); cmd.add("/dev");
-        // A writable POSIX shm mount. Tested with proot 5.5: binding a host
-        // directory onto a non-existent guest /dev/shm creates the mount point.
-        cmd.add("-b"); cmd.add(shm.getAbsolutePath() + ":/dev/shm");
-        cmd.add("-b"); cmd.add("/sys");
-        // Motoko's own /data: app-private host directory, not Android's /data.
-        cmd.add("-b"); cmd.add(bs.data.getAbsolutePath() + ":/data");
-        // Motoko's own selinuxfs, layered after /sys so it hides Android's.
-        cmd.add("-b"); cmd.add(bs.selinuxfs.getAbsolutePath() + ":/sys/fs/selinux");
-        // Expose the bundled proot + Android linker to the guest so
-        // nested tools and the Android linker.
-        cmd.add("-b"); cmd.add(bs.prootDir.getAbsolutePath() + ":/opt/motoko/proot");
-        for (String p : new String[]{"/system", "/vendor", "/odm", "/product", "/system_ext", "/apex"}) {
-            if (new File(p).isDirectory()) { cmd.add("-b"); cmd.add(p); }
-        }
-        File ext = Environment.getExternalStorageDirectory();
-        if (ext != null && ext.isDirectory()) {
-            cmd.add("-b"); cmd.add(ext.getAbsolutePath() + ":/sdcard");
-        }
-        cmd.add("-b"); cmd.add(bs.tmp.getAbsolutePath() + ":/tmp-host");
-        cmd.add(shellEntry());
-        cmd.add("-lc");
         String prelude = sessionEnv == null || sessionEnv.length() == 0 ? "" : sessionEnv + "\n";
-        cmd.add(prelude + command
+        String script = prelude + command
                 + "\n__motoko_code=$?\nprintf '" + CWD_MARK + "%s\\n' \"$PWD\""
                 + "\nprintf '" + ENV_BEGIN + "\\n'"
                 + "\nexport -p"
                 + "\ndeclare -f"
                 + "\nprintf '" + ENV_END + "\\n'"
-                + "\nexit $__motoko_code");
+                + "\nexit $__motoko_code";
+
+        List<String> cmd = new ArrayList<>();
+        // Path A: the Motoko kernel. a64mk is our own user-space CPU: it loads
+        // the Motoko LTS 5.7.9 arm64 user space (alpine base + motoko overlay)
+        // and interprets its instructions in this process, so there is no
+        // proot/ptrace/VM between Android and the guest.
+        // Path B (proot) only remains for non-arm64 hosts.
+        boolean useKernel = Bootstrap.isArm()
+                && new File(bs.base, "a64mk").isFile()
+                && new File(bs.rootfs, "bin/bash").isFile();
+        if (useKernel) {
+            cmd.add(new File(bs.base, "a64mk").getAbsolutePath());
+            // a64mk loads the ELF from the host file system: pass the real
+            // path under the rootfs, not the guest path. The guest argv[0] is
+            // rewritten back to /bin/... inside the kernel.
+            cmd.add(new File(bs.rootfs, shellEntry()).getAbsolutePath());
+            cmd.add("-lc");
+            cmd.add(script);
+        } else {
+            cmd.add(new File(bs.prootDir, "proot").getAbsolutePath());
+            cmd.add("--kill-on-exit");
+            cmd.add("--link2symlink");
+            cmd.add("-0");
+            cmd.add("-r"); cmd.add(bs.rootfs.getAbsolutePath());
+            cmd.add("-w"); cmd.add(cwd == null || cwd.length() == 0 ? "/root" : cwd);
+            cmd.add("-b"); cmd.add("/proc");
+            cmd.add("-b"); cmd.add("/dev");
+            cmd.add("-b"); cmd.add(shm.getAbsolutePath() + ":/dev/shm");
+            cmd.add("-b"); cmd.add("/sys");
+            cmd.add("-b"); cmd.add(bs.data.getAbsolutePath() + ":/data");
+            cmd.add("-b"); cmd.add(bs.selinuxfs.getAbsolutePath() + ":/sys/fs/selinux");
+            cmd.add("-b"); cmd.add(bs.prootDir.getAbsolutePath() + ":/opt/motoko/proot");
+            for (String p : new String[]{"/system", "/vendor", "/odm", "/product", "/system_ext", "/apex"}) {
+                if (new File(p).isDirectory()) { cmd.add("-b"); cmd.add(p); }
+            }
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext != null && ext.isDirectory()) {
+                cmd.add("-b"); cmd.add(ext.getAbsolutePath() + ":/sdcard");
+            }
+            cmd.add("-b"); cmd.add(bs.tmp.getAbsolutePath() + ":/tmp-host");
+            cmd.add(shellEntry());
+            cmd.add("-lc");
+            cmd.add(script);
+        }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         Map<String, String> env = pb.environment();
@@ -135,6 +147,9 @@ public final class ShellRunner {
         env.put("MOTOKO_DATA_ROOT", "/data");
         env.put("MOTOKO_SECURITY_ROOT", "/data/motoko/security");
         env.put("MOTOKO_SELINUXFS", "/sys/fs/selinux");
+        env.put("MOTOKO_GUEST_ROOT", bs.rootfs.getAbsolutePath());
+        env.put("MOTOKO_KERNEL", new File(bs.base, "a64mk").getAbsolutePath());
+        env.put("MOTOKO_DATA_ROOT", "/data");
         env.put("PROOT_TMP_DIR", bs.tmp.getAbsolutePath());
         env.put("PROOT_NO_SECCOMP", "1");
         env.put("PROOT_LOADER", new File(bs.prootDir, "loader").getAbsolutePath());

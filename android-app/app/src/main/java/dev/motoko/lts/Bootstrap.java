@@ -13,11 +13,15 @@ import java.io.*;
 /** First-run setup: copy proot, unpack the ABI-matched Motoko LTS rootfs. */
 public final class Bootstrap {
     private static final String TAG = "MotokoBootstrap";
-    public static final String ROOTFS_VERSION = "5.7";
+    public static final String ROOTFS_VERSION = "5.7.9";
+    /** The Motoko in-process kernel (a64mk): a user-space CPU that runs arm64 guests. */
+    public static final String KERNEL_VERSION = "6.0";
     private static final String PROOT_VERSION = "5.0";
     private static final String TMUX_VERSION = "3.4-1build1-r2";
 
     public final File base, rootfs, prootDir, tmp, data, security, selinuxfs;
+    /** Motoko kernel executable (a64mk), deployed from APK assets. */
+    public final File kernel;
     private final Context ctx;
 
     public Bootstrap(Context ctx) {
@@ -26,6 +30,7 @@ public final class Bootstrap {
         this.rootfs = new File(base, "rootfs");
         this.prootDir = new File(base, "proot");
         this.tmp = new File(base, "tmp");
+        this.kernel = new File(base, "a64mk");
         this.data = new File(base, "data");
         this.security = new File(data, "motoko/security");
         this.selinuxfs = new File(security, "selinuxfs");
@@ -44,6 +49,29 @@ public final class Bootstrap {
         }
     }
 
+    /**
+     * Deploy the Motoko kernel from APK assets. It is a small (under 100 KB)
+     * arm64 executable that interprets guest ELF/instructions itself: no
+     * proot, no ptrace, no VM. Copied every launch because an old APK may
+     * have been replaced and the kernel must match the Java side.
+     */
+    private void installKernel(Progress p) throws IOException {
+        if (!isArm()) return;
+        try {
+            long need = 1;
+            makeWritable(kernel);
+            copyAssetForce("a64mk", kernel, 0755);
+            chmod(kernel, 0755);
+            if (!kernel.isFile() || kernel.length() < need)
+                Log.w(TAG, "kernel asset missing or empty");
+            else
+                Log.i(TAG, "kernel installed: " + kernel + " (" + kernel.length() + " bytes)");
+        } catch (Exception e) {
+            Log.w(TAG, "kernel install failed: " + e.getMessage());
+            throw new IOException("a64mk kernel could not be installed", e);
+        }
+    }
+
     public boolean isReady() {
         return rootfsReady(ctx);
     }
@@ -58,6 +86,7 @@ public final class Bootstrap {
         tmp.mkdirs();
         cleanupLegacyVm();
         ensureData();
+        installKernel(p);
         installProot(p);
         if (isReady()) {
             ensureRuntimeDirs();
@@ -241,6 +270,9 @@ public final class Bootstrap {
      * receive the /data + SELinux layer without deleting user files.
      */
     private void installOverlay() throws IOException {
+        // Motoko's own user space ships with its own layer: msh, the motoko
+        // tool, /data bootstrap and the package-manager compatibility entries.
+        // It must never be replaced by a foreign distribution image.
         copyAssetTree("motoko-overlay", rootfs, "", true);
     }
 

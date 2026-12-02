@@ -1,5 +1,5 @@
 
   Motoko LTS 1.0  ·  msh  ·  motoko pkg
   一个系统，一个 shell，一个包管理器。
-  兼容层：motoko compat status（Ubuntu/Debian .deb / Alpine .apk）
+  包管理兼容层：motoko compat status（deb / apk 两种格式）
 

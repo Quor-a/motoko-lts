@@ -29,10 +29,10 @@ public class AboutActivity extends Activity {
         app.value.setTextColor(MoUi.GREEN);
         app.order(1);
         MoUi.Row runtime = MoUi.row(content, this, "02", t("运行时", "runtime"),
-                "proot · Motoko LTS 1.0 · " + Build.SUPPORTED_ABIS[0], null);
+                "mk · Motoko LTS " + Bootstrap.ROOTFS_VERSION + " · " + Build.SUPPORTED_ABIS[0], null);
         runtime.order(2);
         MoUi.Row rootfs = MoUi.row(content, this, "03", "rootfs",
-                t("3.0 · /opt/alpine 可作为包层使用", "3.0 · /opt/alpine available as package layer"), null);
+                t("5.7.9 · msh / motoko pkg / /data 自有用户态", "5.7.9 · msh / motoko pkg / /data userland"), null);
         rootfs.order(3);
 
         MoUi.section(content, "02", t("代理", "agent"), t("模型 / 终端", "MODEL / TERMINAL"), 1);
