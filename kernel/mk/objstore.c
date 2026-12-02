@@ -103,33 +103,51 @@ void mkobj_free(mkobj_store *st) {
     st->fd = -1;
 }
 
+static uint64_t lookup_at(mkobj_store *st, uint64_t cur, const char *path, int depth);
+
 uint64_t mkobj_lookup(mkobj_store *st, const char *path) {
     if (!st->nodes || st->node_count == 0) return 0;
-    if (!path || !path[0]) return 0;
-    uint64_t cur = st->root_id;
-    if (path[0] != '/') return 0;
-    const char *p = path;
-    while (*p) {
-        while (*p == '/') p++;
-        if (!*p) break;
-        const char *q = p;
-        while (*q && *q != '/') q++;
-        size_t n = (size_t)(q - p);
-        uint64_t child = st->first_child[cur];
-        uint64_t found = 0;
-        while (child) {
-            mkobj_node *cn = &st->nodes[child];
-            if (cn->name_len == n && memcmp(cn->name, p, n) == 0) {
-                found = child;
-                break;
-            }
-            child = st->next_sibling[child];
-        }
-        if (!found) return 0;
-        cur = found;
-        p = q;
+    if (!path || path[0] != '/') return 0;
+    return lookup_at(st, st->root_id, path, 0);
+}
+
+/* Resolve one path segment (plus the rest) from `cur`, following symlinks.
+ * `.` is skipped and `..` walks the parent pointer so the node table stays the
+ * only source of truth; the host directory is never consulted. */
+static uint64_t lookup_at(mkobj_store *st, uint64_t cur, const char *path, int depth) {
+    if (depth > 40) return 0;
+    if (!path) return 0;
+    while (*path == '/') path++;
+    if (!*path) return cur;
+
+    const char *q = path;
+    while (*q && *q != '/') q++;
+    size_t n = (size_t)(q - path);
+    const char *rest = (*q == '/') ? q + 1 : "";
+
+    if (n == 1 && path[0] == '.') return lookup_at(st, cur, rest, depth);
+    if (n == 2 && path[0] == '.' && path[1] == '.') {
+        uint64_t p = (cur && cur < st->node_count) ? st->nodes[cur].parent : 0;
+        if (!p) return 0;
+        return lookup_at(st, p, rest, depth);
     }
-    return cur;
+
+    uint64_t child = st->first_child[cur];
+    while (child) {
+        mkobj_node *cn = &st->nodes[child];
+        if (cn->name_len == n && memcmp(cn->name, path, n) == 0) break;
+        child = st->next_sibling[child];
+    }
+    if (!child) return 0;
+
+    if (st->nodes[child].type == MKOBJ_T_SYMLINK) {
+        const char *t = st->nodes[child].link;
+        uint64_t base = (t[0] == '/') ? st->root_id : cur;
+        uint64_t resolved = lookup_at(st, base, t, depth + 1);
+        if (!resolved) return 0;
+        return lookup_at(st, resolved, rest, depth + 1);
+    }
+    return *rest ? lookup_at(st, child, rest, depth) : child;
 }
 
 int mkobj_stat(mkobj_store *st, uint64_t nid, struct stat *sb) {
