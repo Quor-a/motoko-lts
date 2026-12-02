@@ -28,3 +28,6 @@ releases/*/*.tar.zst
 # 自有内核原型构建产物
 /kernel/mkernel/mkernel
 /kernel/mkernel/tests/static_cat
+tools/mkobjstore
+tools/objstore_test
+*.mobj
