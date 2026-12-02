@@ -24,6 +24,9 @@ typedef struct {
     int fs_prefix;
     int fds[16];
     char fdpath[16][PATH_MAX];
+    uint8_t fd_kind[16];      /* 0 = host fd, 1 = object-store node */
+    uint64_t fd_node[16];     /* node id when fd_kind[i] == 1 */
+    uint64_t fd_off[16];      /* read offset when fd_kind[i] == 1 */
     char root[PATH_MAX];
     char cwd[PATH_MAX];
     guest_vma vmas[32];

@@ -47,16 +47,42 @@ MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/mini native/tests/symlink.elf
 `symlink`、`openat2`、`statx`、`mmapfile`、`sharedmap`、`mremap`、`statfs`、
 `pipe`、`fsops` 均退出 0；`/outside -> /etc` 被拒绝。
 
+## 对象存储（rootfs 只读层）
+
+`MOTOKO_OBJSTORE=<container.mobj>` 设置后，`mk` 惰性加载一个对象容器，把
+rootfs 抽象成**内存节点表 + 对象句柄**。guest 路径只在节点表里解析，
+`openat` 命中的只读文件不再拼接宿主路径、不再走 `realpath` 前缀校验；
+宿主只提供"按对象偏移读字节"这一个原语（`mkobj_read`）。
+
+- 容器格式与实现：`kernel/mk/objstore.{h,c}`（Motoko 自己的格式，
+  `.mobj`，节点记录 256 字节 + 对象数据区）。
+- 打包工具：`tools/mkobjstore.c`（`./tools/mkobjstore <root-dir> <out.mobj>`）。
+- 可写挂载点（`/tmp /workspace /root /home /dev /proc /sys /run /var /data
+  /mnt /media /srv /opt /sdcard`）仍走宿主目录层；其余路径只读，写操作
+  返回 `EROFS`，未命中返回 `ENOENT`。
+
+构建机 AArch64 验收（对象存储打开时）：
+
+```sh
+make -C native a64mk
+./tools/mkobjstore /tmp/motoko-guest-root /tmp/root.mobj
+MOTOKO_OBJSTORE=/tmp/root.mobj MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root \
+    ./native/a64mk native/tests/a64_cat.elf        # hello from object store
+```
+
+`a64_cat`/`a64_getdents`/`a64_stat`/`a64_cwd` 走对象存储退出 0；读容器外
+路径返回 `ENOENT`（不会落到宿主 `/etc/passwd`）；`open(..., O_WRONLY)` 对
+只读对象返回 `EROFS`。
+
 ## 明确没有做
 
-- rootfs 仍是 `MOTOKO_GUEST_ROOT` 宿主目录，不是 Appine 式对象存储；
-  宿主路径由 guest 路径拼接后做 `realpath` 前缀校验，结构上仍可被未来
-  的宿主侧改动影响。
+- 对象存储目前是**只读快照**，写操作返回 `EROFS`；还没有页粒度 COW 或
+  可写的对象层（可写数据暂时落在宿主可写挂载点）。
 - 没有进程/线程/fork/exec、信号、PTY、netns、cgroup。
 - 没有页粒度 COW、强制页权限、文件页缓存；`mmap` 是快照/共享映射的
   早期实现。
-- 解释器是稀疏 x86_64；AArch64 另有 `native/a64mini.c`，尚未共用这套
-  kernel 接口。
+- 解释器是稀疏 x86_64；AArch64 另有 `native/a64mini.c`，已通过 `a64mk`
+  共用这套 syscall 入口，但 `stat`/`mmap` 的 ABI 布局转换仍在其引擎路径。
 - 不是安全沙箱；不要对外宣称隔离 uid 或隔离宿主。
 
 ## AArch64 engine shares this syscall entry

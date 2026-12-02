@@ -1,6 +1,7 @@
 /* Motoko user-space kernel: path, fd table, and syscall service.
  * Compiled with the x86_64 interpreter; it never pokes host registers. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +21,186 @@
 #include <unistd.h>
 #include "../../native/mini.h"
 #include "../host/host.h"
+#include "objstore.h"
+
+static int guest_abs(const char *in, char *out, size_t cap);
+static int under_root(cpu *c, const char *path);
+
+/* Object-store state: one read-only rootfs view per guest process. Loaded
+ * lazily from MOTOKO_OBJSTORE so the host-directory path still works when it
+ * is unset (kept for the writable layer and existing regression tests). */
+static mkobj_store g_obj;
+static int g_obj_loaded;
+
+/* Guest paths under these mount points are writable and stay on the host
+ * directory layer. Everything else is the read-only object store. */
+static const char *const writable_mounts[] = {
+    "/tmp", "/workspace", "/root", "/home", "/dev", "/proc", "/sys",
+    "/run", "/var", "/data", "/mnt", "/media", "/srv", "/opt", "/sdcard",
+};
+
+static int mk_obj_ready(void) {
+    if (g_obj_loaded) return 1;
+    const char *p = getenv("MOTOKO_OBJSTORE");
+    if (!p || !p[0]) return 0;
+    if (mkobj_load(&g_obj, p) != 0) return 0;
+    g_obj_loaded = 1;
+    return 1;
+}
+
+static int mk_is_writable_mount(const char *norm) {
+    if (!norm[0] || strcmp(norm, "/") == 0) return 0;
+    size_t n = sizeof(writable_mounts) / sizeof(writable_mounts[0]);
+    for (size_t i = 0; i < n; i++) {
+        const char *m = writable_mounts[i];
+        size_t ml = strlen(m);
+        if (strncmp(norm, m, ml) == 0 &&
+            (norm[ml] == 0 || norm[ml] == '/')) return 1;
+    }
+    return 0;
+}
+
+/* Normalize a dirfd-relative guest path inside the guest namespace. Unlike
+ * guest_path_at, this never joins the host root. */
+static int guest_norm_at(cpu *c, int dirfd, const char *name, char *out, size_t cap) {
+    if (!name[0]) return -ENOENT;
+    char base[PATH_MAX], joined[PATH_MAX], norm[PATH_MAX];
+    if (name[0] == '/') {
+        return guest_abs(name, out, cap);
+    }
+    if (dirfd == AT_FDCWD) {
+        snprintf(base, sizeof(base), "%s", c->cwd);
+    } else {
+        if (dirfd < 0 || dirfd >= 16) return -EBADF;
+        if (c->fd_kind[dirfd] == 1) {
+            /* object node fd: derive its guest path from the node table only */
+            uint64_t nid = c->fd_node[dirfd];
+            if (nid == 0 || nid >= g_obj.node_count) return -EBADF;
+            /* walk parents to reconstruct the path; fallback "/" if root */
+            char tmp[PATH_MAX] = "";
+            size_t used = 0;
+            uint64_t cur = nid;
+            char *parts[64];
+            int np = 0;
+            while (cur && cur != g_obj.root_id && np < 64) {
+                parts[np++] = (char *)g_obj.nodes[cur].name;
+                cur = g_obj.nodes[cur].parent;
+            }
+            while (np) {
+                const char *pn = parts[--np];
+                size_t pl = strlen(pn);
+                if (used + 1 + pl >= sizeof(tmp)) return -ENAMETOOLONG;
+                tmp[used++] = '/';
+                memcpy(tmp + used, pn, pl);
+                used += pl;
+            }
+            if (used == 0) tmp[used++] = '/';
+            tmp[used] = 0;
+            snprintf(base, sizeof(base), "%s", tmp);
+        } else {
+            if (c->fds[dirfd] < 0 || !c->fdpath[dirfd][0]) return -EBADF;
+            const char *hp = c->fdpath[dirfd];
+            size_t rl = strlen(c->root);
+            if (!under_root(c, hp)) return -EBADF;
+            if (strlen(hp) == rl) snprintf(base, sizeof(base), "/");
+            else snprintf(base, sizeof(base), "%s", hp + rl);
+        }
+    }
+    size_t bl = strlen(base), nl = strlen(name);
+    if (bl + 1 + nl >= sizeof(joined)) return -ENAMETOOLONG;
+    memcpy(joined, base, bl);
+    joined[bl] = '/';
+    memcpy(joined + bl + 1, name, nl + 1);
+    return guest_abs(joined, norm, sizeof(norm)) == 0
+               ? (strlen(norm) < cap ? (snprintf(out, cap, "%s", norm), 0) : -ENAMETOOLONG)
+               : -ENAMETOOLONG;
+}
+
+static int open_obj(cpu *c, uint64_t nid) {
+    for (int i = 3; i < 16; i++) {
+        if (c->fds[i] < 0) {
+            c->fds[i] = -1;
+            c->fdpath[i][0] = 0;
+            c->fd_kind[i] = 1;
+            c->fd_node[i] = nid;
+            c->fd_off[i] = 0;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static long obj_read(cpu *c, int gfd, uint8_t *buf, size_t len) {
+    ssize_t n = mkobj_read(&g_obj, c->fd_node[gfd], c->fd_off[gfd], buf, len);
+    if (n < 0) return -EINVAL;
+    c->fd_off[gfd] += (uint64_t)n;
+    return (long)n;
+}
+
+static long obj_lseek(cpu *c, int gfd, uint64_t off, int whence) {
+    uint64_t size = g_obj.nodes[c->fd_node[gfd]].object_size;
+    uint64_t base = c->fd_off[gfd];
+    uint64_t npos;
+    switch (whence) {
+        case SEEK_SET: npos = off; break;
+        case SEEK_CUR: npos = base + off; break;
+        case SEEK_END: npos = size + off; break;
+        default: return -EINVAL;
+    }
+    c->fd_off[gfd] = npos;
+    return (long)npos;
+}
+
+static uint8_t obj_dtype(uint8_t t) {
+    switch (t) {
+        case MKOBJ_T_FILE: return DT_REG;
+        case MKOBJ_T_DIR: return DT_DIR;
+        case MKOBJ_T_SYMLINK: return DT_LNK;
+        case MKOBJ_T_CHR: return DT_CHR;
+        case MKOBJ_T_BLK: return DT_BLK;
+        case MKOBJ_T_FIFO: return DT_FIFO;
+        case MKOBJ_T_SOCK: return DT_SOCK;
+    }
+    return DT_UNKNOWN;
+}
+
+static long obj_getdents(cpu *c, int gfd, uint8_t *buf, size_t len) {
+    uint64_t nid = c->fd_node[gfd];
+    size_t used = 0;
+    uint64_t child = c->fd_off[gfd] ? g_obj.next_sibling[c->fd_off[gfd]]
+                                    : g_obj.first_child[nid];
+    while (child) {
+        mkobj_node *n = &g_obj.nodes[child];
+        size_t namelen = n->name_len;
+        unsigned short reclen = (unsigned short)(19 + namelen);
+        reclen = (unsigned short)((reclen + 7) & ~7u);
+        if (used + reclen > len) break;
+        uint64_t ino = n->id;
+        int64_t off = (int64_t)child;
+        memcpy(buf + used, &ino, 8);
+        memcpy(buf + used + 8, &off, 8);
+        unsigned short rl = reclen;
+        memcpy(buf + used + 16, &rl, 2);
+        buf[used + 18] = obj_dtype(n->type);
+        memcpy(buf + used + 19, n->name, namelen);
+        buf[used + 19 + namelen] = 0;
+        used += reclen;
+        c->fd_off[gfd] = child;
+        child = g_obj.next_sibling[child];
+    }
+    return (long)used;
+}
+
+/* Refuse mutation of a read-only object-store path. Returns 0 if the write
+ * may proceed through the host layer, or a negative errno. */
+static int mk_ro_check(cpu *c, int dirfd, const char *guest) {
+    if (!mk_obj_ready()) return 0;
+    char norm[PATH_MAX];
+    int e = guest_norm_at(c, dirfd, guest, norm, sizeof(norm));
+    if (e != 0) return e;
+    if (!mk_is_writable_mount(norm) && mkobj_lookup(&g_obj, norm)) return -EROFS;
+    return 0;
+}
 
 static int guest_fd(cpu *c, int fd) {
     if (fd < 0 || fd >= 16) return -1;
@@ -143,6 +324,22 @@ static int secure_host_path(cpu *c, const char *host,
 
 static int do_openat(cpu *c, int dirfd, const char *guest,
                      int flags, mode_t mode) {
+    if (mk_obj_ready()) {
+        char norm[PATH_MAX];
+        int e = guest_norm_at(c, dirfd, guest, norm, sizeof(norm));
+        if (e != 0) return e;
+        if (!mk_is_writable_mount(norm)) {
+            uint64_t nid = mkobj_lookup(&g_obj, norm);
+            if (nid) {
+                if (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND))
+                    return -EROFS;
+                if ((flags & O_DIRECTORY) && g_obj.nodes[nid].type != MKOBJ_T_DIR)
+                    return -ENOTDIR;
+                return open_obj(c, nid);
+            }
+            return -ENOENT;
+        }
+    }
     char host[PATH_MAX], real[PATH_MAX];
     int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
     if (e != 0) return e;
@@ -276,7 +473,11 @@ int mk_syscall(cpu *c) {
                     for (uint64_t i = 0; i < len && i < 8; i++) fprintf(stderr, "%02x ", p[i]);
                     fprintf(stderr, "\n");
                 }
-                int hfd = guest_fd(c, (int)fd);
+                int gfd = (int)fd;
+                if (gfd >= 0 && gfd < 16 && c->fd_kind[gfd] == 1) {
+                    set_reg(c, 0, (uint64_t)-EROFS); return 0;
+                }
+                int hfd = guest_fd(c, gfd);
                 if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
                 ssize_t n = write(hfd, p, (size_t)len);
                 set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
@@ -396,6 +597,8 @@ int mk_syscall(cpu *c) {
                     guest_str(c, linkva, linkg, sizeof(linkg)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
+                int ro = mk_ro_check(c, newdir, linkg);
+                if (ro != 0) { set_reg(c, 0, (uint64_t)ro); return 0; }
                 if (target[0] == '/') {
                     int e = guest_path(c, target, thost, sizeof(thost));
                     if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
@@ -420,6 +623,9 @@ int mk_syscall(cpu *c) {
                 if (guest_str(c, oldva, g1, sizeof(g1)) != 0 || guest_str(c, newva, g2, sizeof(g2)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
+                int ro = mk_ro_check(c, olddir, g1);
+                if (ro == 0) ro = mk_ro_check(c, newdir, g2);
+                if (ro != 0) { set_reg(c, 0, (uint64_t)ro); return 0; }
                 int e = guest_path_at(c, olddir, g1, h1, sizeof(h1));
                 if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
                 e = guest_path_at(c, newdir, g2, h2, sizeof(h2));
@@ -440,6 +646,8 @@ int mk_syscall(cpu *c) {
                 if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
+                int ro = mk_ro_check(c, dirfd, guest);
+                if (ro != 0) { set_reg(c, 0, (uint64_t)ro); return 0; }
                 int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
                 if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
                 e = secure_host_path(c, host, 0, real, sizeof(real));
@@ -453,6 +661,8 @@ int mk_syscall(cpu *c) {
                 if (guest_str(c, reg(c, 7), guest, sizeof(guest)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
+                int ro = mk_ro_check(c, AT_FDCWD, guest);
+                if (ro != 0) { set_reg(c, 0, (uint64_t)ro); return 0; }
                 int e = guest_path_at(c, AT_FDCWD, guest, host, sizeof(host));
                 if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
                 e = secure_host_path(c, host, 0, real, sizeof(real));
@@ -469,6 +679,8 @@ int mk_syscall(cpu *c) {
                 if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
+                int ro = mk_ro_check(c, dirfd, guest);
+                if (ro != 0) { set_reg(c, 0, (uint64_t)ro); return 0; }
                 int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
                 if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
                 e = secure_host_path(c, host, 0, real, sizeof(real));
@@ -486,6 +698,9 @@ int mk_syscall(cpu *c) {
                 if (guest_str(c, oldva, g1, sizeof(g1)) != 0 || guest_str(c, newva, g2, sizeof(g2)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
+                int ro = mk_ro_check(c, olddir, g1);
+                if (ro == 0) ro = mk_ro_check(c, newdir, g2);
+                if (ro != 0) { set_reg(c, 0, (uint64_t)ro); return 0; }
                 int e = guest_path_at(c, olddir, g1, h1, sizeof(h1));
                 if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
                 e = guest_path_at(c, newdir, g2, h2, sizeof(h2));
@@ -564,6 +779,26 @@ int mk_syscall(cpu *c) {
                 }
                 int follow = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1;
                 struct stat st;
+                if (mk_obj_ready()) {
+                    if ((flags & AT_EMPTY_PATH) && guest[0] == 0 && dirfd >= 0 &&
+                        dirfd < 16 && c->fd_kind[dirfd] == 1) {
+                        if (mkobj_stat(&g_obj, c->fd_node[dirfd], &st) != 0) {
+                            set_reg(c, 0, (uint64_t)-EBADF); return 0;
+                        }
+                        goto statx_fill;
+                    }
+                    char norm[PATH_MAX];
+                    int e = guest_norm_at(c, dirfd, guest, norm, sizeof(norm));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                    if (!mk_is_writable_mount(norm)) {
+                        uint64_t nid = mkobj_lookup(&g_obj, norm);
+                        if (!nid) { set_reg(c, 0, (uint64_t)-ENOENT); return 0; }
+                        if (mkobj_stat(&g_obj, nid, &st) != 0) {
+                            set_reg(c, 0, (uint64_t)-ENOENT); return 0;
+                        }
+                        goto statx_fill;
+                    }
+                }
                 if ((flags & AT_EMPTY_PATH) && guest[0] == 0) {
                     if (dirfd < 0 || dirfd >= 16 || !c->fdpath[dirfd][0]) {
                         set_reg(c, 0, (uint64_t)-EBADF); return 0;
@@ -579,6 +814,7 @@ int mk_syscall(cpu *c) {
                         set_reg(c, 0, (uint64_t)-errno); return 0;
                     }
                 }
+statx_fill:
                 uint8_t *p = guest_ptr(c, bufva, 256);
                 if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
                 memset(p, 0, 256);
@@ -606,10 +842,23 @@ int mk_syscall(cpu *c) {
                 uint64_t pathva = (nr == 21) ? reg(c, 7) : reg(c, 6);
                 int mode = (int)((nr == 21) ? reg(c, 6) : reg(c, 2));
                 int flags = (nr == 21) ? 0 : (int)reg(c, 10);
-                char guest[PATH_MAX], host[PATH_MAX], real[PATH_MAX];
+                char guest[PATH_MAX];
                 if (guest_str(c, pathva, guest, sizeof(guest)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
+                if (mk_obj_ready()) {
+                    char norm[PATH_MAX];
+                    int e = guest_norm_at(c, dirfd, guest, norm, sizeof(norm));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                    if (!mk_is_writable_mount(norm)) {
+                        uint64_t nid = mkobj_lookup(&g_obj, norm);
+                        if (!nid) { set_reg(c, 0, (uint64_t)-ENOENT); return 0; }
+                        if (mode & W_OK) { set_reg(c, 0, (uint64_t)-EROFS); return 0; }
+                        set_reg(c, 0, 0);
+                        return 0;
+                    }
+                }
+                char host[PATH_MAX], real[PATH_MAX];
                 int e = guest_path_at(c, dirfd, guest, host, sizeof(host));
                 if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
                 int follow = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1;
@@ -663,8 +912,19 @@ int mk_syscall(cpu *c) {
             if (nr == 24) { set_reg(c, 0, 0); return 0; } /* sched_yield */
             if (nr == 3) { /* close */
                 int gfd = (int)reg(c, 7);
-                int hfd = guest_fd(c, gfd);
-                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                if (gfd < 0 || gfd >= 16 || c->fds[gfd] < 0) {
+                    set_reg(c, 0, (uint64_t)-EBADF); return 0;
+                }
+                if (c->fd_kind[gfd] == 1) {
+                    c->fds[gfd] = -1;
+                    c->fdpath[gfd][0] = 0;
+                    c->fd_kind[gfd] = 0;
+                    c->fd_node[gfd] = 0;
+                    c->fd_off[gfd] = 0;
+                    set_reg(c, 0, 0);
+                    return 0;
+                }
+                int hfd = c->fds[gfd];
                 int r = close(hfd);
                 c->fds[gfd] = -1;
                 c->fdpath[gfd][0] = 0;
@@ -673,6 +933,11 @@ int mk_syscall(cpu *c) {
             }
             if (nr == 8) { /* lseek */
                 int gfd = (int)reg(c, 7);
+                if (gfd >= 0 && gfd < 16 && c->fd_kind[gfd] == 1) {
+                    long r = obj_lseek(c, gfd, reg(c, 6), (int)reg(c, 2));
+                    set_reg(c, 0, (uint64_t)(int64_t)r);
+                    return 0;
+                }
                 int hfd = guest_fd(c, gfd);
                 if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
                 off_t r = lseek(hfd, (off_t)(int64_t)reg(c, 6), (int)reg(c, 2));
@@ -683,7 +948,13 @@ int mk_syscall(cpu *c) {
                 uint64_t fd = reg(c, 7), buf = reg(c, 6), len = reg(c, 2);
                 uint8_t *p = guest_ptr(c, buf, len);
                 if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
-                int hfd = guest_fd(c, (int)fd);
+                int gfd = (int)fd;
+                if (gfd >= 0 && gfd < 16 && c->fd_kind[gfd] == 1) {
+                    long n = obj_read(c, gfd, p, (size_t)len);
+                    set_reg(c, 0, (uint64_t)(int64_t)n);
+                    return 0;
+                }
+                int hfd = guest_fd(c, gfd);
                 if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
                 ssize_t n = read(hfd, p, (size_t)len);
                 set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
@@ -700,25 +971,55 @@ int mk_syscall(cpu *c) {
                 }
                 uint8_t *p = guest_ptr(c, bufva, len);
                 if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                if (mk_obj_ready()) {
+                    char norm[PATH_MAX];
+                    int e = guest_norm_at(c, dirfd, name, norm, sizeof(norm));
+                    if (e == 0 && !mk_is_writable_mount(norm)) {
+                        uint64_t nid = mkobj_lookup(&g_obj, norm);
+                        if (nid) {
+                            ssize_t r = mkobj_readlink(&g_obj, nid, (char *)p, (size_t)len);
+                            set_reg(c, 0, (uint64_t)(int64_t)r);
+                            return 0;
+                        }
+                        set_reg(c, 0, (uint64_t)-ENOENT); return 0;
+                    }
+                }
                 int r = readlink_guest(c, dirfd, name, p, (size_t)len);
                 set_reg(c, 0, (uint64_t)(int64_t)r);
                 return 0;
             }
             if (nr == 4 || nr == 6) { /* stat / lstat */
                 uint64_t pathva = reg(c, 7), stva = reg(c, 6);
-                char name[PATH_MAX], host[PATH_MAX];
+                char name[PATH_MAX];
                 if (guest_str(c, pathva, name, sizeof(name)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
+                uint8_t *p = guest_ptr(c, stva, sizeof(struct stat));
+                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                struct stat st;
+                if (mk_obj_ready()) {
+                    char norm[PATH_MAX];
+                    int e = guest_norm_at(c, AT_FDCWD, name, norm, sizeof(norm));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                    if (!mk_is_writable_mount(norm)) {
+                        uint64_t nid = mkobj_lookup(&g_obj, norm);
+                        if (nid) {
+                            if (mkobj_stat(&g_obj, nid, &st) != 0) {
+                                set_reg(c, 0, (uint64_t)-ENOENT); return 0;
+                            }
+                            memcpy(p, &st, sizeof(st));
+                            set_reg(c, 0, 0);
+                            return 0;
+                        }
+                        set_reg(c, 0, (uint64_t)-ENOENT); return 0;
+                    }
+                }
+                char host[PATH_MAX], real[PATH_MAX];
                 if (guest_path_at(c, AT_FDCWD, name, host, sizeof(host)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENOENT); return 0;
                 }
-                uint8_t *p = guest_ptr(c, stva, sizeof(struct stat));
-                if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
-                char real[PATH_MAX];
                 int se = secure_host_path(c, host, (nr == 6) ? 0 : 1, real, sizeof(real));
                 if (se != 0) { set_reg(c, 0, (uint64_t)se); return 0; }
-                struct stat st;
                 int r = (nr == 6) ? lstat(real, &st) : stat(real, &st);
                 if (r < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
                 memcpy(p, &st, sizeof(st));
@@ -727,13 +1028,20 @@ int mk_syscall(cpu *c) {
             }
             if (nr == 5) { /* fstat */
                 int gfd = (int)reg(c, 7);
-                int hfd = guest_fd(c, gfd);
                 uint64_t stva = reg(c, 6);
                 uint8_t *p = guest_ptr(c, stva, sizeof(struct stat));
-                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                if (gfd < 0 || gfd >= 16 || c->fds[gfd] < 0) {
+                    set_reg(c, 0, (uint64_t)-EBADF); return 0;
+                }
                 if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
                 struct stat st;
-                if (fstat(hfd, &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                if (c->fd_kind[gfd] == 1) {
+                    if (mkobj_stat(&g_obj, c->fd_node[gfd], &st) != 0) {
+                        set_reg(c, 0, (uint64_t)-EBADF); return 0;
+                    }
+                } else {
+                    if (fstat(c->fds[gfd], &st) < 0) { set_reg(c, 0, (uint64_t)-errno); return 0; }
+                }
                 memcpy(p, &st, sizeof(st));
                 set_reg(c, 0, 0);
                 return 0;
@@ -777,13 +1085,38 @@ int mk_syscall(cpu *c) {
                 int dirfd = (int)reg(c, 7);
                 uint64_t pathva = reg(c, 6), stva = reg(c, 2);
                 int flags = (int)reg(c, 10);
-                char name[PATH_MAX], host[PATH_MAX];
+                char name[PATH_MAX];
                 if (guest_str(c, pathva, name, sizeof(name)) != 0) {
                     set_reg(c, 0, (uint64_t)-ENAMETOOLONG); return 0;
                 }
                 uint8_t *p = guest_ptr(c, stva, sizeof(struct stat));
                 if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
                 struct stat st;
+                if (mk_obj_ready()) {
+                    if (!name[0] && (flags & AT_EMPTY_PATH) && dirfd >= 0 &&
+                        dirfd < 16 && c->fd_kind[dirfd] == 1) {
+                        if (mkobj_stat(&g_obj, c->fd_node[dirfd], &st) != 0) {
+                            set_reg(c, 0, (uint64_t)-EBADF); return 0;
+                        }
+                        memcpy(p, &st, sizeof(st));
+                        set_reg(c, 0, 0);
+                        return 0;
+                    }
+                    char norm[PATH_MAX];
+                    int e = guest_norm_at(c, dirfd, name, norm, sizeof(norm));
+                    if (e != 0) { set_reg(c, 0, (uint64_t)e); return 0; }
+                    if (!mk_is_writable_mount(norm)) {
+                        uint64_t nid = mkobj_lookup(&g_obj, norm);
+                        if (!nid) { set_reg(c, 0, (uint64_t)-ENOENT); return 0; }
+                        if (mkobj_stat(&g_obj, nid, &st) != 0) {
+                            set_reg(c, 0, (uint64_t)-ENOENT); return 0;
+                        }
+                        memcpy(p, &st, sizeof(st));
+                        set_reg(c, 0, 0);
+                        return 0;
+                    }
+                }
+                char host[PATH_MAX];
                 if (!name[0] && (flags & AT_EMPTY_PATH)) {
                     int hfd = guest_fd(c, dirfd);
                     if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
@@ -807,10 +1140,17 @@ int mk_syscall(cpu *c) {
             if (nr == 217) { /* getdents64 */
                 int gfd = (int)reg(c, 7);
                 uint64_t buf = reg(c, 6), len = reg(c, 2);
-                int hfd = guest_fd(c, gfd);
                 uint8_t *p = guest_ptr(c, buf, len);
-                if (hfd < 0) { set_reg(c, 0, (uint64_t)-EBADF); return 0; }
+                if (gfd < 0 || gfd >= 16 || c->fds[gfd] < 0) {
+                    set_reg(c, 0, (uint64_t)-EBADF); return 0;
+                }
                 if (!p) { set_reg(c, 0, (uint64_t)-EFAULT); return 0; }
+                if (c->fd_kind[gfd] == 1) {
+                    long n = obj_getdents(c, gfd, p, (size_t)len);
+                    set_reg(c, 0, (uint64_t)(int64_t)n);
+                    return 0;
+                }
+                int hfd = c->fds[gfd];
                 long n = syscall(SYS_getdents64, hfd, p, (size_t)len);
                 set_reg(c, 0, n < 0 ? (uint64_t)-errno : (uint64_t)n);
                 return 0;
