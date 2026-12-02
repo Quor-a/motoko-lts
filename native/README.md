@@ -18,7 +18,8 @@ make -C native mini
 MOTOKO_GUEST_ROOT=/tmp/motoko-guest-root ./native/mini native/tests/cat.elf /hello.txt
 ```
 
-边界：rootfs 仍是宿主目录 + `realpath` 前缀校验，不是对象存储；没有
+边界：`MOTOKO_OBJSTORE` 设置后 rootfs 是对象存储 + 节点表（只读快照 +
+可写挂载点白名单），未设置时回退宿主目录 + `realpath` 前缀校验；没有
 进程/信号/PTY/COW。详见 `kernel/mk/README.md`。
 
 ## N3.3：AArch64 接同一张 host ABI

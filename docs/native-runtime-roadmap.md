@@ -248,8 +248,9 @@ cd native && make run
 - 回归：`cat`、`ls`、`cwdread`、`symlink`、`openat2`、`statx`、`mmapfile`、
   `sharedmap`、`mremap`、`statfs`、`pipe`、`fsops` 在构建机退出 0；
   `/outside -> /etc` 被拒绝。
-- 明确缺口：rootfs 仍是宿主目录而非对象存储；没有进程/信号/PTY/COW；
-  不是安全沙箱。
+- 明确缺口：rootfs 的**对象存储/节点表已经落地**（`kernel/mk/objstore.{h,c}`
+  + `tools/mkobjstore.c`，只读快照 + 可写挂载点白名单），但仍是只读快照、
+  没有页粒度 COW 或可写对象层；没有进程/信号/PTY/COW；不是安全沙箱。
 
 ## 5. 下一步
 
