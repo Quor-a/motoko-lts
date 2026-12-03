@@ -1,0 +1,18 @@
+{
+  "name": "Motoko LTS",
+  "version": "1.0",
+  "rootfs": "5.8",
+  "app": "5.1.7",
+  "base": "Motoko Bootstrap 1.0（自组装，非发行版替换）",
+  "format": "proot rootfs tar.xz（Android 应用内直接运行，无需 root）",
+  "built_at": "2026-12-03T14:21:44Z",
+  "note": "首次把 overlay-motoko 全量合入 rootfs：/usr/lib/motoko/bin 下 moinit(v5 单实例+services.d)、mux(v25 窗口/分屏)、motoko-mo、mo2x、motoko-pkg、mouser、msh-mo；/usr/local/bin/tmux 为墨语言 mux 入口（C tmux 兜底在 /opt/motoko/tmux）",
+  "artifacts": [
+    {
+      "arch": "aarch64",
+      "file": "motoko-lts-5.8-arm64.tar.xz",
+      "bytes": 17296816,
+      "sha256": "fec8bfb465f996a65099188e41c2d16c2be1badcbcad015352eca1b2d21c1482"
+    }
+  ]
+}
