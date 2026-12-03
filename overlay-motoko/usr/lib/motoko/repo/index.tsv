@@ -1,0 +1,4 @@
+motoko-hello	1.0	any	Motoko 原生包示例：验证 motoko pkg 安装链路	/home/user/Doubao/chats/38457318216236034/motoko-lts/overlay-motoko/usr/lib/motoko/repo/motoko-hello-1.0.mpk
+motoko-hello	2.0	arm64	墨语言原生二进制示例：安装后直接可执行	/home/user/Doubao/chats/38457318216236034/motoko-lts/overlay-motoko/usr/lib/motoko/repo/motoko-hello-2.0.mpk
+motoko-sdk	1.0	any	墨语言 SDK：核心标准库头文件（io/str/dir/fs/proc/pty/sort/utf8/json/log/timer 等）与入门示例	/home/user/Doubao/chats/38457318216236034/motoko-lts/overlay-motoko/usr/lib/motoko/repo/motoko-sdk-1.0.mpk
+tmux	3.4	arm64	终端复用器 tmux 3.4：静态 musl aarch64，无兼容层依赖	/home/user/Doubao/chats/38457318216236034/motoko-lts/overlay-motoko/usr/lib/motoko/repo/tmux-3.4.mpk

@@ -1,11 +1,26 @@
 #!/bin/sh
-# Global tmux entry for Motoko LTS.
+# Motoko LTS tmux entry.
 #
-# tmux 3.4 and its runtime libraries are bundled per ABI under
-# /opt/motoko/tmux/<abi>. They use the glibc compatibility loader that already
-# ships with the rootfs, so tmux works out of the box without a deb install.
-# If the bundle is missing, fall back to a package installed by
-# `motoko compat deb install` under /opt/compat/deb/root.
+# 默认走墨语言实现 /usr/lib/motoko/bin/mux，并接受 tmux 兼容子命令：
+#   tmux new-session -d -s NAME
+#   tmux send-keys -t NAME 'echo hi' Enter
+#   tmux capture-pane -p -t NAME
+#   tmux list-sessions / has-session -t NAME / kill-session -t NAME
+#   tmux list-windows -t NAME / list-panes -t NAME
+#
+# 无头模式（proot 等没有 PID namespace 的环境）：mux 的 send-keys 会自动
+# 从 /tmp/mux-<NAME>.state 恢复屏幕、起短命 server、执行后立刻落盘退出，
+# 所以跨 terminal_exec / 跨进程仍然可用；capture-pane 直接读 state 文件。
+#
+# C 版 tmux 3.4 bundle 仍在，作为兜底：tmux --c ... 或 MOTOKO_TMUX_C=1 tmux ...
+if [ "${MOTOKO_TMUX_C:-0}" != "1" ]; then
+    if [ "$1" = "--c" ] || [ "$1" = "--classic" ]; then
+        shift
+    elif [ -x /usr/lib/motoko/bin/mux ]; then
+        exec /usr/lib/motoko/bin/mux "$@"
+    fi
+fi
+
 case "$(uname -m)" in
     aarch64|arm64)
         abi=arm64

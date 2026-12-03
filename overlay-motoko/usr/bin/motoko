@@ -12,7 +12,7 @@ CODENAME="${MOTOKO_CODENAME:-aurora}"
 BASE="${MOTOKO_BASE_NAME:-Motoko Bootstrap} ${MOTOKO_BASE_VERSION:-1.0}"
 ARCH="$(uname -m)"
 REPO="${MOTOKO_REPO:-/usr/lib/motoko/repo}"
-DB=/var/lib/motoko/native.tsv
+DB="${MOTOKO_DB:-/var/lib/motoko/native.tsv}"
 COMPAT=/opt/compat
 export TMPDIR="${TMPDIR:-/tmp}"
 [ -d "$TMPDIR" ] || export TMPDIR=/tmp
@@ -33,6 +33,11 @@ mkdir -p "$REPO" "$(dirname "$DB")" "$COMPAT" 2>/dev/null || true
 [ -f "$DB" ] || : > "$DB" 2>/dev/null || true
 
 cmd_info() {
+  # 发行版本体开始迁到墨语言：info 由 /usr/lib/motoko/bin/motoko-mo 直接实现，
+  # 这段 bash 只作兜底（二进制缺失时仍能出结果，但不再假装两者等价）。
+  if [ -x /usr/lib/motoko/bin/motoko-mo ]; then
+    exec /usr/lib/motoko/bin/motoko-mo info
+  fi
   mkdir -p "$COMPAT/deb/root" "$COMPAT/apk/root" 2>/dev/null || true
   echo "${c_bold}$NAME $VERSION${c_off}  ($CODENAME, lts)"
   echo "  系统本体   : $BASE"
@@ -350,14 +355,70 @@ pkg_remove() {
   ok "已移除 $name"
 }
 
+ensure_mo_exec() {
+  local p
+  for p in /usr/lib/motoko/bin/motoko-pkg /usr/lib/motoko/bin/motoko-mo /usr/lib/motoko/bin/msh-mo /usr/lib/motoko/bin/mouser /usr/lib/motoko/bin/mo2x /usr/lib/motoko/bin/mux; do
+    [ -f "$p" ] || continue
+    [ -x "$p" ] || chmod 755 "$p" 2>/dev/null || true
+  done
+}
+
+ensure_tmux_entry() {
+  local src=/usr/lib/motoko/bin/tmux-entry
+  local w=/usr/local/bin/tmux
+  if [ -s "$src" ]; then
+    if [ ! -f "$w" ] || [ "$(wc -c < "$w" 2>/dev/null | tr -d ' ')" != "$(wc -c < "$src" | tr -d ' ')" ]; then
+      { cp -f "$src" "$w"; } 2>/dev/null && chmod 755 "$w" 2>/dev/null || true
+    fi
+  fi
+  local u=/usr/bin/tmux
+  if [ ! -f "$u" ] || ! grep -q 'exec /usr/local/bin/tmux' "$u" 2>/dev/null; then
+    { printf '#!/bin/sh\nexec /usr/local/bin/tmux "$@"\n' > "$u"; } 2>/dev/null && chmod 755 "$u" 2>/dev/null || true
+  fi
+}
+
+cmd_build() {
+  local src="${1:-}" out="${2:-}"
+  [ -n "$src" ] || { echo "用法：motoko build <源.mo> <输出>"; return 1; }
+  [ -n "$out" ] || out="${src%.mo}"
+  local mx=/usr/lib/motoko/bin/mo2x
+  [ -x "$mx" ] || { bad "缺少 mo2x（墨语言 C 后端）"; return 1; }
+  local tc="/tmp/motoko-build-$$.c"
+  "$mx" "$src" c > "$tc" || { bad "mo2x 失败"; return 1; }
+  local cc=""
+  command -v cc >/dev/null 2>&1 && cc=cc
+  [ -n "$cc" ] || { command -v gcc >/dev/null 2>&1 && cc=gcc; }
+  if [ -n "$cc" ]; then
+    "$cc" -O2 -Wno-int-conversion -Wno-incompatible-pointer-types -o "$out" "$tc" || { rm -f "$tc"; bad "编译失败"; return 1; }
+    rm -f "$tc"; ok "已生成 $out"
+  else
+    bad "没有 C 编译器（cc/gcc）；可直接用 motoko-mo $src $out 编原生二进制，或把 C 源 $tc 移走交叉编译"
+    return 1
+  fi
+}
+
 cmd_pkg() {
   local sub="${1:-help}"; shift || true
   case "$sub" in
     update|reindex) pkg_index ;;
     search)
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] && [ -n "${1:-}" ]; then
+        /usr/lib/motoko/bin/motoko-pkg search "$1"; return $?
+      fi
       [ -f "$REPO/index.tsv" ] || pkg_index >/dev/null
       local q="${1:-}"; [ -n "$q" ] || { echo "用法：motoko pkg search <关键词>"; return 1; }
-      awk -F'\t' -v q="$q" 'tolower($1" "$4) ~ tolower(q) {printf "%-22s %-10s %s\n",$1,$2,$4}' "$REPO/index.tsv" ;;
+      local hits=0 nm2 vr ds
+      while IFS='	' read -r nm2 vr _a2 ds _f2; do
+        [ -n "$nm2" ] || continue
+        printf '%s %s\n' "$nm2" "$ds" | grep -qi "$q" || continue
+        if grep -q "^$nm2	" "$DB" 2>/dev/null; then
+          printf '%-22s %-10s %-8s %s\n' "$nm2" "$vr" "[已装]" "$ds"
+        else
+          printf '%-22s %-10s %-8s %s\n' "$nm2" "$vr" "" "$ds"
+        fi
+        hits=$((hits+1))
+      done < "$REPO/index.tsv"
+      [ "$hits" -gt 0 ] || echo "（没有匹配的原生包；仓库共 $(wc -l < "$REPO/index.tsv" | tr -d ' ') 个，motoko pkg repo 可列全部）" ;;
     info)
       local row; row=$(pkg_find "${1:-}") || { bad "原生仓库没有 ${1:-}"; return 1; }
       printf '%s\n' "$row" | awk -F'\t' '{printf "名称: %s\n版本: %s\n架构: %s\n说明: %s\n文件: %s\n",$1,$2,$3,$4,$5}' ;;
@@ -368,15 +429,28 @@ cmd_pkg() {
         case "$spec" in
           *.deb) motoko_compat_deb_install "$spec" || rc=1 ;;
           *.apk) motoko_compat_apk_install "$spec" || rc=1 ;;
-          *) pkg_install_native "$spec"; rc=$?; [ $rc -eq 2 ] && { bad "没有原生包：$spec（deb/apk 请用 motoko pkg deb/apk 或文件路径）"; rc=1; } ;;
+          *) if [ -x /usr/lib/motoko/bin/motoko-pkg ]; then
+               /usr/lib/motoko/bin/motoko-pkg install "$spec"; rc=$?
+             else
+               pkg_install_native "$spec"; rc=$?
+             fi
+             [ $rc -eq 2 ] && { bad "没有原生包：$spec（deb/apk 请用 motoko pkg deb/apk 或文件路径）"; rc=1; } ;;
         esac
       done
       return $rc ;;
     deb) shift; cmd_compat deb "$@" ;;
     apk) shift; cmd_compat apk "$@" ;;
-    remove|uninstall|del) pkg_remove "${1:-}" ;;
+    remove|uninstall|del)
+      if [ -x /usr/lib/motoko/bin/motoko-pkg ]; then
+        /usr/lib/motoko/bin/motoko-pkg remove "${1:-}"
+      else
+        pkg_remove "${1:-}"
+      fi ;;
     list|installed)
-      if [ -s "$DB" ]; then awk -F'\t' '{printf "%-22s %-10s\n",$1,$2}' "$DB"; else echo "（没有安装原生包）"; fi ;;
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then
+        /usr/lib/motoko/bin/motoko-pkg list
+      elif [ -s "$DB" ]; then awk -F'\t' '{n=split($3,a,"|"); printf "%-22s %-10s %d 个文件\n",$1,$2,n}' "$DB"
+      else echo "（没有安装原生包）"; fi ;;
     status)
       echo "${c_bold}Motoko 包管理${c_off}"
       echo "  引擎     : motoko pkg（原生 .mpk，自有安装数据库）"
@@ -393,7 +467,31 @@ cmd_pkg() {
       local out="$REPO/${mname:-pkg}-${mver:-0}.mpk"
       ( cd "$dir" && tar -czf "$out" manifest payload post-install 2>/dev/null || tar -czf "$out" manifest payload )
       ok "已生成 $out"; pkg_index ;;
-    repo) echo "$REPO" ;;
+    repo|all)
+      [ -f "$REPO/index.tsv" ] || pkg_index >/dev/null
+      awk -F'\t' '{printf "%-22s %-10s %-6s %s\n",$1,$2,$3,$4}' "$REPO/index.tsv" ;;
+    files)
+      local nm7="${1:-}"; [ -n "$nm7" ] || { echo "用法：motoko pkg files <包>"; return 1; }
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then /usr/lib/motoko/bin/motoko-pkg files "$nm7"; return $?; fi
+      local row7; row7=$(awk -F'\t' -v n="$nm7" '$1==n {print; exit}' "$DB")
+      [ -n "$row7" ] || { bad "未安装：$nm7"; return 1; }
+      printf '%s' "$row7" | cut -f3 | tr '|' '\n' | sed '/^$/d' ;;
+    owner|which)
+      local pt="${1:-}"; [ -n "$pt" ] || { echo "用法：motoko pkg owner <路径>"; return 1; }
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then /usr/lib/motoko/bin/motoko-pkg owner "$pt"; return $?; fi
+      pt="${pt#/}"
+      awk -F'\t' -v p="$pt" '{n=split($3,a,"|"); for(i=1;i<=n;i++) if(a[i]==p) print $1" "$2}' "$DB" ;;
+    verify)
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then /usr/lib/motoko/bin/motoko-pkg verify; return $?; fi
+      local miss=0 tot=0 nm8 f8
+      while IFS='	' read -r nm8 _v8 fs8; do
+        [ -n "$nm8" ] || continue
+        for f8 in $(printf '%s' "$fs8" | tr '|' ' '); do
+          tot=$((tot+1)); [ -e "/$f8" ] || { echo "缺失: /$f8 ($nm8)"; miss=$((miss+1)); }
+        done
+      done < "$DB"
+      if [ "$tot" -eq 0 ]; then echo "（没有已安装的原生包）"; else echo "校验完成：$tot 个文件，缺失 $miss 个"; fi ;;
+    repo-path) echo "$REPO" ;;
     help|"")
       cat <<'HELP'
 motoko pkg — Motoko 原生包管理器
@@ -404,11 +502,20 @@ motoko pkg — Motoko 原生包管理器
   deb <命令>             Ubuntu/Debian 兼容（同 motoko compat deb）
   apk <命令>             Alpine 兼容（同 motoko compat apk）
   remove <包>            移除原生包
-  list                   已安装原生包
+  list                   已安装原生包（含文件数）
+  files <包>             列出该包安装的文件
+  owner <路径>           反查某文件属于哪个包
+  verify                 校验已安装文件是否齐全
+  repo                   列出仓库全部包
   status                 包管理状态
   build <目录>           构建 .mpk
 HELP
       ;;
+    list|ls)
+      # 原生包清单与卸载由墨语言二进制承担（读 native.tsv、删文件、改库）
+      exec /usr/lib/motoko/bin/motoko-pkg list ;;
+    remove|rm|uninstall)
+      exec /usr/lib/motoko/bin/motoko-pkg remove "${1:-}" ;;
     *) bad "未知子命令：$sub（motoko pkg help）"; return 1 ;;
   esac
 }
@@ -855,11 +962,12 @@ Motoko LTS 完整命令查询
   motoko version                      版本、架构、代号
   motoko doctor                       用户态自检
   motoko shell                        查看默认 shell（msh）
+  motoko init [服务表]                启动 init 层（服务表驱动、崩溃重启）
   motoko shell bash                   进入 bash 兼容模式
   motoko data ...                     用户空间 /data：status|init|path|layout|usage
   motoko linux ...                    用户空间 Linux 虚拟环境：status|doctor|init|mounts
   motoko selinux ...                  用户空间 SELinux：status|getenforce|setenforce|check
-  motoko help [主题]                  本帮助；主题：pkg compat kernel data linux selinux shell all
+  motoko help [主题]                  本帮助；主题：pkg compat kernel data linux selinux shell init all
 
 包管理（原生）
   motoko pkg status|list|search|info|install|remove|update|build|repo
@@ -907,6 +1015,16 @@ cmd_shell() {
   echo "  说明       : msh 是 Motoko 的统一入口；bash 是兼容 shell，不是系统本体"
 }
 
+cmd_init() {
+  # init 层：服务表驱动的进程监督（moinit，墨语言写）。
+  local svc="${1:-${MOTOKO_SERVICES:-/etc/motoko/services.conf}}"
+  local bin=/usr/lib/motoko/bin/moinit
+  [ -x "$bin" ] || { bad "moinit 缺失：$bin"; return 1; }
+  [ -r "$svc" ] || warn "服务表不存在：$svc（init 将空闲待命）"
+  echo "${c_bold}Motoko init${c_off}  服务表: $svc"
+  exec "$bin" "$svc"
+}
+
 cmd_doctor() {
   local fails=0
   echo "${c_bold}Motoko 自检${c_off}"
@@ -930,16 +1048,23 @@ cmd_doctor() {
   [ "$fails" -eq 0 ]
 }
 
+ensure_mo_exec
+ensure_tmux_entry
+
 case "${1:-help}" in
   info) cmd_info ;;
   version|--version|-v) cmd_version ;;
-  pkg) shift; cmd_pkg "$@" ;;
+  pkg) ensure_mo_exec; shift; cmd_pkg "$@" ;;
+  build) shift; cmd_build "$@" ;;
+  mo2x) shift; exec /usr/lib/motoko/bin/mo2x "$@" ;;
+  mux) shift; exec /usr/lib/motoko/bin/mux "$@" ;;
   data) shift; cmd_data "$@" ;;
   linux) shift; cmd_linux "$@" ;;
   selinux) shift; cmd_selinux "$@" ;;
   compat) shift; cmd_compat "$@" ;;
   kernel) shift; cmd_kernel "$@" ;;
   run) shift; cmd_kernel run "$@" ;;
+  init) shift; cmd_init "$@" ;;
   shell) shift; [ "${1:-}" = bash ] && exec /bin/bash -l || cmd_shell ;;
   doctor) cmd_doctor ;;
   help|--help|-h|"") cmd_help "${2:-}" ;;
