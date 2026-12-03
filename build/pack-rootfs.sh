@@ -43,6 +43,24 @@ done
 
 chmod 755 "$ROOTFS/usr/bin/motoko" "$ROOTFS/usr/lib/motoko/bin/"* 2>/dev/null || true
 
+echo "[pack] 写入版本标识（rootfs 内可查）"
+BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf 'ROOTFS_VERSION=%s\nBUILT_AT=%s\nARCH=aarch64\n' "$VERSION" "$BUILT_AT" \
+    > "$ROOTFS/etc/motoko-version"
+printf 'Motoko LTS %s (Android proot)\n' "$VERSION" > "$ROOTFS/etc/motoko-release"
+# os-release 保留的原字段，只同步版本三行（幂等）
+if [ -f "$ROOTFS/etc/os-release" ]; then
+  sed -i \
+    -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"Motoko LTS $VERSION (Android proot)\"|" \
+    -e "s|^VERSION_ID=.*|VERSION_ID=\"$VERSION\"|" \
+    -e "s|^VERSION=.*|VERSION=\"$VERSION (Aurora)\"|" \
+    "$ROOTFS/etc/os-release"
+  grep -q '^MOTOKO_ROOTFS_VERSION=' "$ROOTFS/etc/os-release" \
+    && sed -i "s|^MOTOKO_ROOTFS_VERSION=.*|MOTOKO_ROOTFS_VERSION=\"$VERSION\"|" "$ROOTFS/etc/os-release" \
+    || printf 'MOTOKO_ROOTFS_VERSION="%s"\n' "$VERSION" >> "$ROOTFS/etc/os-release"
+fi
+grep -q 'MOTOKO_ROOTFS_VERSION' "$ROOTFS/etc/os-release" || true
+
 echo "[pack] 打包 $NAME.tar.xz"
 mkdir -p "$DIST"
 ( cd "$ROOTFS" && tar --numeric-owner --sort=name -cf - . ) \

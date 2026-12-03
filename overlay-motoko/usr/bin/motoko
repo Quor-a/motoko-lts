@@ -56,7 +56,22 @@ cmd_info() {
   echo "  SELinux    : $(msp_mode 2>/dev/null || echo 未启用)（Motoko 用户空间策略，不是 Android 系统 SELinux）"
 }
 
-cmd_version() { echo "$NAME $VERSION ($ARCH, $CODENAME)"; }
+cmd_version() {
+  echo "$NAME $VERSION ($ARCH, $CODENAME)"
+  # rootfs 实际打包版本（由 build/pack-rootfs.sh 写入 /etc/motoko-version）
+  if [ -r /etc/motoko-version ]; then
+    local rfv bt
+    rfv="$(sed -n 's/^ROOTFS_VERSION=//p' /etc/motoko-version)"
+    bt="$(sed -n 's/^BUILT_AT=//p' /etc/motoko-version)"
+    if [ -n "$rfv" ]; then
+      echo "rootfs 版本: $rfv${bt:+  构建: $bt}"
+    else
+      echo "rootfs 版本: 未标注"
+    fi
+  else
+    echo "rootfs 版本: 未标注（旧镜像或非打包运行）"
+  fi
+}
 
 glibc_arch() {
   case "$ARCH" in

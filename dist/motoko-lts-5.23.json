@@ -1,0 +1,18 @@
+{
+  "name": "Motoko LTS",
+  "version": "1.0",
+  "rootfs": "5.23",
+  "app": "5.1.7",
+  "base": "Motoko Bootstrap 1.0（自组装，非发行版替换）",
+  "format": "proot rootfs tar.xz（Android 应用内直接运行，无需 root）",
+  "built_at": "2026-12-03T15:34:00Z",
+  "note": "rootfs 版本标识落地：/etc/motoko-version、/etc/motoko-release、os-release VERSION_ID 与 MOTOKO_ROOTFS_VERSION；motoko version 显示 rootfs 版本",
+  "artifacts": [
+    {
+      "arch": "aarch64",
+      "file": "motoko-lts-5.23-arm64.tar.xz",
+      "bytes": 17319436,
+      "sha256": "0ccc2f6e214b7c1f766a52d4e15b0d2a9879986ebc1320ea968a07c32877f9c0"
+    }
+  ]
+}
