@@ -139,81 +139,6 @@ deb_find_bin() {
   return 1
 }
 
-cmd_kernel() {
-  local sub="${1:-status}" mmk=/usr/bin/mmk
-  shift || true
-  case "$sub" in
-    status)
-      echo "${c_bold}MoKernel${c_off}（用户态 ELF cell runner）"
-      echo "  执行器   : $mmk"
-      [ -x "$mmk" ] && ok "执行器存在（不需要 root，不替换 Android 内核）" || bad "执行器缺失：$mmk"
-      echo "  原理     : 解析 PT_LOAD → mmap 映像 → 应用 RELA/RELR 重定位 → 构造 argc/argv/envp/auxv 初始栈 → 直接 jmp 到 ELF entry"
-      echo "  支持     : 静态 ELF64（ET_EXEC / ET_DYN static-pie）；带 PT_INTERP 的动态 ELF 拒绝，转 motoko compat glibc run"
-      echo "  边界     : 不是 Linux 内核；不提供 syscall 虚拟化，syscall 仍由 Android 内核执行" ;;
-    run)
-      [ -x "$mmk" ] || { bad "执行器缺失：$mmk"; return 1; }
-      [ $# -gt 0 ] || { echo "用法：motoko kernel run <静态ELF> [参数...]"; return 1; }
-      exec "$mmk" "$@" ;;
-    test)
-      [ -x "$mmk" ] || { bad "执行器缺失：$mmk"; return 1; }
-      local t=/opt/compat/mokernel/hello-static
-      [ -x "$t" ] || t=/opt/compat/mokernel/hello-static-pie
-      [ -x "$t" ] || { bad "测试程序缺失"; return 1; }
-      echo "MoKernel 自检：$t"
-      "$mmk" "$t" ;;
-    *) echo "用法：motoko kernel {status|run <ELF>|test}" ;;
-  esac
-}
-
-
-
-cmd_data() {
-  local sub="${1:-status}"; shift || true
-  case "$sub" in
-    status)
-      echo "${c_bold}Motoko /data${c_off}（用户空间数据分区）"
-      echo "  根目录   : $DATA_ROOT"
-      echo "  来源     : Android 应用私有目录，不是系统的 /data"
-      echo "  持久化   : 独立于 rootfs 升级；清除应用数据会删除"
-      echo "  绑定状态 : $([ -f "$DATA_ROOT/.motoko-data" ] && [ -d "$DATA_ROOT/motoko" ] && echo 已挂载 || echo 未初始化/未绑定)"
-      echo "  标记     : $([ -f "$DATA_ROOT/.motoko-data" ] && echo 已初始化 || echo 未初始化)"
-      echo "  布局     : ${MOTOKO_DATA_LAYOUT:-motoko app local/tmp media/0 system}"
-      echo "  占用     : $(du -sh "$DATA_ROOT" 2>/dev/null | awk '{print $1}')"
-      echo "  文件系统 : $(df -h "$DATA_ROOT" 2>/dev/null | awk 'NR==2{print $1" "$3"/"$2" ("$5")"}')" ;;
-    init)
-      mkdir -p "$DATA_ROOT"/motoko/{cache,config,log,run,security} \\
-        "$DATA_ROOT"/app "$DATA_ROOT"/local/tmp "$DATA_ROOT"/media/0 "$DATA_ROOT"/system 2>/dev/null || true
-      chmod 700 "$DATA_ROOT" "$DATA_ROOT"/motoko "$DATA_ROOT"/app "$DATA_ROOT"/local "$DATA_ROOT"/local/tmp 2>/dev/null || true
-      [ -f "$DATA_ROOT/.motoko-data" ] || printf 'MOTOKO_DATA_VERSION=%s\nROOT=/data\n' "${MOTOKO_DATA_VERSION:-1}" > "$DATA_ROOT/.motoko-data"
-      if command -v msp_set_label >/dev/null 2>&1; then
-        msp_init_dirs
-        msp_set_label "$DATA_ROOT" "u:object_r:motoko_data_file:s0" || true
-        for d in motoko app local/tmp media/0 system; do
-          [ -e "$DATA_ROOT/$d" ] && msp_set_label "$DATA_ROOT/$d" "$(msp_default_context "$DATA_ROOT/$d")" || true
-        done
-      fi
-      ok "Motoko /data 已初始化：$DATA_ROOT" ;;
-    path|where)
-      local n="${1:-}"; [ -n "$n" ] && printf '%s/%s\n' "$DATA_ROOT" "$n" || printf '%s\n' "$DATA_ROOT" ;;
-    layout)
-      printf '%s\n' "${MOTOKO_DATA_LAYOUT:-motoko app local/tmp media/0 system}" | tr ' ' '\n' | sed "s|^|$DATA_ROOT/|" ;;
-    usage) du -sh "$DATA_ROOT"/* 2>/dev/null ;;
-    help|"")
-      cat <<'HELP'
-motoko data — Motoko 用户空间 /data
-  motoko data status           查看 /data 根、绑定、持久化、占用
-  motoko data init             创建布局、权限和 /data 标记
-  motoko data path [子路径]    输出路径
-  motoko data layout           输出目录布局
-  motoko data usage            按目录统计占用
-说明：/data 是 Motoko 自己的数据分区，由 App 私有目录绑定到 proot 内的 /data；
-      不是 Android 系统的 /data，也不读写 Android 系统 SELinux。
-HELP
-      ;;
-    *) bad "未知 data 子命令：$sub（motoko data help）"; return 1 ;;
-  esac
-}
-
 cmd_selinux() {
   local sub="${1:-status}"; shift || true
   case "$sub" in
@@ -589,81 +514,6 @@ cmd_compat() {
   esac
 }
 
-
-cmd_linux() {
-  local sub="${1:-status}"; shift || true
-  case "$sub" in
-    status|info)
-      echo "${c_bold}Motoko Linux 虚拟环境${c_off}"
-      echo "  身份   : 用户空间本身，不是 Android 虚拟环境"
-      echo "  rootfs : /（proot 路径/uid 映射，独立于 Android）"
-      echo "  内核   : $(uname -r 2>/dev/null)（共享 Android 内核；非虚拟机）"
-      echo "  /proc  : 已挂载（真实 Linux 内核视图）"
-      echo "  /sys   : 已挂载（真实 sysfs）"
-      echo "  /dev   : 已挂载（真实设备节点）"
-      echo "  /data  : $DATA_ROOT（Motoko 独立用户数据）"
-      echo "  shell  : $SHELL；包管理器：motoko pkg"
-      echo "  发行版 : $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '\"')"
-      echo "  用途   : 运行 Linux 用户态程序；不运行 Android APK" ;;
-    doctor)
-      local fails=0
-      echo "${c_bold}Linux 虚拟环境自检${c_off}"
-      [ -r /proc/version ] && ok "/proc 内核视图可读" || { bad "/proc 不可读"; fails=$((fails+1)); }
-      [ -d /sys/kernel ] && ok "/sys sysfs 可读" || { bad "/sys 不可读"; fails=$((fails+1)); }
-      [ -c /dev/null ] && ok "/dev/null 是设备节点" || { bad "/dev/null 不是设备节点"; fails=$((fails+1)); }
-      [ -d /data ] && [ -w /data ] && ok "/data 可写（独立用户数据）" || { bad "/data 不可写"; fails=$((fails+1)); }
-      [ -d /root ] && [ -w /root ] && ok "/root 可写" || { bad "/root 不可写"; fails=$((fails+1)); }
-      [ -d /tmp ] && [ -w /tmp ] && ok "/tmp 可写" || { bad "/tmp 不可写"; fails=$((fails+1)); }
-      [ -x /bin/msh ] && ok "msh 存在" || { bad "msh 缺失"; fails=$((fails+1)); }
-      [ -x /usr/bin/motoko ] && ok "motoko 入口存在" || { bad "motoko 缺失"; fails=$((fails+1)); }
-      grep -q '^ID=motoko' /etc/os-release 2>/dev/null && ok "系统身份 ID=motoko" || warn "系统身份不是 motoko"
-      echo; [ "$fails" -eq 0 ] && echo "结论：Linux 用户态虚拟环境完整；内核由 Android 共享。" || echo "结论：$fails 项未通过。" ;;
-    init)
-      local d
-      for d in /etc /var /var/log /var/run /run /home /srv /mnt /media /opt /usr/local /tmp /root /data; do
-        [ -d "$d" ] || mkdir -p "$d" 2>/dev/null || true
-      done
-      mkdir -p /etc/motoko 2>/dev/null || true
-      [ -f "$LINUX_CONF" ] || cat > "$LINUX_CONF" <<'CONF'
-MOTOKO_LINUX=1
-ROOTFS=/
-KERNEL=shared-android
-PROC=/proc
-SYS=/sys
-DEV=/dev
-DATA=/data
-SHELL=/bin/msh
-PACKAGE_MANAGER=motoko pkg
-CONF
-      [ -f /etc/hostname ] || printf 'motoko\n' > /etc/hostname
-      [ -f /etc/hosts ] || printf '127.0.0.1 localhost motoko\n' > /etc/hosts
-      ok "Linux 虚拟环境已初始化：/（rootfs、/proc、/sys、/dev、/data）" ;;
-    mounts)
-      echo "rootfs -> /（proot 独立 rootfs）"
-      echo "/proc  -> 共享 Android 内核"
-      echo "/sys   -> 共享 Android sysfs"
-      echo "/dev   -> 共享 Android 设备节点"
-      echo "/data  -> $DATA_ROOT（Motoko 独立数据）"
-      echo "/root  -> 独立 home"
-      echo "/tmp   -> 独立临时目录" ;;
-    kernel)
-      echo "uname: $(uname -a 2>/dev/null)"
-      echo "proc : $(head -1 /proc/version 2>/dev/null)" ;;
-    help|"")
-      cat <<'HELP'
-motoko linux — 用户空间本身作为完整的 Linux 虚拟环境
-  motoko linux status   查看 rootfs / 内核 / /proc /sys /dev /data
-  motoko linux doctor   自检 Linux 用户态完整性
-  motoko linux init     初始化标准 Linux 目录和 /etc/motoko/linux.conf
-  motoko linux mounts   查看环境挂载关系
-  motoko linux kernel   查看 uname 与 /proc/version
-说明：这是 Linux 用户态虚拟环境（proot 独立 rootfs + 共享 Android 内核），
-      不是 Android 虚拟环境，不是多空间，不是虚拟机，不复制 AndVM。
-HELP
-      ;;
-    *) bad "未知 linux 子命令：$sub"; return 1 ;;
-  esac
-}
 
 cmd_help() {
   local topic="${1:-}"
@@ -1114,12 +964,25 @@ case "${1:-help}" in
     bad "motoko-pkg 缺失（.mpk 打包只有墨语言这一份实现）" ;;
   mo2x) shift; exec /usr/lib/motoko/bin/mo2x "$@" ;;
   mux) shift; exec /usr/lib/motoko/bin/mux "$@" ;;
-  data) shift; cmd_data "$@" ;;
-  linux) shift; cmd_linux "$@" ;;
+  data)
+    shift
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo data "$@"; fi
+    bad "motoko-mo 缺失（/data 编排只有墨语言这一份实现）" ;;
+  linux)
+    shift
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo linux "$@"; fi
+    bad "motoko-mo 缺失（linux 编排只有墨语言这一份实现）" ;;
+
   selinux) shift; cmd_selinux "$@" ;;
   compat) shift; cmd_compat "$@" ;;
-  kernel) shift; cmd_kernel "$@" ;;
-  run) shift; cmd_kernel run "$@" ;;
+  kernel)
+    shift
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo kernel "$@"; fi
+    bad "motoko-mo 缺失（MoKernel 编排只有墨语言这一份实现）" ;;
+  run)
+    shift
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo kernel run "$@"; fi
+    bad "motoko-mo 缺失" ;;
   init) shift; cmd_init "$@" ;;
   boot)
     shift
