@@ -1,0 +1,18 @@
+{
+  "name": "Motoko LTS",
+  "version": "1.0",
+  "rootfs": "5.26",
+  "app": "5.1.7",
+  "base": "Motoko Bootstrap 1.0（自组装，非发行版替换）",
+  "format": "proot rootfs tar.xz（Android 应用内直接运行，无需 root）",
+  "built_at": "2026-12-03T16:22:15Z",
+  "note": "doctor 与 init deps 迁入墨语言；bash 前端对应实现删除（单一实现）；mo2x 修控制字符转义",
+  "artifacts": [
+    {
+      "arch": "aarch64",
+      "file": "motoko-lts-5.26-arm64.tar.xz",
+      "bytes": 17312940,
+      "sha256": "9ed99fcb6cffea1e8e72f0efa71a643c189d9a203831c52409ae0d4ef8353eee"
+    }
+  ]
+}

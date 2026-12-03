@@ -75,13 +75,14 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | 多路复用器（窗口/分屏/布局/缩放/改名/持久化 state） | mo | `/usr/lib/motoko/bin/mux` | 已完成（v31） |
 | shell 主体 | mo | `msh`（msh-mo） | 已完成 |
 | `motoko pkg` / `.mpk` 打包 | mo | `motoko-pkg` | 已完成 |
-| `motoko` 入口 shim | bash | `/usr/bin/motoko` | **兼容层**：`info`/`init *`/`boot` 直接 `exec` 到 mo；`pkg`/`linux`/`compat`/`doctor` 仍是 bash 实现 |
-| `motoko doctor` / `init deps` | bash | 同上 | 未迁 |
+| `motoko` 入口 shim | bash | `/usr/bin/motoko` | **兼容层**：`info`/`init *`/`boot` 直接 `exec` 到 mo；`pkg`/`linux`/`compat` 仍是 bash 实现 |
+| `motoko doctor`（14 项自检） | mo | `motoko-mo` | 已完成 |
+| `motoko init deps`（依赖表 + 拓扑） | mo | `motoko-mo` | 已完成 |
 
 原则：**能迁的迁，不迁的不假装**。bash 脚本只保留尚未迁移的运维子命令，且一旦对应 mo 实现就位就改成 `exec` 转发，避免两份逻辑各自漂移（`init` 已按此处理）。新写功能一律进 `motoko-mo`。
 
 ## 8. 下一步
 
-1. `motoko doctor`、`init deps` 迁 mo。
+1. `pkg` 分发迁移（唯一剩下的重业务）。
 2. 入口 shim 收敛：`pkg` 之外的分发也能全部落到 `motoko-mo`，bash 降为纯兼容层。
 3. arm64 真机上补测 mo 控制面的 `/proc/<pid>` 存活判断（proot 无 PID namespace，构建机只能验逻辑）。
