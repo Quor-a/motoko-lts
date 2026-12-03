@@ -970,6 +970,7 @@ Motoko LTS 完整命令查询
   motoko init enable <名> <规格>      写 /etc/motoko/services.d/<名>.conf
   motoko init disable <名>            删该文件
   motoko init list                    列出 services.d 里启用的服务
+  motoko init deps                    打印服务依赖（after=）与推导出的启动顺序
   motoko service                      墨语言实现的服务视图（pid/gen/状态/存活）
   motoko shell bash                   进入 bash 兼容模式
   motoko data ...                     用户空间 /data：status|init|path|layout|usage
@@ -1101,6 +1102,69 @@ cmd_init() {
     [ -n "$nm" ] || { bad "用法：motoko init disable <名>"; return 1; }
     rm -f "/etc/motoko/services.d/$nm.conf" 2>/dev/null
     echo "已停用 $nm（若在运行，motoko init reload 后消失）"
+    return 0 ;;
+  deps)
+    # 读主表 + services.d，抽出「程序 basename」与 after= 依赖，给出依赖表与启动顺序
+    local dd=/etc/motoko/services.d
+    local names=() deps=() line base dep f
+    _init_deps_line() {
+      local ln="$1" prog b d
+      [ -n "$ln" ] || return 0
+      case "$ln" in \#*|"") return 0 ;; esac
+      prog="${ln%%|*}"
+      prog="${prog#"${prog%%[![:space:]]*}"}"
+      b="${prog%% *}"; b="${b##*/}"
+      [ -n "$b" ] || return 0
+      d=""
+      case "$ln" in
+        *after=*) d="${ln##*after=}"; d="${d%%|*}"; d="$(printf '%s' "$d" | tr -d ' \t')" ;;
+      esac
+      names+=("$b"); deps+=("$d")
+    }
+    if [ -r "$svcd" ]; then
+      while IFS= read -r line; do _init_deps_line "$line"; done < "$svcd"
+    fi
+    if [ -d "$dd" ]; then
+      for f in "$dd"/*.conf; do
+        [ -f "$f" ] || continue
+        while IFS= read -r line; do _init_deps_line "$line"; done < "$f"
+      done
+    fi
+    if [ "${#names[@]}" -eq 0 ]; then echo "没有服务（$svcd 与 $dd 都为空）"; return 0; fi
+    printf '%-20s %s\n' 服务 依赖
+    local k
+    for k in "${!names[@]}"; do
+      printf '%-20s %s\n' "${names[$k]}" "${deps[$k]:--}"
+    done
+    # 拓扑顺序：每轮挑依赖都已就绪的，无进展则剩下的标为「不可达（依赖缺失或成环）」
+    local done_n=0 done_list=" " order="" prog found i d ok
+    while [ "$done_n" -lt "${#names[@]}" ]; do
+      prog=0
+      for i in "${!names[@]}"; do
+        case "$done_list" in *" ${names[$i]} "*) continue ;; esac
+        ok=1
+        d="${deps[$i]:-}"
+        if [ -n "$d" ]; then
+          local IFS_old="$IFS"; IFS=','
+          for dep in $d; do
+            case "$done_list" in *" $dep "*) ;; *) ok=0 ;; esac
+          done
+          IFS="$IFS_old"
+        fi
+        if [ "$ok" -eq 1 ]; then
+          order="$order ${names[$i]}"
+          done_list="$done_list ${names[$i]} "
+          done_n=$((done_n + 1)); prog=1
+        fi
+      done
+      [ "$prog" -eq 1 ] || break
+    done
+    echo "启动顺序：$(printf '%s' "$order" | sed 's/^ //; s/ / → /g')"
+    local left=()
+    for i in "${!names[@]}"; do
+      case "$done_list" in *" ${names[$i]} "*) ;; *) left+=("${names[$i]}") ;; esac
+    done
+    [ "${#left[@]}" -eq 0 ] || echo "不可达（依赖缺失或成环）：${left[*]}"
     return 0 ;;
   list)
     local dd=/etc/motoko/services.d
