@@ -1,0 +1,18 @@
+{
+  "name": "Motoko LTS",
+  "version": "1.0",
+  "rootfs": "5.9",
+  "app": "5.1.7",
+  "base": "Motoko Bootstrap 1.0（自组装，非发行版替换）",
+  "format": "proot rootfs tar.xz（Android 应用内直接运行，无需 root）",
+  "built_at": "2026-12-03T14:30:38Z",
+  "note": "init 升 v6：PID1 语义（umask 022 / PR_SET_CHILD_SUBREAPER 收养孤儿 / /proc 与 /dev/pts 挂载探测）+ 常驻等待（服务全退不退出，只 STOP 收尾）+ 空表也回收孤儿；x86 与 qemu-arm64 双验",
+  "artifacts": [
+    {
+      "arch": "aarch64",
+      "file": "motoko-lts-5.9-arm64.tar.xz",
+      "bytes": 17296596,
+      "sha256": "f6f17ce37246af4f6156ee9c52370b9edeb0f21fc94087b4f722bdb32038fc2e"
+    }
+  ]
+}
