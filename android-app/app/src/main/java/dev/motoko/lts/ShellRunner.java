@@ -36,11 +36,16 @@ public final class ShellRunner {
      * envelope, so the terminal runs bash inside the same proot rootfs. msh
      * stays the system's own shell and is still reachable by typing `msh`.
      */
+    /**
+     * 终端默认走 /usr/bin/msh —— 墨语言原生 shell（ELF 本体，不是 bash 包装）。
+     * 它已经能承整套信封：-lc、$?、$PWD、export -p、declare -f、多行、glob、
+     * /proc/self/environ 继承。bash 只在 msh 缺失时兜底（--bash 或旧镜像）。
+     */
     private String shellEntry() {
-        File bash = new File(bs.rootfs, "bin/bash");
-        if (bash.isFile() && bash.length() > 0) return "/bin/bash";
         File msh = new File(bs.rootfs, "usr/bin/msh");
         if (msh.isFile() && msh.length() > 0) return "/usr/bin/msh";
+        File bash = new File(bs.rootfs, "bin/bash");
+        if (bash.isFile() && bash.length() > 0) return "/bin/bash";
         return "/bin/sh";
     }
 

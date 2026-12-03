@@ -64,7 +64,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 
 ## 7. 墨语言化进度（谁真的是 mo 写的）
 
-发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.33）：
+发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.36）：
 
 | 组件 | 实现 | 产物 | 状态 |
 |---|---|---|---|
@@ -86,7 +86,8 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | `motoko kernel`（status/run/test，execve mmk） | mo | `motoko-mo` | 已完成 |
 | `motoko data`（status/init/path/layout/usage，du/df 自算） | mo | `motoko-mo` | 已完成 |
 
-已知边界（不假装）：Android 终端的命令信封（`-lc` + `$?` + `$PWD` + `export -p` + `declare -f`）仍是 bash 协议，所以 `ShellRunner` 用 bash 执行单条命令；`msh` 是系统自有 shell，可手动进入。要让终端也走 `msh`，得先在 msh 里实现这套信封。
+终端信封已由 msh 承载（rootfs 5.36 / APK 5.5.49）：`-lc` 多行脚本、`$?`/`$VAR` 展开、`export`/`export -p`（`declare -x K="V"`）、`declare -x`/`declare -f`、`NAME=VALUE` 赋值、`cd` 回写 `PWD`、`/proc/self/environ` 整块继承、glob 支持目录前缀并在 builtin 之前展开。`ShellRunner.shellEntry()` 现已优先 `/usr/bin/msh`，bash 只在 msh 缺失时兜底。
+踩到的坑（都在环上验证过）：`str.mo` 里 `substr()` 的堆指针与 `strcat_i64()` 的 `[24]` 局部队列同名，mo2x 按变量名记维度 → 长度 ≥24 的字符串一律 `OOB` 退出（改名 `nbuf` 解决）；mo2x 的 `print/eprint` 用 stdio 且不 flush，管道下 `echo A; printf B` 输出成 `B A`（已全部 `fflush`）；`SH_ENV` 64 槽在继承父进程 environ 后装满，`HOME/PATH/SHELL` 全被丢弃（扩到 512）；glob 只 `dir_open(".")` 且排在 builtin 之后，`echo /tmp/*.log` 永远字面。
 
 原则：**能迁的迁，不迁的不假装**。bash 脚本只保留尚未迁移的运维子命令，且一旦对应 mo 实现就位就改成 `exec` 转发，避免两份逻辑各自漂移（`init` 已按此处理）。新写功能一律进 `motoko-mo`。
 
@@ -95,4 +96,5 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 1. ~~`selinux` 兼容入口迁 mo~~ —— 已完成，`msp-lib.sh` 已删除，bash 只剩转发 shim。
 2. zstd 载荷：当前明确拒绝（报错提示先 `zstd -dc`），是否引入 zstd 解码器待定。
 3. arm64 真机上补测 mo 控制面与 `motoko-compat`（xzdec 交叉编译已过，真机未跑）。
-4. `gunzip_file` 4MB 输出上限 —— 大 deb/apk 载荷会明确失败，是否需要堆分配扩容待定。
+4. msh 无 `printf`/`test`/`case` 内建，靠外部命令；`for/case` 仍是 bash 域。
+5. `gunzip_file` 4MB 输出上限 —— 大 deb/apk 载荷会明确失败，是否需要堆分配扩容待定。
