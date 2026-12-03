@@ -1,0 +1,18 @@
+{
+  "name": "Motoko LTS",
+  "version": "1.0",
+  "rootfs": "5.11",
+  "app": "5.1.7",
+  "base": "Motoko Bootstrap 1.0（自组装，非发行版替换）",
+  "format": "proot rootfs tar.xz（Android 应用内直接运行，无需 root）",
+  "built_at": "2026-12-03T14:37:12Z",
+  "note": "mux v27：swap-pane 交换 pane 全量状态（网格/历史/备用屏/PTY）+ send-keys 与 capture-pane 支持 sess:W.P 定向；moinit 仍为 v6",
+  "artifacts": [
+    {
+      "arch": "aarch64",
+      "file": "motoko-lts-5.11-arm64.tar.xz",
+      "bytes": 17297712,
+      "sha256": "8f7c89ea261064f6a666b6867429e4c2aa0367debe4710862cfd7f213cbcae4d"
+    }
+  ]
+}
