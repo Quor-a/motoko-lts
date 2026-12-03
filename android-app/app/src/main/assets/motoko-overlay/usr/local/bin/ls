@@ -1,28 +1,43 @@
-#!/bin/bash
-. "${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
-has_z=0; all=""; directory=0; long=0; paths=()
+#!/bin/sh
+# ls -Z 的上下文列由 motoko-mo selinux context 提供；其余参数原样交给 /bin/ls
+MQ=/usr/lib/motoko/bin/motoko-mo
+has_z=0; all=""; directory=0; long=0
 for a in "$@"; do
   case "$a" in
     --context) has_z=1 ;;
-    -*)
-      case "$a" in *Z*) has_z=1 ;; esac
-      case "$a" in *a*) all=1 ;; esac
-      case "$a" in *d*) directory=1 ;; esac
-      case "$a" in *l*) long=1 ;; esac
-      ;;
-    *) paths+=("$a") ;;
+    -*) case "$a" in *Z*) has_z=1 ;; esac
+        case "$a" in *a*) all=1 ;; esac
+        case "$a" in *d*) directory=1 ;; esac
+        case "$a" in *l*) long=1 ;; esac ;;
   esac
 done
-if [ "$has_z" = "0" ]; then exec /bin/ls "$@"; fi
-[ ${#paths[@]} -gt 0 ] || paths=(".")
-for p in "${paths[@]}"; do
+[ "$has_z" = "1" ] || exec /bin/ls "$@"
+opts=""; paths=""
+for a in "$@"; do
+  case "$a" in
+    -*) opts="$opts $a" ;;
+    *) paths="$paths $a" ;;
+  esac
+done
+[ -n "$paths" ] || paths=" ."
+for p in $paths; do
   if [ -d "$p" ] && [ "$directory" = "0" ]; then
     if [ "$long" = "1" ]; then
-      while IFS= read -r line; do printf '%-32s %s\n' "$(msp_context "$p")" "$line"; done < <(/bin/ls -l "$p")
+      /bin/ls -l "$p" | while IFS= read -r line; do
+        printf '%-32s %s\n' "$("$MQ" selinux context "$p")" "$line"
+      done
     else
-      while IFS= read -r name; do printf '%-32s %s\n' "$(msp_context "$p/$name")" "$name"; done < <(/bin/ls -1 "$p" ${all:+ -A})
+      if [ "$all" = "1" ]; then
+        /bin/ls -1 -A "$p" | while IFS= read -r name; do
+          printf '%-32s %s\n' "$("$MQ" selinux context "$p/$name")" "$name"
+        done
+      else
+        /bin/ls -1 "$p" | while IFS= read -r name; do
+          printf '%-32s %s\n' "$("$MQ" selinux context "$p/$name")" "$name"
+        done
+      fi
     fi
   else
-    printf '%-32s %s\n' "$(msp_context "$p")" "$p"
+    printf '%-32s %s\n' "$("$MQ" selinux context "$p")" "$p"
   fi
 done

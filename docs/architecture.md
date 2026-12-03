@@ -64,7 +64,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 
 ## 7. 墨语言化进度（谁真的是 mo 写的）
 
-发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.29）：
+发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.30）：
 
 | 组件 | 实现 | 产物 | 状态 |
 |---|---|---|---|
@@ -76,7 +76,9 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | shell 主体 | mo | `msh`（msh-mo） | 已完成 |
 | `motoko pkg` 全部子命令（含 repo/status/build/update，tar+gzip 真打包） | mo | `motoko-pkg` | 已完成 |
 | `motoko compat`（status/deb/apk/glibc/path，ar+tar+tar.gz+tar.xz 解包） | mo | `motoko-compat` | 已完成（含 xz 载荷） |
-| `motoko` 入口 shim | bash | `/usr/bin/motoko` | **兼容层**：`info`/`init`/`boot`/`doctor`/`pkg`/`build`/`compat` 全部 `exec` 到 mo；只剩 `selinux` 兼容入口还在 bash |
+| SELinux 兼容层（MSP：模式/上下文/labels/审批与审计/策略） | mo | `motoko-mo selinux` | 已完成（12 个子命令） |
+| `motoko` 入口 shim | bash | `/usr/bin/motoko` | **纯转发层**（610 行）：`info`/`version`/`init`/`boot`/`compat`/`selinux` 全部 `exec` 到 mo，只剩帮助文本与 shell 启动 |
+| `/usr/local/bin` 标准命令名（chcon/restorecon/matchpathcon/runcon/getenforce/setenforce/sestatus/selinuxenabled/ls -Z） | mo | shim `exec motoko-mo selinux` | 已完成；`msp-lib.sh` 已删除 |
 | `motoko doctor`（14 项自检） | mo | `motoko-mo` | 已完成 |
 | `motoko init deps`（依赖表 + 拓扑） | mo | `motoko-mo` | 已完成 |
 | `motoko linux`（status/doctor/init/mounts/kernel，procfs+syscall） | mo | `motoko-mo` | 已完成 |
@@ -87,7 +89,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 
 ## 8. 下一步
 
-1. `selinux` 兼容入口（chcon/restorecon/ls -Z/runcon）迁 mo —— bash 里最后一块功能代码。
+1. ~~`selinux` 兼容入口迁 mo~~ —— 已完成，`msp-lib.sh` 已删除，bash 只剩转发 shim。
 2. zstd 载荷：当前明确拒绝（报错提示先 `zstd -dc`），是否引入 zstd 解码器待定。
 3. arm64 真机上补测 mo 控制面与 `motoko-compat`（xzdec 交叉编译已过，真机未跑）。
 4. `gunzip_file` 4MB 输出上限 —— 大 deb/apk 载荷会明确失败，是否需要堆分配扩容待定。

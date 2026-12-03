@@ -20,8 +20,6 @@ DATA_CONF=/etc/motoko/data.conf
 [ -r "$DATA_CONF" ] && . "$DATA_CONF"
 DATA_ROOT="${MOTOKO_DATA_ROOT:-/data}"
 LINUX_CONF="${MOTOKO_LINUX_CONF:-/etc/motoko/linux.conf}"
-MSP_LIB="${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
-[ -r "$MSP_LIB" ] && . "$MSP_LIB"
 
 c_bold=$'\033[1m'; c_dim=$'\033[2m'; c_grn=$'\033[32m'; c_red=$'\033[31m'; c_yel=$'\033[33m'; c_off=$'\033[0m'
 [ -t 1 ] || { c_bold=; c_dim=; c_grn=; c_red=; c_yel=; c_off=; }
@@ -53,7 +51,7 @@ cmd_info() {
   echo "  存储       : $(df -h / 2>/dev/null | awk 'NR==2{print $3"/"$2" ("$5")"}')"
   echo "  用户 /data : $([ -d "$DATA_ROOT" ] && echo "$DATA_ROOT（独立于 rootfs）" || echo 未挂载)"
   echo "  Linux 环境 : 用户空间本身（/proc /sys /dev 共享内核，rootfs 独立）"
-  echo "  SELinux    : $(msp_mode 2>/dev/null || echo 未启用)（Motoko 用户空间策略，不是 Android 系统 SELinux）"
+  echo "  SELinux    : $(/usr/lib/motoko/bin/motoko-mo selinux getenforce 2>/dev/null || echo 未启用)（Motoko 用户空间策略，不是 Android 系统 SELinux）"
 }
 
 cmd_version() {
@@ -86,85 +84,6 @@ deb_find_bin() {
   return 1
 }
 
-cmd_selinux() {
-  local sub="${1:-status}"; shift || true
-  case "$sub" in
-    status)
-      echo "${c_bold}Motoko SELinux${c_off}（用户空间兼容策略）"
-      echo "  启用     : $(msp_enabled && echo 是 || echo 否)"
-      echo "  当前模式 : $(msp_mode)"
-      echo "  配置模式 : $(msp_config_value SELINUX 2>/dev/null || echo permissive)"
-      echo "  策略名   : $(msp_config_value SELINUXTYPE 2>/dev/null || echo motoko)"
-      echo "  策略库   : /etc/selinux/motoko（contexts + rules）"
-      echo "  运行状态 : $MSP_SECURITY_ROOT"
-      echo "  标签库   : $MSP_LABELS"
-      echo "  审计日志 : $MSP_AUDIT"
-      echo "  边界     : 兼容 SELinux 工具面/策略面，不接管 Android 内核 LSM" ;;
-    getenforce) msp_enabled && msp_mode || echo Disabled ;;
-    setenforce)
-      [ $# -eq 1 ] || { echo "用法：motoko selinux setenforce 0|1|Enforcing|Permissive"; return 2; }
-      msp_set_mode "$1" >/dev/null; ok "SELinux 当前模式：$(msp_mode)" ;;
-    mode)
-      [ $# -eq 1 ] || { echo "用法：motoko selinux mode permissive|enforcing"; return 2; }
-      local v="${1,,}" line
-      case "$v" in permissive|enforcing) ;; *) bad "模式只能是 permissive 或 enforcing"; return 2 ;; esac
-      if [ -r "$MSP_CONFIG" ]; then
-        line=$(grep -n '^SELINUX=' "$MSP_CONFIG" | head -1 | cut -d: -f1)
-        if [ -n "$line" ]; then
-          awk -v n="$line" -v v="SELINUX=$v" 'NR==n{print v; next}1' "$MSP_CONFIG" > "$MSP_CONFIG.tmp" && mv -f "$MSP_CONFIG.tmp" "$MSP_CONFIG"
-        else
-          printf 'SELINUX=%s\n' "$v" >> "$MSP_CONFIG"
-        fi
-      fi
-      msp_set_mode "$([ "$v" = enforcing ] && echo 1 || echo 0)" >/dev/null
-      ok "SELinux 配置模式：$v" ;;
-    context) [ $# -ge 1 ] || set -- /; msp_context "$1" ;;
-    label)
-      [ $# -ge 1 ] || { echo "用法：motoko selinux label <路径> [上下文]"; return 2; }
-      if [ $# -ge 2 ]; then msp_set_label "$1" "$2" && ok "已标记 $1 -> $2"; else msp_context "$1"; fi ;;
-    restorecon|relabel)
-      local p="${1:-/data}" rc=0
-      if command -v restorecon >/dev/null 2>&1; then restorecon -R -v "$p"; else
-        while IFS= read -r -d '' f; do msp_set_label "$f" "$(msp_default_context "$(msp_canon "$f")")" || rc=1; done < <(find "$p" -print0)
-      fi
-      return $rc ;;
-    check)
-      [ $# -ge 2 ] || { echo "用法：motoko selinux check <路径> <read|write|exec> [domain]"; return 2; }
-      local p="$1" perm="$2" domain="${3:-motoko}" ctx type allowed
-      ctx=$(msp_context "$p"); type=$(msp_type_of "$ctx")
-      if msp_check "$p" "$perm" "$domain"; then
-        echo "allow  $domain  $type  $perm  $p  ($(msp_mode))"; return 0
-      else
-        echo "deny   $domain  $type  $perm  $p  ($(msp_mode))"; return 1
-      fi ;;
-    policy)
-      echo "# domain<TAB>type<TAB>perms"
-      cat "$MSP_RULES" 2>/dev/null ;;
-    audit)
-      local n="${1:-20}"; tail -n "$n" "$MSP_AUDIT" 2>/dev/null || true ;;
-    domains)
-      awk -F'\t' '!/^#/ && NF>=3 {print $1}' "$MSP_RULES" 2>/dev/null | sort -u ;;
-    help|"")
-      cat <<'HELP'
-motoko selinux — Motoko 用户空间 SELinux 兼容层
-  status                   查看模式、策略、标签库、审计
-  getenforce               输出 Enforcing / Permissive
-  setenforce 0|1           切换当前模式
-  mode permissive|enforcing 写入 /etc/selinux/config 并切换
-  context <路径>           查看路径上下文
-  label <路径> [上下文]    设置/查询虚拟文件标签
-  restorecon [路径]        按 file_contexts 重建标签
-  check <路径> <权限> [域] 策略检查（read/write/exec）
-  policy                   列出 allow 规则
-  audit [N]                最近 N 条审计
-说明：标签保存在 /data/motoko/security/labels.tsv；不写 Android 系统的 SELinux，
-      也不接管 Android 内核 LSM。标准命令 getenforce/setenforce/sestatus/
-      chcon/restorecon/ls -Z/id -Z/runcon 也由 /usr/local/bin 提供兼容入口。
-HELP
-      ;;
-    *) bad "未知 selinux 子命令：$sub（motoko selinux help）"; return 1 ;;
-  esac
-}
 
 ensure_mo_exec() {
   local p
@@ -658,7 +577,12 @@ case "${1:-help}" in
     if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo linux "$@"; fi
     bad "motoko-mo 缺失（linux 编排只有墨语言这一份实现）" ;;
 
-  selinux) shift; cmd_selinux "$@" ;;
+  selinux)
+    # selinux 兼容层已整体迁墨语言：只转发
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then
+      exec /usr/lib/motoko/bin/motoko-mo selinux "$@"
+    fi
+    bad "motoko-mo 缺失"; return 1 ;;
   compat) shift; cmd_compat "$@" ;;
   kernel)
     shift

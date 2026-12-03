@@ -1,3 +1,2 @@
-#!/bin/bash
-. "${MOTOKO_MSP_LIB:-/usr/lib/motoko/security/msp-lib.sh}"
-msp_enabled
+#!/bin/sh
+exec /usr/lib/motoko/bin/motoko-mo selinux selinuxenabled "$@"
