@@ -967,6 +967,9 @@ Motoko LTS 完整命令查询
   motoko init status                  服务表 + pid/gen/状态 + 存活
   motoko init reload                  冷重载：全停 → 重读表 → 全起
   motoko init stop                    优雅停止（SIGTERM 各服务，2s 后 SIGKILL）
+  motoko init enable <名> <规格>      写 /etc/motoko/services.d/<名>.conf
+  motoko init disable <名>            删该文件
+  motoko init list                    列出 services.d 里启用的服务
   motoko service                      墨语言实现的服务视图（pid/gen/状态/存活）
   motoko shell bash                   进入 bash 兼容模式
   motoko data ...                     用户空间 /data：status|init|path|layout|usage
@@ -1082,6 +1085,36 @@ cmd_init() {
     [ -r "$svc" ] || warn "服务表不存在：$svc（init 将空闲待命）"
     echo "${c_bold}Motoko init${c_off}（前台）  服务表: $svc"
     exec "$bin" "$svc" ;;
+  enable)
+    local nm="${2:-}"
+    local spec="${3:-}"
+    [ -n "$nm" ] || { bad "用法：motoko init enable <名> \"命令 | 策略 | 延迟\""; return 1; }
+    [ -n "$spec" ] || { bad "缺少服务规格，例：motoko init enable mux \"/usr/bin/mux serve | always | 1000\""; return 1; }
+    local dd=/etc/motoko/services.d
+    mkdir -p "$dd" 2>/dev/null || { bad "无法创建 $dd（需要 root）"; return 1; }
+    printf '%s\n' "$spec" > "$dd/$nm.conf" 2>/dev/null || { bad "写入失败：$dd/$nm.conf"; return 1; }
+    echo "已启用 $nm：$dd/$nm.conf"
+    echo "  生效：motoko init reload"
+    return 0 ;;
+  disable)
+    local nm="${2:-}"
+    [ -n "$nm" ] || { bad "用法：motoko init disable <名>"; return 1; }
+    rm -f "/etc/motoko/services.d/$nm.conf" 2>/dev/null
+    echo "已停用 $nm（若在运行，motoko init reload 后消失）"
+    return 0 ;;
+  list)
+    local dd=/etc/motoko/services.d
+    if [ ! -d "$dd" ]; then echo "没有启用的服务（$dd 不存在）"; return 0; fi
+    local n c=0
+    for f in "$dd"/*.conf; do
+      [ -f "$f" ] || continue
+      n="${f##*/}"; n="${n%.conf}"
+      printf '  %-18s %s\n' "$n" "$(head -1 "$f")"
+      c=$((c+1))
+    done
+    [ "$c" -gt 0 ] || echo "  目录为空（$dd）"
+    echo "  共 $c 个；主表之外的条目都从这里来，改完 motoko init reload"
+    return 0 ;;
   start|"")
     pf="$(init_pidfile)" && { echo "init 已在运行 pid=$(cat "$pf")"; return 0; }
     [ -x "$bin" ] || { bad "moinit 缺失：$bin"; return 1; }
@@ -1103,7 +1136,7 @@ cmd_init() {
     fi
     return 0 ;;
   *)
-    bad "未知 init 子命令：$sub（可用: start run status reload stop）"
+    bad "未知 init 子命令：$sub（可用: start run status reload stop enable disable list）"
     return 1 ;;
   esac
 }
