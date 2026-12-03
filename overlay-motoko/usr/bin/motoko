@@ -962,8 +962,11 @@ Motoko LTS 完整命令查询
   motoko version                      版本、架构、代号
   motoko doctor                       用户态自检
   motoko shell                        查看默认 shell（msh）
-  motoko init [服务表]                启动 init 层（服务表驱动、崩溃重启、SIGHUP 重载）
-  motoko init status                  查看 init 拉起的服务与存活
+  motoko init start [服务表]          后台启动 init 层（默认 /etc/motoko/services.conf）
+  motoko init run [服务表]            前台运行（当 PID 1 / 调试用）
+  motoko init status                  服务表 + pid/gen/状态 + 存活
+  motoko init reload                  冷重载：全停 → 重读表 → 全起
+  motoko init stop                    优雅停止（SIGTERM 各服务，2s 后 SIGKILL）
   motoko shell bash                   进入 bash 兼容模式
   motoko data ...                     用户空间 /data：status|init|path|layout|usage
   motoko linux ...                    用户空间 Linux 虚拟环境：status|doctor|init|mounts
@@ -1016,13 +1019,33 @@ cmd_shell() {
   echo "  说明       : msh 是 Motoko 的统一入口；bash 是兼容 shell，不是系统本体"
 }
 
+init_pidfile() {
+  local f
+  for f in /var/run/motoko/init.pid /tmp/motoko/init.pid; do
+    [ -r "$f" ] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+init_statefile() {
+  local f
+  for f in /var/run/motoko/sv.tsv /tmp/motoko-sv.tsv; do
+    [ -r "$f" ] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
 cmd_init() {
-  # init 层：服务表驱动的进程监督（moinit，墨语言写）。
-  local sub="${1:-run}"
-  if [ "$sub" = status ]; then
-    local f=/var/run/motoko/sv.tsv
-    [ -r "$f" ] || f=/tmp/motoko-sv.tsv
-    [ -r "$f" ] || { warn "没有状态文件（init 还没跑过）"; return 1; }
+  # init 层（moinit，墨语言写）：服务表驱动的进程监督 + 控制面。
+  local sub="${1:-start}"
+  local bin=/usr/lib/motoko/bin/moinit
+  local svcd=/etc/motoko/services.conf
+  local pf svc ip i
+
+  case "$sub" in
+  status)
+    pf="$(init_statefile)" || { warn "没有状态文件（init 还没跑过）"; return 1; }
+    ip="$(init_pidfile)" && echo "${c_bold}init${c_off} pid=$(cat "$ip") 状态文件: $pf" || echo "${c_bold}init${c_off} 未运行（读到残留状态文件）"
     printf '%-4s %-8s %-4s %-4s %-20s %s\n' 序 PID GEN 状态 命令 存活
     while IFS=$'\t' read -r idx pid gen st cmd; do
       [ -n "${idx:-}" ] || continue
@@ -1031,16 +1054,57 @@ cmd_init() {
         if kill -0 "$pid" 2>/dev/null; then alive=up; else alive=down; fi
       fi
       printf '%-4s %-8s %-4s %-4s %-20s %s\n' "$idx" "$pid" "$gen" "$st" "$cmd" "$alive"
-    done < "$f"
-    echo "${c_dim}状态文件: $f${c_off}"
-    return 0
-  fi
-  local svc="${1:-${MOTOKO_SERVICES:-/etc/motoko/services.conf}}"
-  local bin=/usr/lib/motoko/bin/moinit
-  [ -x "$bin" ] || { bad "moinit 缺失：$bin"; return 1; }
-  [ -r "$svc" ] || warn "服务表不存在：$svc（init 将空闲待命）"
-  echo "${c_bold}Motoko init${c_off}  服务表: $svc"
-  exec "$bin" "$svc"
+    done < "$pf"
+    return 0 ;;
+  reload)
+    pf="$(init_pidfile)" || { warn "init 未运行（找不到 init.pid）"; return 1; }
+    ip="$(cat "$pf")"
+    kill -HUP "$ip" 2>/dev/null || { bad "发送 SIGHUP 失败 (pid $ip)"; return 1; }
+    echo "已向 init(pid $ip) 发送 SIGHUP：全停 → 重读服务表 → 全起"
+    return 0 ;;
+  stop)
+    pf="$(init_pidfile)" || { warn "init 未运行"; return 0; }
+    ip="$(cat "$pf")"
+    kill -TERM "$ip" 2>/dev/null || { bad "发送 SIGTERM 失败 (pid $ip)"; return 1; }
+    i=0
+    while [ "$i" -lt 50 ]; do
+      kill -0 "$ip" 2>/dev/null || break
+      sleep 0.1; i=$((i+1))
+    done
+    if kill -0 "$ip" 2>/dev/null; then bad "init 未在 5 秒内退出 (pid $ip)"; return 1; fi
+    echo "init 已停止"
+    return 0 ;;
+  run)
+    [ -x "$bin" ] || { bad "moinit 缺失：$bin"; return 1; }
+    shift 2>/dev/null || true
+    svc="${1:-$svcd}"
+    [ -r "$svc" ] || warn "服务表不存在：$svc（init 将空闲待命）"
+    echo "${c_bold}Motoko init${c_off}（前台）  服务表: $svc"
+    exec "$bin" "$svc" ;;
+  start|"")
+    pf="$(init_pidfile)" && { echo "init 已在运行 pid=$(cat "$pf")"; return 0; }
+    [ -x "$bin" ] || { bad "moinit 缺失：$bin"; return 1; }
+    shift 2>/dev/null || true
+    svc="${1:-$svcd}"
+    [ -r "$svc" ] || warn "服务表不存在：$svc（init 将空闲待命）"
+    "$bin" --daemon "$svc" || { bad "init 启动失败"; return 1; }
+    i=0
+    while [ "$i" -lt 30 ]; do
+      pf="$(init_pidfile)" && break
+      sleep 0.1; i=$((i+1))
+    done
+    if pf="$(init_pidfile)"; then
+      echo "init 已启动 pid=$(cat "$pf")  服务表=$svc"
+      echo "  status / reload / stop 分别查看、热重载、优雅停止"
+    else
+      bad "init 未能写出 init.pid（详见 /var/run/motoko/init.log 或 /tmp/motoko/init.log）"
+      return 1
+    fi
+    return 0 ;;
+  *)
+    bad "未知 init 子命令：$sub（可用: start run status reload stop）"
+    return 1 ;;
+  esac
 }
 
 cmd_doctor() {
