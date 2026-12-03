@@ -12,7 +12,7 @@ CODENAME="${MOTOKO_CODENAME:-aurora}"
 BASE="${MOTOKO_BASE_NAME:-Motoko Bootstrap} ${MOTOKO_BASE_VERSION:-1.0}"
 ARCH="$(uname -m)"
 REPO="${MOTOKO_REPO:-/usr/lib/motoko/repo}"
-DB=/var/lib/motoko/native.tsv
+DB="${MOTOKO_DB:-/var/lib/motoko/native.tsv}"
 COMPAT=/opt/compat
 export TMPDIR="${TMPDIR:-/tmp}"
 [ -d "$TMPDIR" ] || export TMPDIR=/tmp
@@ -33,6 +33,11 @@ mkdir -p "$REPO" "$(dirname "$DB")" "$COMPAT" 2>/dev/null || true
 [ -f "$DB" ] || : > "$DB" 2>/dev/null || true
 
 cmd_info() {
+  # 发行版本体开始迁到墨语言：info 由 /usr/lib/motoko/bin/motoko-mo 直接实现，
+  # 这段 bash 只作兜底（二进制缺失时仍能出结果，但不再假装两者等价）。
+  if [ -x /usr/lib/motoko/bin/motoko-mo ]; then
+    exec /usr/lib/motoko/bin/motoko-mo info
+  fi
   mkdir -p "$COMPAT/deb/root" "$COMPAT/apk/root" 2>/dev/null || true
   echo "${c_bold}$NAME $VERSION${c_off}  ($CODENAME, lts)"
   echo "  系统本体   : $BASE"
@@ -51,7 +56,22 @@ cmd_info() {
   echo "  SELinux    : $(msp_mode 2>/dev/null || echo 未启用)（Motoko 用户空间策略，不是 Android 系统 SELinux）"
 }
 
-cmd_version() { echo "$NAME $VERSION ($ARCH, $CODENAME)"; }
+cmd_version() {
+  echo "$NAME $VERSION ($ARCH, $CODENAME)"
+  # rootfs 实际打包版本（由 build/pack-rootfs.sh 写入 /etc/motoko-version）
+  if [ -r /etc/motoko-version ]; then
+    local rfv bt
+    rfv="$(sed -n 's/^ROOTFS_VERSION=//p' /etc/motoko-version)"
+    bt="$(sed -n 's/^BUILT_AT=//p' /etc/motoko-version)"
+    if [ -n "$rfv" ]; then
+      echo "rootfs 版本: $rfv${bt:+  构建: $bt}"
+    else
+      echo "rootfs 版本: 未标注"
+    fi
+  else
+    echo "rootfs 版本: 未标注（旧镜像或非打包运行）"
+  fi
+}
 
 glibc_arch() {
   case "$ARCH" in
@@ -350,14 +370,70 @@ pkg_remove() {
   ok "已移除 $name"
 }
 
+ensure_mo_exec() {
+  local p
+  for p in /usr/lib/motoko/bin/motoko-pkg /usr/lib/motoko/bin/motoko-mo /usr/lib/motoko/bin/msh-mo /usr/lib/motoko/bin/mouser /usr/lib/motoko/bin/mo2x /usr/lib/motoko/bin/mux; do
+    [ -f "$p" ] || continue
+    [ -x "$p" ] || chmod 755 "$p" 2>/dev/null || true
+  done
+}
+
+ensure_tmux_entry() {
+  local src=/usr/lib/motoko/bin/tmux-entry
+  local w=/usr/local/bin/tmux
+  if [ -s "$src" ]; then
+    if [ ! -f "$w" ] || [ "$(wc -c < "$w" 2>/dev/null | tr -d ' ')" != "$(wc -c < "$src" | tr -d ' ')" ]; then
+      { cp -f "$src" "$w"; } 2>/dev/null && chmod 755 "$w" 2>/dev/null || true
+    fi
+  fi
+  local u=/usr/bin/tmux
+  if [ ! -f "$u" ] || ! grep -q 'exec /usr/local/bin/tmux' "$u" 2>/dev/null; then
+    { printf '#!/bin/sh\nexec /usr/local/bin/tmux "$@"\n' > "$u"; } 2>/dev/null && chmod 755 "$u" 2>/dev/null || true
+  fi
+}
+
+cmd_build() {
+  local src="${1:-}" out="${2:-}"
+  [ -n "$src" ] || { echo "用法：motoko build <源.mo> <输出>"; return 1; }
+  [ -n "$out" ] || out="${src%.mo}"
+  local mx=/usr/lib/motoko/bin/mo2x
+  [ -x "$mx" ] || { bad "缺少 mo2x（墨语言 C 后端）"; return 1; }
+  local tc="/tmp/motoko-build-$$.c"
+  "$mx" "$src" c > "$tc" || { bad "mo2x 失败"; return 1; }
+  local cc=""
+  command -v cc >/dev/null 2>&1 && cc=cc
+  [ -n "$cc" ] || { command -v gcc >/dev/null 2>&1 && cc=gcc; }
+  if [ -n "$cc" ]; then
+    "$cc" -O2 -Wno-int-conversion -Wno-incompatible-pointer-types -o "$out" "$tc" || { rm -f "$tc"; bad "编译失败"; return 1; }
+    rm -f "$tc"; ok "已生成 $out"
+  else
+    bad "没有 C 编译器（cc/gcc）；可直接用 motoko-mo $src $out 编原生二进制，或把 C 源 $tc 移走交叉编译"
+    return 1
+  fi
+}
+
 cmd_pkg() {
   local sub="${1:-help}"; shift || true
   case "$sub" in
     update|reindex) pkg_index ;;
     search)
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] && [ -n "${1:-}" ]; then
+        /usr/lib/motoko/bin/motoko-pkg search "$1"; return $?
+      fi
       [ -f "$REPO/index.tsv" ] || pkg_index >/dev/null
       local q="${1:-}"; [ -n "$q" ] || { echo "用法：motoko pkg search <关键词>"; return 1; }
-      awk -F'\t' -v q="$q" 'tolower($1" "$4) ~ tolower(q) {printf "%-22s %-10s %s\n",$1,$2,$4}' "$REPO/index.tsv" ;;
+      local hits=0 nm2 vr ds
+      while IFS='	' read -r nm2 vr _a2 ds _f2; do
+        [ -n "$nm2" ] || continue
+        printf '%s %s\n' "$nm2" "$ds" | grep -qi "$q" || continue
+        if grep -q "^$nm2	" "$DB" 2>/dev/null; then
+          printf '%-22s %-10s %-8s %s\n' "$nm2" "$vr" "[已装]" "$ds"
+        else
+          printf '%-22s %-10s %-8s %s\n' "$nm2" "$vr" "" "$ds"
+        fi
+        hits=$((hits+1))
+      done < "$REPO/index.tsv"
+      [ "$hits" -gt 0 ] || echo "（没有匹配的原生包；仓库共 $(wc -l < "$REPO/index.tsv" | tr -d ' ') 个，motoko pkg repo 可列全部）" ;;
     info)
       local row; row=$(pkg_find "${1:-}") || { bad "原生仓库没有 ${1:-}"; return 1; }
       printf '%s\n' "$row" | awk -F'\t' '{printf "名称: %s\n版本: %s\n架构: %s\n说明: %s\n文件: %s\n",$1,$2,$3,$4,$5}' ;;
@@ -368,15 +444,28 @@ cmd_pkg() {
         case "$spec" in
           *.deb) motoko_compat_deb_install "$spec" || rc=1 ;;
           *.apk) motoko_compat_apk_install "$spec" || rc=1 ;;
-          *) pkg_install_native "$spec"; rc=$?; [ $rc -eq 2 ] && { bad "没有原生包：$spec（deb/apk 请用 motoko pkg deb/apk 或文件路径）"; rc=1; } ;;
+          *) if [ -x /usr/lib/motoko/bin/motoko-pkg ]; then
+               /usr/lib/motoko/bin/motoko-pkg install "$spec"; rc=$?
+             else
+               pkg_install_native "$spec"; rc=$?
+             fi
+             [ $rc -eq 2 ] && { bad "没有原生包：$spec（deb/apk 请用 motoko pkg deb/apk 或文件路径）"; rc=1; } ;;
         esac
       done
       return $rc ;;
     deb) shift; cmd_compat deb "$@" ;;
     apk) shift; cmd_compat apk "$@" ;;
-    remove|uninstall|del) pkg_remove "${1:-}" ;;
+    remove|uninstall|del)
+      if [ -x /usr/lib/motoko/bin/motoko-pkg ]; then
+        /usr/lib/motoko/bin/motoko-pkg remove "${1:-}"
+      else
+        pkg_remove "${1:-}"
+      fi ;;
     list|installed)
-      if [ -s "$DB" ]; then awk -F'\t' '{printf "%-22s %-10s\n",$1,$2}' "$DB"; else echo "（没有安装原生包）"; fi ;;
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then
+        /usr/lib/motoko/bin/motoko-pkg list
+      elif [ -s "$DB" ]; then awk -F'\t' '{n=split($3,a,"|"); printf "%-22s %-10s %d 个文件\n",$1,$2,n}' "$DB"
+      else echo "（没有安装原生包）"; fi ;;
     status)
       echo "${c_bold}Motoko 包管理${c_off}"
       echo "  引擎     : motoko pkg（原生 .mpk，自有安装数据库）"
@@ -393,7 +482,31 @@ cmd_pkg() {
       local out="$REPO/${mname:-pkg}-${mver:-0}.mpk"
       ( cd "$dir" && tar -czf "$out" manifest payload post-install 2>/dev/null || tar -czf "$out" manifest payload )
       ok "已生成 $out"; pkg_index ;;
-    repo) echo "$REPO" ;;
+    repo|all)
+      [ -f "$REPO/index.tsv" ] || pkg_index >/dev/null
+      awk -F'\t' '{printf "%-22s %-10s %-6s %s\n",$1,$2,$3,$4}' "$REPO/index.tsv" ;;
+    files)
+      local nm7="${1:-}"; [ -n "$nm7" ] || { echo "用法：motoko pkg files <包>"; return 1; }
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then /usr/lib/motoko/bin/motoko-pkg files "$nm7"; return $?; fi
+      local row7; row7=$(awk -F'\t' -v n="$nm7" '$1==n {print; exit}' "$DB")
+      [ -n "$row7" ] || { bad "未安装：$nm7"; return 1; }
+      printf '%s' "$row7" | cut -f3 | tr '|' '\n' | sed '/^$/d' ;;
+    owner|which)
+      local pt="${1:-}"; [ -n "$pt" ] || { echo "用法：motoko pkg owner <路径>"; return 1; }
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then /usr/lib/motoko/bin/motoko-pkg owner "$pt"; return $?; fi
+      pt="${pt#/}"
+      awk -F'\t' -v p="$pt" '{n=split($3,a,"|"); for(i=1;i<=n;i++) if(a[i]==p) print $1" "$2}' "$DB" ;;
+    verify)
+      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then /usr/lib/motoko/bin/motoko-pkg verify; return $?; fi
+      local miss=0 tot=0 nm8 f8
+      while IFS='	' read -r nm8 _v8 fs8; do
+        [ -n "$nm8" ] || continue
+        for f8 in $(printf '%s' "$fs8" | tr '|' ' '); do
+          tot=$((tot+1)); [ -e "/$f8" ] || { echo "缺失: /$f8 ($nm8)"; miss=$((miss+1)); }
+        done
+      done < "$DB"
+      if [ "$tot" -eq 0 ]; then echo "（没有已安装的原生包）"; else echo "校验完成：$tot 个文件，缺失 $miss 个"; fi ;;
+    repo-path) echo "$REPO" ;;
     help|"")
       cat <<'HELP'
 motoko pkg — Motoko 原生包管理器
@@ -404,11 +517,20 @@ motoko pkg — Motoko 原生包管理器
   deb <命令>             Ubuntu/Debian 兼容（同 motoko compat deb）
   apk <命令>             Alpine 兼容（同 motoko compat apk）
   remove <包>            移除原生包
-  list                   已安装原生包
+  list                   已安装原生包（含文件数）
+  files <包>             列出该包安装的文件
+  owner <路径>           反查某文件属于哪个包
+  verify                 校验已安装文件是否齐全
+  repo                   列出仓库全部包
   status                 包管理状态
   build <目录>           构建 .mpk
 HELP
       ;;
+    list|ls)
+      # 原生包清单与卸载由墨语言二进制承担（读 native.tsv、删文件、改库）
+      exec /usr/lib/motoko/bin/motoko-pkg list ;;
+    remove|rm|uninstall)
+      exec /usr/lib/motoko/bin/motoko-pkg remove "${1:-}" ;;
     *) bad "未知子命令：$sub（motoko pkg help）"; return 1 ;;
   esac
 }
@@ -855,11 +977,24 @@ Motoko LTS 完整命令查询
   motoko version                      版本、架构、代号
   motoko doctor                       用户态自检
   motoko shell                        查看默认 shell（msh）
+  motoko init start [服务表]          后台启动 init 层（默认 /etc/motoko/services.conf）
+  motoko init run [服务表]            前台运行（当 PID 1 / 调试用）
+  motoko init status                  服务表 + pid/gen/状态 + 存活
+  motoko init reload                  增量重载：命令没变的不动，新增启动，缺失停止
+  motoko init stop                    优雅停止（SIGTERM 各服务，2s 后 SIGKILL）
+  motoko init enable <名> <规格>      写 /etc/motoko/services.d/<名>.conf
+  motoko init disable <名>            删该文件
+  motoko init list                    列出 services.d 里启用的服务
+  motoko init deps                    打印服务依赖（after=）与推导出的启动顺序
+  motoko init restart [名|序号...]    重启指定服务；不带参数=全部在跑的重启
+  motoko boot [服务表]                幂等开机：init 没跑就拉起（登录 profile 自动调用）
+  motoko init logs <名|序号> [行数]   看该服务日志尾部
+  motoko service                      墨语言实现的服务视图（pid/gen/状态/存活）
   motoko shell bash                   进入 bash 兼容模式
   motoko data ...                     用户空间 /data：status|init|path|layout|usage
   motoko linux ...                    用户空间 Linux 虚拟环境：status|doctor|init|mounts
   motoko selinux ...                  用户空间 SELinux：status|getenforce|setenforce|check
-  motoko help [主题]                  本帮助；主题：pkg compat kernel data linux selinux shell all
+  motoko help [主题]                  本帮助；主题：pkg compat kernel data linux selinux shell init all
 
 包管理（原生）
   motoko pkg status|list|search|info|install|remove|update|build|repo
@@ -907,6 +1042,331 @@ cmd_shell() {
   echo "  说明       : msh 是 Motoko 的统一入口；bash 是兼容 shell，不是系统本体"
 }
 
+init_pidfile() {
+  local f
+  for f in /var/run/motoko/init.pid /tmp/motoko/init.pid; do
+    [ -r "$f" ] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+init_statefile() {
+  local f
+  for f in /var/run/motoko/sv.tsv /tmp/motoko-sv.tsv; do
+    [ -r "$f" ] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+init_logdir() {
+  if [ -d /var/log/motoko ] && [ -w /var/log/motoko ]; then echo /var/log/motoko; return 0; fi
+  if [ -d /tmp/motoko ]; then echo /tmp/motoko; return 0; fi
+  return 1
+}
+
+cmd_init() {
+  # init 层（moinit，墨语言写）：服务表驱动的进程监督 + 控制面。
+  local sub="${1:-start}"
+  local bin=/usr/lib/motoko/bin/moinit
+  local svcd=/etc/motoko/services.conf
+  local pf svc ip i
+
+  case "$sub" in
+  status)
+    pf="$(init_statefile)" || { warn "没有状态文件（init 还没跑过）"; return 1; }
+    ip="$(init_pidfile)" && echo "${c_bold}init${c_off} pid=$(cat "$ip") 状态文件: $pf" || echo "${c_bold}init${c_off} 未运行（读到残留状态文件）"
+    printf '%-4s %-8s %-4s %-4s %-20s %s\n' 序 PID GEN 状态 命令 存活
+    while IFS=$'\t' read -r idx pid gen st cmd; do
+      [ -n "${idx:-}" ] || continue
+      local alive=-
+      if [ -n "${pid:-}" ] && [ "$pid" -gt 0 ] 2>/dev/null; then
+        if kill -0 "$pid" 2>/dev/null; then alive=up; else alive=down; fi
+      fi
+      printf '%-4s %-8s %-4s %-4s %-20s %s\n' "$idx" "$pid" "$gen" "$st" "$cmd" "$alive"
+    done < "$pf"
+    return 0 ;;
+  reload)
+    pf="$(init_pidfile)" || { warn "init 未运行（找不到 init.pid）"; return 1; }
+    ip="$(cat "$pf")"
+    kill -HUP "$ip" 2>/dev/null || { bad "发送 SIGHUP 失败 (pid $ip)"; return 1; }
+    echo "已向 init(pid $ip) 发送 SIGHUP：增量重载（命令没变的服务继续跑）"
+    return 0 ;;
+  stop)
+    pf="$(init_pidfile)" || { warn "init 未运行"; return 0; }
+    ip="$(cat "$pf")"
+    kill -TERM "$ip" 2>/dev/null || { bad "发送 SIGTERM 失败 (pid $ip)"; return 1; }
+    i=0
+    while [ "$i" -lt 50 ]; do
+      kill -0 "$ip" 2>/dev/null || break
+      sleep 0.1; i=$((i+1))
+    done
+    if kill -0 "$ip" 2>/dev/null; then bad "init 未在 5 秒内退出 (pid $ip)"; return 1; fi
+    echo "init 已停止"
+    return 0 ;;
+  run)
+    [ -x "$bin" ] || { bad "moinit 缺失：$bin"; return 1; }
+    shift 2>/dev/null || true
+    svc="${1:-$svcd}"
+    [ -r "$svc" ] || warn "服务表不存在：$svc（init 将空闲待命）"
+    echo "${c_bold}Motoko init${c_off}（前台）  服务表: $svc"
+    exec "$bin" "$svc" ;;
+  enable)
+    local nm="${2:-}"
+    local spec="${3:-}"
+    [ -n "$nm" ] || { bad "用法：motoko init enable <名> \"命令 | 策略 | 延迟\""; return 1; }
+    [ -n "$spec" ] || { bad "缺少服务规格，例：motoko init enable mux \"/usr/bin/mux serve | always | 1000\""; return 1; }
+    # 规格校验：必须三段「程序 | 策略 | 延迟」，策略为 always/onfail/never，延迟为非负整数
+    local nbar="${spec//[^|]/}"
+    if [ "${#nbar}" -ne 2 ]; then
+      bad "规格必须是三段：程序 | 策略 | 延迟（当前 $(( ${#nbar} + 1 )) 段）"; return 1
+    fi
+    local s1="${spec%%|*}"
+    local rest="${spec#*|}"
+    local s2="${rest%%|*}"
+    local s3="${rest#*|}"
+    s1="$(printf '%s' "$s1" | sed 's/[[:space:]]\{1,\}/ /g; s/^ *//; s/ *$//')"
+    s2="$(printf '%s' "$s2" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    s3="$(printf '%s' "$s3" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$s1" ] || { bad "第一段（程序）不能为空"; return 1; }
+    case "$s2" in
+      always|onfail|never) ;;
+      *) bad "第二段策略只能是 always / onfail / never（现在是「$s2」）"; return 1 ;;
+    esac
+    case "$s3" in
+      "") s3=0 ;;
+      *[!0-9]*) bad "第三段延迟必须是非负整数毫秒（现在是「$s3」）"; return 1 ;;
+    esac
+    local dd=/etc/motoko/services.d
+    mkdir -p "$dd" 2>/dev/null || { bad "无法创建 $dd（需要 root）"; return 1; }
+    printf '%s | %s | %s\n' "$s1" "$s2" "$s3" > "$dd/$nm.conf" 2>/dev/null || { bad "写入失败：$dd/$nm.conf"; return 1; }
+    echo "  规格：$s1 | $s2 | $s3"
+    echo "已启用 $nm：$dd/$nm.conf"
+    if [ "${4:-}" = "--now" ]; then
+      local epf
+      if epf="$(init_pidfile)" && kill -0 "$(cat "$epf" 2>/dev/null)" 2>/dev/null; then
+        kill -HUP "$(cat "$epf")" && echo "  已通知 init(pid $(cat "$epf")) 增量重载"
+      else
+        echo "  init 未运行；下次启动会自动包含该服务"
+      fi
+    else
+      echo "  生效：motoko init reload（或加 --now 立即生效）"
+    fi
+    return 0 ;;
+  disable)
+    local nm="${2:-}"
+    [ -n "$nm" ] || { bad "用法：motoko init disable <名>"; return 1; }
+    rm -f "/etc/motoko/services.d/$nm.conf" 2>/dev/null
+    if [ "${3:-}" = "--now" ]; then
+      local dpf
+      if dpf="$(init_pidfile)" && kill -0 "$(cat "$dpf" 2>/dev/null)" 2>/dev/null; then
+        kill -HUP "$(cat "$dpf")" && echo "已停用 $nm 并通知 init 增量重载（运行中的会被停掉）"
+        return 0
+      fi
+    fi
+    echo "已停用 $nm（若在运行，motoko init reload 后消失）"
+    return 0 ;;
+  restart)
+    # 用法：restart（全量，状态文件里所有在跑的） / restart <名|序号> [更多…]
+    local pf2 k2 j2 m2
+    local ridx=() rpids=() rcmds=()
+    pf2="$(init_statefile)" || { warn "没有状态文件（init 还没跑过）"; return 1; }
+    if [ "$#" -lt 2 ]; then
+      while IFS=$'\t' read -r idx2 pid2 gen2 st2 b2; do
+        [ -n "${idx2:-}" ] || continue
+        [ "${pid2:-0}" -gt 0 ] 2>/dev/null || continue
+        kill -0 "$pid2" 2>/dev/null || continue
+        ridx+=("$idx2"); rpids+=("$pid2"); rcmds+=("${b2:-}")
+      done < "$pf2"
+      [ "${#ridx[@]}" -gt 0 ] || { warn "没有正在运行的服务"; return 0; }
+    else
+      j2=2
+      while [ "$j2" -le "$#" ]; do
+        k2="${!j2}"
+        local fhit=-1 fidx="" fpid=0 fcmd=""
+        while IFS=$'\t' read -r idx2 pid2 gen2 st2 b2; do
+          [ -n "${idx2:-}" ] || continue
+          local bb2="${b2%% *}"; bb2="${bb2##*/}"
+          if [ "$idx2" = "$k2" ] || [ "$bb2" = "$k2" ]; then fhit=0; fidx="$idx2"; fpid="$pid2"; fcmd="${b2:-}"; fi
+        done < "$pf2"
+        if [ "$fhit" != "0" ]; then bad "没有服务 $k2（先 motoko init status 看序号/命令）"; j2=$((j2+1)); continue; fi
+        if ! [ "${fpid:-0}" -gt 0 ] 2>/dev/null; then bad "$k2 当前没在跑（pid=$fpid）"; j2=$((j2+1)); continue; fi
+        ridx+=("$fidx"); rpids+=("$fpid"); rcmds+=("$fcmd")
+        j2=$((j2+1))
+      done
+      [ "${#ridx[@]}" -gt 0 ] || return 1
+    fi
+    for m2 in "${!ridx[@]}"; do kill -TERM "${rpids[$m2]}" 2>/dev/null; done
+    echo "已对 ${#ridx[@]} 个服务发 SIGTERM（always/onfail 自动拉起，never 不会）："
+    for m2 in "${!ridx[@]}"; do echo "  序号 ${ridx[$m2]}  pid=${rpids[$m2]}  ${rcmds[$m2]}"; done
+    echo "等待 state 落新 pid…"
+    local waited=0 allnew=0 npi=() ngen2=() nst3=()
+    while [ "$waited" -lt 40 ]; do
+      allnew=1
+      npi=(); ngen2=(); nst3=()
+      for m2 in "${!ridx[@]}"; do npi[$m2]="${rpids[$m2]}"; ngen2[$m2]="-"; nst3[$m2]="-"; done
+      pf2="$(init_statefile)" || break
+      while IFS=$'\t' read -r idx2 pid2 gen2 st2 b2; do
+        [ -n "${idx2:-}" ] || continue
+        for m2 in "${!ridx[@]}"; do
+          if [ "${ridx[$m2]}" = "$idx2" ]; then npi[$m2]="$pid2"; ngen2[$m2]="$gen2"; nst3[$m2]="$st2"; fi
+        done
+      done < "$pf2"
+      for m2 in "${!ridx[@]}"; do [ "${npi[$m2]}" != "${rpids[$m2]}" ] || allnew=0; done
+      [ "$allnew" -eq 1 ] && break
+      sleep 0.1; waited=$((waited+1))
+    done
+    for m2 in "${!ridx[@]}"; do
+      if [ "${npi[$m2]}" != "${rpids[$m2]}" ]; then
+        echo "  ✔ 序号 ${ridx[$m2]}  pid ${rpids[$m2]} → ${npi[$m2]}  gen=${ngen2[$m2]}  状态=${nst3[$m2]}"
+      else
+        echo "  · 序号 ${ridx[$m2]}  仍 pid=${npi[$m2]}（never 策略不自动拉起；索引变化时请 motoko init status 复核）"
+      fi
+    done
+    return 0 ;;
+
+  logs)
+    local key="${2:-}" n="${3:-20}" ld2 st2 pid2 idx2 b2 hit2="-1" gen2
+    [ -n "$key" ] || { bad "用法：motoko init logs <名|序号> [行数]"; return 1; }
+    pf="$(init_statefile)" || { warn "没有状态文件（init 还没跑过）"; return 1; }
+    while IFS=$'\t' read -r idx2 pid2 gen2 st2 b2; do
+      [ -n "${idx2:-}" ] || continue
+      local bb2="${b2%% *}"; bb2="${bb2##*/}"
+      if [ "$idx2" = "$key" ] || [ "$bb2" = "$key" ]; then hit2="$idx2"; break; fi
+    done < "$pf"
+    [ "$hit2" != "-1" ] || { bad "没有服务 $key"; return 1; }
+    ld2="$(init_logdir)" || { warn "找不到日志目录（/var/log/motoko 或 /tmp/motoko）"; return 1; }
+    [ -r "$ld2/sv$hit2.log" ] || { bad "没有日志：$ld2/sv$hit2.log"; return 1; }
+    tail -n "$n" "$ld2/sv$hit2.log"
+    return 0 ;;
+  deps)
+    # 读主表 + services.d，抽出「程序 basename」与 after= 依赖，给出依赖表与启动顺序
+    local dd=/etc/motoko/services.d
+    local names=() deps=() line base dep f
+    _init_deps_line() {
+      local ln="$1" prog b d
+      [ -n "$ln" ] || return 0
+      case "$ln" in \#*|"") return 0 ;; esac
+      prog="${ln%%|*}"
+      prog="${prog#"${prog%%[![:space:]]*}"}"
+      b="${prog%% *}"; b="${b##*/}"
+      [ -n "$b" ] || return 0
+      d=""
+      case "$ln" in
+        *after=*) d="${ln##*after=}"; d="${d%%|*}"; d="$(printf '%s' "$d" | tr -d ' \t')" ;;
+      esac
+      names+=("$b"); deps+=("$d")
+    }
+    if [ -r "$svcd" ]; then
+      while IFS= read -r line; do _init_deps_line "$line"; done < "$svcd"
+    fi
+    if [ -d "$dd" ]; then
+      for f in "$dd"/*.conf; do
+        [ -f "$f" ] || continue
+        while IFS= read -r line; do _init_deps_line "$line"; done < "$f"
+      done
+    fi
+    if [ "${#names[@]}" -eq 0 ]; then echo "没有服务（$svcd 与 $dd 都为空）"; return 0; fi
+    printf '%-20s %s\n' 服务 依赖
+    local k
+    for k in "${!names[@]}"; do
+      printf '%-20s %s\n' "${names[$k]}" "${deps[$k]:--}"
+    done
+    # 拓扑顺序：每轮挑依赖都已就绪的，无进展则剩下的标为「不可达（依赖缺失或成环）」
+    local done_n=0 done_list=" " order="" prog found i d ok
+    while [ "$done_n" -lt "${#names[@]}" ]; do
+      prog=0
+      for i in "${!names[@]}"; do
+        case "$done_list" in *" ${names[$i]} "*) continue ;; esac
+        ok=1
+        d="${deps[$i]:-}"
+        if [ -n "$d" ]; then
+          local IFS_old="$IFS"; IFS=','
+          for dep in $d; do
+            case "$done_list" in *" $dep "*) ;; *) ok=0 ;; esac
+          done
+          IFS="$IFS_old"
+        fi
+        if [ "$ok" -eq 1 ]; then
+          order="$order ${names[$i]}"
+          done_list="$done_list ${names[$i]} "
+          done_n=$((done_n + 1)); prog=1
+        fi
+      done
+      [ "$prog" -eq 1 ] || break
+    done
+    echo "启动顺序：$(printf '%s' "$order" | sed 's/^ //; s/ / → /g')"
+    local left=()
+    for i in "${!names[@]}"; do
+      case "$done_list" in *" ${names[$i]} "*) ;; *) left+=("${names[$i]}") ;; esac
+    done
+    [ "${#left[@]}" -eq 0 ] || echo "不可达（依赖缺失或成环）：${left[*]}"
+    return 0 ;;
+  list)
+    local dd=/etc/motoko/services.d
+    if [ ! -d "$dd" ]; then echo "没有启用的服务（$dd 不存在）"; return 0; fi
+    local n c=0
+    for f in "$dd"/*.conf; do
+      [ -f "$f" ] || continue
+      n="${f##*/}"; n="${n%.conf}"
+      printf '  %-18s %s\n' "$n" "$(head -1 "$f")"
+      c=$((c+1))
+    done
+    [ "$c" -gt 0 ] || echo "  目录为空（$dd）"
+    echo "  共 $c 个；主表之外的条目都从这里来，改完 motoko init reload"
+    return 0 ;;
+  start|"")
+    pf="$(init_pidfile)" && { echo "init 已在运行 pid=$(cat "$pf")"; return 0; }
+    [ -x "$bin" ] || { bad "moinit 缺失：$bin"; return 1; }
+    shift 2>/dev/null || true
+    svc="${1:-$svcd}"
+    [ -r "$svc" ] || warn "服务表不存在：$svc（init 将空闲待命）"
+    "$bin" --daemon "$svc" || { bad "init 启动失败"; return 1; }
+    i=0
+    while [ "$i" -lt 30 ]; do
+      pf="$(init_pidfile)" && break
+      sleep 0.1; i=$((i+1))
+    done
+    if pf="$(init_pidfile)"; then
+      echo "init 已启动 pid=$(cat "$pf")  服务表=$svc"
+      echo "  status / reload / stop 分别查看、热重载、优雅停止"
+    else
+      bad "init 未能写出 init.pid（详见 /var/run/motoko/init.log 或 /tmp/motoko/init.log）"
+      return 1
+    fi
+    return 0 ;;
+  *)
+    bad "未知 init 子命令：$sub（可用: start run status reload stop restart enable disable list deps logs）"
+    return 1 ;;
+  esac
+}
+
+cmd_boot() {
+  # 幂等开机：init 没在跑就拉起来（moinit 自带单实例守卫，重复调用安全）
+  local pf ip svc
+  svc="${1:-/etc/motoko/services.conf}"
+  if pf="$(init_pidfile)"; then
+    ip="$(cat "$pf" 2>/dev/null)"
+    if [ -n "$ip" ] && kill -0 "$ip" 2>/dev/null; then
+      echo "init 已在运行 pid=$ip"
+      return 0
+    fi
+  fi
+  [ -x /usr/lib/motoko/bin/moinit ] || { bad "moinit 缺失：/usr/lib/motoko/bin/moinit"; return 1; }
+  [ -r "$svc" ] || warn "服务表不存在：$svc（init 将空闲待命）"
+  /usr/lib/motoko/bin/moinit --daemon "$svc" || { bad "拉起 init 失败"; return 1; }
+  local i2=0
+  while [ "$i2" -lt 30 ]; do
+    pf="$(init_pidfile)" && break
+    sleep 0.1; i2=$((i2+1))
+  done
+  if pf="$(init_pidfile)"; then
+    echo "init 已启动 pid=$(cat "$pf")  服务表=$svc"
+    return 0
+  fi
+  bad "init 未能写出 init.pid"
+  return 1
+}
+
 cmd_doctor() {
   local fails=0
   echo "${c_bold}Motoko 自检${c_off}"
@@ -915,6 +1375,17 @@ cmd_doctor() {
   [ -x /bin/msh ] && ok "默认 shell msh 存在" || { bad "msh 缺失"; fails=$((fails+1)); }
   [ -x /bin/bash ] && ok "bash 兼容层存在" || warn "bash 兼容层缺失"
   [ -x /usr/bin/motoko ] && ok "motoko 入口存在" || { bad "motoko 缺失"; fails=$((fails+1)); }
+  if [ -r /etc/motoko-version ]; then
+    ok "rootfs 版本：$(sed -n 's/^ROOTFS_VERSION=//p' /etc/motoko-version)（构建 $(sed -n 's/^BUILT_AT=//p' /etc/motoko-version)）"
+  else
+    warn "rootfs 未标注版本（/etc/motoko-version 缺失）"
+  fi
+  local ipf
+  if ipf="$(init_pidfile)" && kill -0 "$(cat "$ipf" 2>/dev/null)" 2>/dev/null; then
+    ok "init 层运行中 pid=$(cat "$ipf")"
+  else
+    warn "init 层未运行（motoko boot 拉起）"
+  fi
   [ -d "$REPO" ] && ok "原生包仓库存在" || warn "原生包仓库为空"
   if [ -x "$(glibc_loader)" ]; then ok "glibc 兼容运行库存在（$(glibc_arch)）"; else warn "glibc 兼容运行库缺失（$(glibc_arch)）"; fi
   if [ -x /usr/bin/mmk ]; then
@@ -930,18 +1401,29 @@ cmd_doctor() {
   [ "$fails" -eq 0 ]
 }
 
+ensure_mo_exec
+ensure_tmux_entry
+
 case "${1:-help}" in
   info) cmd_info ;;
   version|--version|-v) cmd_version ;;
-  pkg) shift; cmd_pkg "$@" ;;
+  pkg) ensure_mo_exec; shift; cmd_pkg "$@" ;;
+  build) shift; cmd_build "$@" ;;
+  mo2x) shift; exec /usr/lib/motoko/bin/mo2x "$@" ;;
+  mux) shift; exec /usr/lib/motoko/bin/mux "$@" ;;
   data) shift; cmd_data "$@" ;;
   linux) shift; cmd_linux "$@" ;;
   selinux) shift; cmd_selinux "$@" ;;
   compat) shift; cmd_compat "$@" ;;
   kernel) shift; cmd_kernel "$@" ;;
   run) shift; cmd_kernel run "$@" ;;
+  init) shift; cmd_init "$@" ;;
+  boot) shift; cmd_boot "$@" ;;
   shell) shift; [ "${1:-}" = bash ] && exec /bin/bash -l || cmd_shell ;;
   doctor) cmd_doctor ;;
+  service|svc)
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo service; fi
+    warn "motoko-mo 缺失，无法列出服务（用 motoko init status）"; return 1 ;;
   help|--help|-h|"") cmd_help "${2:-}" ;;
   commands) cmd_help all ;;
   *) bad "未知命令：$1（motoko help）"; exit 1 ;;

@@ -242,6 +242,20 @@ public final class Bootstrap {
      */
     private void installOverlay() throws IOException {
         copyAssetTree("motoko-overlay", rootfs, "", true);
+        forceExecTree(new File(rootfs, "usr/lib/motoko/bin"));
+    }
+
+    /** 墨语言工具链必须可执行：assets 复制不保留 unix mode，显式补。 */
+    private void forceExecTree(File dir) {
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File f : kids) {
+            if (f.isDirectory()) {
+                forceExecTree(f);
+            } else {
+                chmod(f, 0755);
+            }
+        }
     }
 
     /**
@@ -282,6 +296,7 @@ public final class Bootstrap {
             if (rel.equals("etc/selinux/config") && out.isFile()) return;
             copyAssetForce(assetPath, out, 0644);
             boolean exec = rel.startsWith("usr/bin/") || rel.startsWith("usr/local/bin/")
+                    || rel.startsWith("usr/lib/motoko/bin/")
                     || rel.startsWith("bin/") || rel.startsWith("opt/motoko/tmux/")
                     || (rel.startsWith("usr/lib/motoko/security/") && rel.endsWith(".sh"));
             chmod(out, exec ? 0755 : 0644);
@@ -300,6 +315,7 @@ public final class Bootstrap {
                 if (childRel.equals("etc/selinux/config") && child.isFile()) continue;
                 copyAssetForce(childAsset, child, 0644);
                 boolean exec = childRel.startsWith("usr/bin/") || childRel.startsWith("usr/local/bin/")
+                        || childRel.startsWith("usr/lib/motoko/bin/")
                         || childRel.startsWith("bin/") || childRel.startsWith("opt/motoko/tmux/")
                         || (childRel.startsWith("usr/lib/motoko/security/") && childRel.endsWith(".sh"));
                 chmod(child, exec ? 0755 : 0644);
