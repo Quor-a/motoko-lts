@@ -1141,12 +1141,28 @@ cmd_init() {
     printf '%s | %s | %s\n' "$s1" "$s2" "$s3" > "$dd/$nm.conf" 2>/dev/null || { bad "写入失败：$dd/$nm.conf"; return 1; }
     echo "  规格：$s1 | $s2 | $s3"
     echo "已启用 $nm：$dd/$nm.conf"
-    echo "  生效：motoko init reload"
+    if [ "${4:-}" = "--now" ]; then
+      local epf
+      if epf="$(init_pidfile)" && kill -0 "$(cat "$epf" 2>/dev/null)" 2>/dev/null; then
+        kill -HUP "$(cat "$epf")" && echo "  已通知 init(pid $(cat "$epf")) 增量重载"
+      else
+        echo "  init 未运行；下次启动会自动包含该服务"
+      fi
+    else
+      echo "  生效：motoko init reload（或加 --now 立即生效）"
+    fi
     return 0 ;;
   disable)
     local nm="${2:-}"
     [ -n "$nm" ] || { bad "用法：motoko init disable <名>"; return 1; }
     rm -f "/etc/motoko/services.d/$nm.conf" 2>/dev/null
+    if [ "${3:-}" = "--now" ]; then
+      local dpf
+      if dpf="$(init_pidfile)" && kill -0 "$(cat "$dpf" 2>/dev/null)" 2>/dev/null; then
+        kill -HUP "$(cat "$dpf")" && echo "已停用 $nm 并通知 init 增量重载（运行中的会被停掉）"
+        return 0
+      fi
+    fi
     echo "已停用 $nm（若在运行，motoko init reload 后消失）"
     return 0 ;;
   restart)
@@ -1359,6 +1375,17 @@ cmd_doctor() {
   [ -x /bin/msh ] && ok "默认 shell msh 存在" || { bad "msh 缺失"; fails=$((fails+1)); }
   [ -x /bin/bash ] && ok "bash 兼容层存在" || warn "bash 兼容层缺失"
   [ -x /usr/bin/motoko ] && ok "motoko 入口存在" || { bad "motoko 缺失"; fails=$((fails+1)); }
+  if [ -r /etc/motoko-version ]; then
+    ok "rootfs 版本：$(sed -n 's/^ROOTFS_VERSION=//p' /etc/motoko-version)（构建 $(sed -n 's/^BUILT_AT=//p' /etc/motoko-version)）"
+  else
+    warn "rootfs 未标注版本（/etc/motoko-version 缺失）"
+  fi
+  local ipf
+  if ipf="$(init_pidfile)" && kill -0 "$(cat "$ipf" 2>/dev/null)" 2>/dev/null; then
+    ok "init 层运行中 pid=$(cat "$ipf")"
+  else
+    warn "init 层未运行（motoko boot 拉起）"
+  fi
   [ -d "$REPO" ] && ok "原生包仓库存在" || warn "原生包仓库为空"
   if [ -x "$(glibc_loader)" ]; then ok "glibc 兼容运行库存在（$(glibc_arch)）"; else warn "glibc 兼容运行库缺失（$(glibc_arch)）"; fi
   if [ -x /usr/bin/mmk ]; then
