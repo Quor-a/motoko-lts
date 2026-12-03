@@ -1073,7 +1073,7 @@ cmd_init() {
     pf="$(init_pidfile)" || { warn "init 未运行（找不到 init.pid）"; return 1; }
     ip="$(cat "$pf")"
     kill -HUP "$ip" 2>/dev/null || { bad "发送 SIGHUP 失败 (pid $ip)"; return 1; }
-    echo "已向 init(pid $ip) 发送 SIGHUP：全停 → 重读服务表 → 全起"
+    echo "已向 init(pid $ip) 发送 SIGHUP：增量重载（命令没变的服务继续跑）"
     return 0 ;;
   stop)
     pf="$(init_pidfile)" || { warn "init 未运行"; return 0; }
@@ -1099,9 +1099,31 @@ cmd_init() {
     local spec="${3:-}"
     [ -n "$nm" ] || { bad "用法：motoko init enable <名> \"命令 | 策略 | 延迟\""; return 1; }
     [ -n "$spec" ] || { bad "缺少服务规格，例：motoko init enable mux \"/usr/bin/mux serve | always | 1000\""; return 1; }
+    # 规格校验：必须三段「程序 | 策略 | 延迟」，策略为 always/onfail/never，延迟为非负整数
+    local nbar="${spec//[^|]/}"
+    if [ "${#nbar}" -ne 2 ]; then
+      bad "规格必须是三段：程序 | 策略 | 延迟（当前 $(( ${#nbar} + 1 )) 段）"; return 1
+    fi
+    local s1="${spec%%|*}"
+    local rest="${spec#*|}"
+    local s2="${rest%%|*}"
+    local s3="${rest#*|}"
+    s1="$(printf '%s' "$s1" | sed 's/[[:space:]]\{1,\}/ /g; s/^ *//; s/ *$//')"
+    s2="$(printf '%s' "$s2" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    s3="$(printf '%s' "$s3" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$s1" ] || { bad "第一段（程序）不能为空"; return 1; }
+    case "$s2" in
+      always|onfail|never) ;;
+      *) bad "第二段策略只能是 always / onfail / never（现在是「$s2」）"; return 1 ;;
+    esac
+    case "$s3" in
+      "") s3=0 ;;
+      *[!0-9]*) bad "第三段延迟必须是非负整数毫秒（现在是「$s3」）"; return 1 ;;
+    esac
     local dd=/etc/motoko/services.d
     mkdir -p "$dd" 2>/dev/null || { bad "无法创建 $dd（需要 root）"; return 1; }
-    printf '%s\n' "$spec" > "$dd/$nm.conf" 2>/dev/null || { bad "写入失败：$dd/$nm.conf"; return 1; }
+    printf '%s | %s | %s\n' "$s1" "$s2" "$s3" > "$dd/$nm.conf" 2>/dev/null || { bad "写入失败：$dd/$nm.conf"; return 1; }
+    echo "  规格：$s1 | $s2 | $s3"
     echo "已启用 $nm：$dd/$nm.conf"
     echo "  生效：motoko init reload"
     return 0 ;;
@@ -1112,35 +1134,64 @@ cmd_init() {
     echo "已停用 $nm（若在运行，motoko init reload 后消失）"
     return 0 ;;
   restart)
-    local key="${2:-}" st2 pid2 idx2 b2 hit="-1" hpid="0" gen2
-    [ -n "$key" ] || { bad "用法：motoko init restart <名|序号>"; return 1; }
-    pf="$(init_statefile)" || { warn "没有状态文件（init 还没跑过）"; return 1; }
-    while IFS=$'\t' read -r idx2 pid2 gen2 st2 b2; do
-      [ -n "${idx2:-}" ] || continue
-      local bb2="${b2%% *}"; bb2="${bb2##*/}"
-      if [ "$idx2" = "$key" ] || [ "$bb2" = "$key" ]; then hit="$idx2"; hpid="$pid2"; break; fi
-    done < "$pf"
-    [ "$hit" != "-1" ] || { bad "没有服务 $key（先 motoko init status 看序号/命令）"; return 1; }
-    [ "${hpid:-0}" -gt 0 ] 2>/dev/null || { bad "服务 $key 当前没在跑（pid=$hpid）"; return 1; }
-    kill -TERM "$hpid" 2>/dev/null || { bad "发送 SIGTERM 失败 (pid $hpid)"; return 1; }
-    echo "已向 $key（序号 $hit, pid $hpid）发 SIGTERM；always/onfail 策略会自动重启，never 的不会"
-    # 轮询等 state 落新 pid（重启有延迟，state 也是异步写的）
-    local w=0 npid="$hpid" ngen="$gen2" nst="$st2" ncmd="$b2"
-    while [ "$w" -lt 30 ]; do
-      pf="$(init_statefile)" || break
+    # 用法：restart（全量，状态文件里所有在跑的） / restart <名|序号> [更多…]
+    local pf2 k2 j2 m2
+    local ridx=() rpids=() rcmds=()
+    pf2="$(init_statefile)" || { warn "没有状态文件（init 还没跑过）"; return 1; }
+    if [ "$#" -lt 2 ]; then
       while IFS=$'\t' read -r idx2 pid2 gen2 st2 b2; do
-        [ "$idx2" = "$hit" ] || continue
-        npid="$pid2"; ngen="$gen2"; nst="$st2"; ncmd="$b2"
-      done < "$pf"
-      [ "$npid" != "$hpid" ] && break
-      sleep 0.1; w=$((w + 1))
-    done
-    if [ "$npid" != "$hpid" ]; then
-      echo "现在：序号 $hit  pid=$npid  gen=$ngen  状态=$nst  $ncmd"
+        [ -n "${idx2:-}" ] || continue
+        [ "${pid2:-0}" -gt 0 ] 2>/dev/null || continue
+        kill -0 "$pid2" 2>/dev/null || continue
+        ridx+=("$idx2"); rpids+=("$pid2"); rcmds+=("${b2:-}")
+      done < "$pf2"
+      [ "${#ridx[@]}" -gt 0 ] || { warn "没有正在运行的服务"; return 0; }
     else
-      echo "未重启：序号 $hit 仍 pid=$npid（如果是 never 策略则不会自动拉起）"
+      j2=2
+      while [ "$j2" -le "$#" ]; do
+        k2="${!j2}"
+        local fhit=-1 fidx="" fpid=0 fcmd=""
+        while IFS=$'\t' read -r idx2 pid2 gen2 st2 b2; do
+          [ -n "${idx2:-}" ] || continue
+          local bb2="${b2%% *}"; bb2="${bb2##*/}"
+          if [ "$idx2" = "$k2" ] || [ "$bb2" = "$k2" ]; then fhit=0; fidx="$idx2"; fpid="$pid2"; fcmd="${b2:-}"; fi
+        done < "$pf2"
+        if [ "$fhit" != "0" ]; then bad "没有服务 $k2（先 motoko init status 看序号/命令）"; j2=$((j2+1)); continue; fi
+        if ! [ "${fpid:-0}" -gt 0 ] 2>/dev/null; then bad "$k2 当前没在跑（pid=$fpid）"; j2=$((j2+1)); continue; fi
+        ridx+=("$fidx"); rpids+=("$fpid"); rcmds+=("$fcmd")
+        j2=$((j2+1))
+      done
+      [ "${#ridx[@]}" -gt 0 ] || return 1
     fi
+    for m2 in "${!ridx[@]}"; do kill -TERM "${rpids[$m2]}" 2>/dev/null; done
+    echo "已对 ${#ridx[@]} 个服务发 SIGTERM（always/onfail 自动拉起，never 不会）："
+    for m2 in "${!ridx[@]}"; do echo "  序号 ${ridx[$m2]}  pid=${rpids[$m2]}  ${rcmds[$m2]}"; done
+    echo "等待 state 落新 pid…"
+    local waited=0 allnew=0 npi=() ngen2=() nst3=()
+    while [ "$waited" -lt 40 ]; do
+      allnew=1
+      npi=(); ngen2=(); nst3=()
+      for m2 in "${!ridx[@]}"; do npi[$m2]="${rpids[$m2]}"; ngen2[$m2]="-"; nst3[$m2]="-"; done
+      pf2="$(init_statefile)" || break
+      while IFS=$'\t' read -r idx2 pid2 gen2 st2 b2; do
+        [ -n "${idx2:-}" ] || continue
+        for m2 in "${!ridx[@]}"; do
+          if [ "${ridx[$m2]}" = "$idx2" ]; then npi[$m2]="$pid2"; ngen2[$m2]="$gen2"; nst3[$m2]="$st2"; fi
+        done
+      done < "$pf2"
+      for m2 in "${!ridx[@]}"; do [ "${npi[$m2]}" != "${rpids[$m2]}" ] || allnew=0; done
+      [ "$allnew" -eq 1 ] && break
+      sleep 0.1; waited=$((waited+1))
+    done
+    for m2 in "${!ridx[@]}"; do
+      if [ "${npi[$m2]}" != "${rpids[$m2]}" ]; then
+        echo "  ✔ 序号 ${ridx[$m2]}  pid ${rpids[$m2]} → ${npi[$m2]}  gen=${ngen2[$m2]}  状态=${nst3[$m2]}"
+      else
+        echo "  · 序号 ${ridx[$m2]}  仍 pid=${npi[$m2]}（never 策略不自动拉起；索引变化时请 motoko init status 复核）"
+      fi
+    done
     return 0 ;;
+
   logs)
     local key="${2:-}" n="${3:-20}" ld2 st2 pid2 idx2 b2 hit2="-1" gen2
     [ -n "$key" ] || { bad "用法：motoko init logs <名|序号> [行数]"; return 1; }
@@ -1252,7 +1303,7 @@ cmd_init() {
     fi
     return 0 ;;
   *)
-    bad "未知 init 子命令：$sub（可用: start run status reload stop enable disable list）"
+    bad "未知 init 子命令：$sub（可用: start run status reload stop restart enable disable list deps logs）"
     return 1 ;;
   esac
 }
