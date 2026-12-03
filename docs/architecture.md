@@ -64,7 +64,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 
 ## 7. 墨语言化进度（谁真的是 mo 写的）
 
-发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.32）：
+发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.33）：
 
 | 组件 | 实现 | 产物 | 状态 |
 |---|---|---|---|
@@ -73,7 +73,8 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | `motoko boot`（幂等拉起 init） | mo | `motoko-mo` | 已完成 |
 | `motoko info` | mo | `motoko-mo` | 已完成 |
 | 多路复用器（窗口/分屏/布局/缩放/改名/持久化 state） | mo | `/usr/lib/motoko/bin/mux` | 已完成（v31） |
-| shell 主体 | mo | `msh`（msh-mo） | 已完成 |
+| shell 主体（交互入口 `/usr/bin/msh`） | mo | `/usr/bin/msh`（ELF） | 已完成：`;`/`&&`/`||`、管道、重定向、glob、登录环境（TZ/LANG/boot）全部 mo 自己做 |
+| `/bin/sh`（POSIX 兼容层） | bash（alpine 二进制） | `/bin/sh` → `/bin/bash` | 明确为兼容层：msh 不是 POSIX 解析器，镜像里所有 `#!/bin/sh` 脚本仍走 bash |
 | `motoko pkg` 全部子命令（含 repo/status/build/update，tar+gzip 真打包） | mo | `motoko-pkg` | 已完成 |
 | `motoko compat`（status/deb/apk/glibc/path，ar+tar+tar.gz+tar.xz 解包） | mo | `motoko-compat` | 已完成（含 xz 载荷） |
 | SELinux 兼容层（MSP：模式/上下文/labels/审批与审计/策略） | mo | `motoko-mo selinux` | 已完成（17 个命令面，含类型白名单校验） |
@@ -84,6 +85,8 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | `motoko linux`（status/doctor/init/mounts/kernel，procfs+syscall） | mo | `motoko-mo` | 已完成 |
 | `motoko kernel`（status/run/test，execve mmk） | mo | `motoko-mo` | 已完成 |
 | `motoko data`（status/init/path/layout/usage，du/df 自算） | mo | `motoko-mo` | 已完成 |
+
+已知边界（不假装）：Android 终端的命令信封（`-lc` + `$?` + `$PWD` + `export -p` + `declare -f`）仍是 bash 协议，所以 `ShellRunner` 用 bash 执行单条命令；`msh` 是系统自有 shell，可手动进入。要让终端也走 `msh`，得先在 msh 里实现这套信封。
 
 原则：**能迁的迁，不迁的不假装**。bash 脚本只保留尚未迁移的运维子命令，且一旦对应 mo 实现就位就改成 `exec` 转发，避免两份逻辑各自漂移（`init` 已按此处理）。新写功能一律进 `motoko-mo`。
 

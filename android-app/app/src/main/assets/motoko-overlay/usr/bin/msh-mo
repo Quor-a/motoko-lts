@@ -1,3 +1,3 @@
 #!/bin/sh
-# msh-mo — 墨语言实现的 shell（真 fork/exec/pipe，不走 bash）
-exec /usr/lib/motoko/bin/msh-mo "$@"
+# msh-mo 别名：msh 本体就是 /usr/bin/msh（墨语言 ELF）
+exec /usr/bin/msh "$@"

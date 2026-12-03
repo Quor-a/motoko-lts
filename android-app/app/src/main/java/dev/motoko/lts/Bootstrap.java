@@ -356,11 +356,16 @@ public final class Bootstrap {
             chmod(msh, 0755);
         }
 
-        // /bin/sh and /usr/bin/sh are aliases of msh. /bin/msh is kept for
-        // scripts that assume it is a real path rather than a command.
-        ensureSymlink(new File(bin, "sh"), "/usr/bin/msh");
+        // /bin/msh is kept for scripts that assume it is a real path rather
+        // than a command.
+        // /bin/sh has to stay a POSIX shell. msh is the Motoko shell, but it is
+        // a Mo-language parser, not a POSIX one, and every #!/bin/sh script in
+        // the image (profile.d, compat shims, deb postinst) depends on POSIX.
+        // So sh points at bash (compatibility layer) and msh stays the
+        // interactive entry point selected by ShellRunner.
+        ensureSymlink(new File(bin, "sh"), "/bin/bash");
         ensureSymlink(new File(bin, "msh"), "/usr/bin/msh");
-        ensureSymlink(new File(rootfs, "usr/bin/sh"), "/usr/bin/msh");
+        ensureSymlink(new File(rootfs, "usr/bin/sh"), "/bin/bash");
 
         // Repair the core busybox/coreutils links that make a terminal usable.
         // Never replace an existing regular file: some images intentionally

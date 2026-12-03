@@ -30,16 +30,17 @@ public final class ShellRunner {
     }
 
     /**
-     * Prefer the Motoko shell, but never let a missing /usr/bin/msh (which a
-     * runtime repair or an old overlay can leave behind) render the terminal
-     * unusable. Bash is the last-resort entry and still runs inside the same
-     * proot rootfs.
+     * The command envelope below is bash's protocol, not msh's: it relies on
+     * -lc, $?, $PWD, `export -p` and `declare -f` to carry cwd and session
+     * environment back to Java. msh implements $? and $VAR but not that whole
+     * envelope, so the terminal runs bash inside the same proot rootfs. msh
+     * stays the system's own shell and is still reachable by typing `msh`.
      */
     private String shellEntry() {
+        File bash = new File(bs.rootfs, "bin/bash");
+        if (bash.isFile() && bash.length() > 0) return "/bin/bash";
         File msh = new File(bs.rootfs, "usr/bin/msh");
         if (msh.isFile() && msh.length() > 0) return "/usr/bin/msh";
-        File bash = new File(bs.rootfs, "bin/bash");
-        if (bash.isFile()) return "/bin/bash";
         return "/bin/sh";
     }
 
