@@ -967,6 +967,7 @@ Motoko LTS 完整命令查询
   motoko init status                  服务表 + pid/gen/状态 + 存活
   motoko init reload                  冷重载：全停 → 重读表 → 全起
   motoko init stop                    优雅停止（SIGTERM 各服务，2s 后 SIGKILL）
+  motoko service                      墨语言实现的服务视图（pid/gen/状态/存活）
   motoko shell bash                   进入 bash 兼容模式
   motoko data ...                     用户空间 /data：status|init|path|layout|usage
   motoko linux ...                    用户空间 Linux 虚拟环境：status|doctor|init|mounts
@@ -1149,6 +1150,9 @@ case "${1:-help}" in
   init) shift; cmd_init "$@" ;;
   shell) shift; [ "${1:-}" = bash ] && exec /bin/bash -l || cmd_shell ;;
   doctor) cmd_doctor ;;
+  service|svc)
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo service; fi
+    warn "motoko-mo 缺失，无法列出服务（用 motoko init status）"; return 1 ;;
   help|--help|-h|"") cmd_help "${2:-}" ;;
   commands) cmd_help all ;;
   *) bad "未知命令：$1（motoko help）"; exit 1 ;;
