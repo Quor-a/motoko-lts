@@ -294,82 +294,6 @@ HELP
   esac
 }
 
-pkg_index() {
-  : > "$REPO/index.tsv.tmp"
-  local m name ver arch desc
-  for m in "$REPO"/*.mpk; do
-    [ -f "$m" ] || continue
-    name=$(tar -xOzf "$m" manifest 2>/dev/null | sed -n 's/^NAME=//p' | head -1 | tr -d '"')
-    ver=$(tar -xOzf "$m" manifest 2>/dev/null | sed -n 's/^VERSION=//p' | head -1 | tr -d '"')
-    arch=$(tar -xOzf "$m" manifest 2>/dev/null | sed -n 's/^ARCH=//p' | head -1 | tr -d '"')
-    desc=$(tar -xOzf "$m" manifest 2>/dev/null | sed -n 's/^DESCRIPTION=//p' | head -1 | tr -d '"')
-    [ -n "$name" ] || continue
-    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${arch:-any}" "$desc" "$m" >> "$REPO/index.tsv.tmp"
-  done
-  mv -f "$REPO/index.tsv.tmp" "$REPO/index.tsv"
-  echo "原生仓库索引：$(wc -l < "$REPO/index.tsv" | tr -d ' ') 个 .mpk 包"
-}
-
-pkg_find() {
-  local q="$1" n v a d f
-  if [ -f "$REPO/index.tsv" ]; then
-    awk -F'\t' -v q="$q" '$1==q {print; exit}' "$REPO/index.tsv" > /tmp/.motoko-pkg.$$
-  fi
-  if [ -s /tmp/.motoko-pkg.$$ ]; then cat /tmp/.motoko-pkg.$$; rm -f /tmp/.motoko-pkg.$$; return 0; fi
-  rm -f /tmp/.motoko-pkg.$$
-  return 1
-}
-
-pkg_install_native() {
-  local spec="$1" file="" tmp name ver arch deps f rel
-  if [ -f "$spec" ]; then file="$spec"; else
-    local row; row=$(pkg_find "$spec") || { warn "原生仓库没有 $spec"; return 2; }
-    file=$(printf '%s' "$row" | cut -f5)
-  fi
-  [ -f "$file" ] || return 2
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/motoko-pkg.XXXXXX") || return 1
-  tar -xzf "$file" -C "$tmp" 2>/dev/null || { rm -rf "$tmp"; bad "不是有效的 .mpk：$file"; return 1; }
-  [ -f "$tmp/manifest" ] || { rm -rf "$tmp"; bad ".mpk 缺少 manifest"; return 1; }
-  mf_get() { sed -n "s/^$1=//p" "$tmp/manifest" 2>/dev/null | head -1 | sed 's/^"//; s/"$//'; }
-  name=$(mf_get NAME); ver=$(mf_get VERSION); arch=$(mf_get ARCH); deps=$(mf_get DEPENDS)
-  ver="${ver:-0}"; arch="${arch:-any}"
-  [ -n "$name" ] || { rm -rf "$tmp"; bad "manifest 缺少 NAME"; return 1; }
-  if [ "$arch" != "any" ] && [ "$arch" != "$ARCH" ]; then
-    rm -rf "$tmp"; bad "$name 的架构是 $arch，当前是 $ARCH"; return 1
-  fi
-  if [ -n "$deps" ]; then
-    local d
-    for d in $(printf '%s' "$deps" | tr ',' ' '); do
-      [ -z "$d" ] && continue
-      if ! grep -q "^$d	" "$DB" 2>/dev/null && ! pkg_find "$d" >/dev/null; then
-        rm -rf "$tmp"; bad "缺少原生依赖：$d"; return 1
-      fi
-      pkg_find "$d" >/dev/null && ! grep -q "^$d	" "$DB" 2>/dev/null && pkg_install_native "$d" || true
-    done
-  fi
-  [ -d "$tmp/payload" ] || { rm -rf "$tmp"; bad "$name 缺少 payload/"; return 1; }
-  ( cd "$tmp/payload" && tar -cf - . ) | tar -xf - -C / || { rm -rf "$tmp"; bad "安装 $name 失败"; return 1; }
-  if [ -x "$tmp/post-install" ]; then ( cd / && sh "$tmp/post-install" ) || true; fi
-  f=""
-  while IFS= read -r rel; do f="$f${f:+|}$rel"; done < <(cd "$tmp/payload" && find . -type f | sed 's|^\./||')
-  awk -F'\t' -v n="$name" '$1!=n' "$DB" > "$DB.tmp"; mv -f "$DB.tmp" "$DB"
-  printf '%s\t%s\t%s\n' "$name" "$ver" "$f" >> "$DB"
-  rm -rf "$tmp"
-  ok "已安装 $name $ver（Motoko 原生包）"
-}
-
-pkg_remove() {
-  local name="$1" row files f
-  row=$(awk -F'\t' -v n="$name" '$1==n {print; exit}' "$DB")
-  [ -n "$row" ] || { bad "未安装：$name"; return 1; }
-  files=$(printf '%s' "$row" | cut -f3)
-  oldIFS=$IFS; IFS='|'
-  for f in $files; do [ -n "$f" ] && rm -f "/$f"; done
-  IFS=$oldIFS
-  awk -F'\t' -v n="$name" '$1!=n' "$DB" > "$DB.tmp"; mv -f "$DB.tmp" "$DB"
-  ok "已移除 $name"
-}
-
 ensure_mo_exec() {
   local p
   for p in /usr/lib/motoko/bin/motoko-pkg /usr/lib/motoko/bin/motoko-mo /usr/lib/motoko/bin/msh-mo /usr/lib/motoko/bin/mouser /usr/lib/motoko/bin/mo2x /usr/lib/motoko/bin/mux; do
@@ -390,149 +314,6 @@ ensure_tmux_entry() {
   if [ ! -f "$u" ] || ! grep -q 'exec /usr/local/bin/tmux' "$u" 2>/dev/null; then
     { printf '#!/bin/sh\nexec /usr/local/bin/tmux "$@"\n' > "$u"; } 2>/dev/null && chmod 755 "$u" 2>/dev/null || true
   fi
-}
-
-cmd_build() {
-  local src="${1:-}" out="${2:-}"
-  [ -n "$src" ] || { echo "用法：motoko build <源.mo> <输出>"; return 1; }
-  [ -n "$out" ] || out="${src%.mo}"
-  local mx=/usr/lib/motoko/bin/mo2x
-  [ -x "$mx" ] || { bad "缺少 mo2x（墨语言 C 后端）"; return 1; }
-  local tc="/tmp/motoko-build-$$.c"
-  "$mx" "$src" c > "$tc" || { bad "mo2x 失败"; return 1; }
-  local cc=""
-  command -v cc >/dev/null 2>&1 && cc=cc
-  [ -n "$cc" ] || { command -v gcc >/dev/null 2>&1 && cc=gcc; }
-  if [ -n "$cc" ]; then
-    "$cc" -O2 -Wno-int-conversion -Wno-incompatible-pointer-types -o "$out" "$tc" || { rm -f "$tc"; bad "编译失败"; return 1; }
-    rm -f "$tc"; ok "已生成 $out"
-  else
-    bad "没有 C 编译器（cc/gcc）；可直接用 motoko-mo $src $out 编原生二进制，或把 C 源 $tc 移走交叉编译"
-    return 1
-  fi
-}
-
-cmd_pkg() {
-  local sub="${1:-help}"; shift || true
-  case "$sub" in
-    update|reindex) pkg_index ;;
-    search)
-      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] && [ -n "${1:-}" ]; then
-        /usr/lib/motoko/bin/motoko-pkg search "$1"; return $?
-      fi
-      [ -f "$REPO/index.tsv" ] || pkg_index >/dev/null
-      local q="${1:-}"; [ -n "$q" ] || { echo "用法：motoko pkg search <关键词>"; return 1; }
-      local hits=0 nm2 vr ds
-      while IFS='	' read -r nm2 vr _a2 ds _f2; do
-        [ -n "$nm2" ] || continue
-        printf '%s %s\n' "$nm2" "$ds" | grep -qi "$q" || continue
-        if grep -q "^$nm2	" "$DB" 2>/dev/null; then
-          printf '%-22s %-10s %-8s %s\n' "$nm2" "$vr" "[已装]" "$ds"
-        else
-          printf '%-22s %-10s %-8s %s\n' "$nm2" "$vr" "" "$ds"
-        fi
-        hits=$((hits+1))
-      done < "$REPO/index.tsv"
-      [ "$hits" -gt 0 ] || echo "（没有匹配的原生包；仓库共 $(wc -l < "$REPO/index.tsv" | tr -d ' ') 个，motoko pkg repo 可列全部）" ;;
-    info)
-      local row; row=$(pkg_find "${1:-}") || { bad "原生仓库没有 ${1:-}"; return 1; }
-      printf '%s\n' "$row" | awk -F'\t' '{printf "名称: %s\n版本: %s\n架构: %s\n说明: %s\n文件: %s\n",$1,$2,$3,$4,$5}' ;;
-    install)
-      [ $# -gt 0 ] || { echo "用法：motoko pkg install <原生包|.mpk|.deb|.apk>"; return 1; }
-      local spec rc=0
-      for spec in "$@"; do
-        case "$spec" in
-          *.deb) motoko_compat_deb_install "$spec" || rc=1 ;;
-          *.apk) motoko_compat_apk_install "$spec" || rc=1 ;;
-          *) if [ -x /usr/lib/motoko/bin/motoko-pkg ]; then
-               /usr/lib/motoko/bin/motoko-pkg install "$spec"; rc=$?
-             else
-               pkg_install_native "$spec"; rc=$?
-             fi
-             [ $rc -eq 2 ] && { bad "没有原生包：$spec（deb/apk 请用 motoko pkg deb/apk 或文件路径）"; rc=1; } ;;
-        esac
-      done
-      return $rc ;;
-    deb) shift; cmd_compat deb "$@" ;;
-    apk) shift; cmd_compat apk "$@" ;;
-    remove|uninstall|del)
-      if [ -x /usr/lib/motoko/bin/motoko-pkg ]; then
-        /usr/lib/motoko/bin/motoko-pkg remove "${1:-}"
-      else
-        pkg_remove "${1:-}"
-      fi ;;
-    list|installed)
-      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then
-        /usr/lib/motoko/bin/motoko-pkg list
-      elif [ -s "$DB" ]; then awk -F'\t' '{n=split($3,a,"|"); printf "%-22s %-10s %d 个文件\n",$1,$2,n}' "$DB"
-      else echo "（没有安装原生包）"; fi ;;
-    status)
-      echo "${c_bold}Motoko 包管理${c_off}"
-      echo "  引擎     : motoko pkg（原生 .mpk，自有安装数据库）"
-      echo "  原生包   : $(wc -l < "$DB" | tr -d ' ') 个"
-      echo "  仓库     : $REPO（$(ls "$REPO"/*.mpk 2>/dev/null | wc -l | tr -d ' ') 个包）"
-      echo "  deb 兼容 : $([ -d "$COMPAT/deb/root" ] && echo 已启用 || echo 未启用)（/opt/compat/deb/root）"
-      echo "  apk 兼容 : $([ -d "$COMPAT/apk/root" ] && echo 已启用 || echo 未启用)（/opt/compat/apk/root）"
-      echo "  说明     : apt / dpkg / apk 只是兼容命令，不是 Motoko 的系统包管理器" ;;
-    build)
-      local dir="${1:-}"; [ -d "$dir" ] || { echo "用法：motoko pkg build <含 manifest 和 payload/ 的目录>"; return 1; }
-      [ -f "$dir/manifest" ] || { bad "目录缺少 manifest"; return 1; }
-      local mname mver; mname=$(sed -n 's/^NAME=//p' "$dir/manifest" | head -1 | sed 's/^"//; s/"$//')
-      mver=$(sed -n 's/^VERSION=//p' "$dir/manifest" | head -1 | sed 's/^"//; s/"$//')
-      local out="$REPO/${mname:-pkg}-${mver:-0}.mpk"
-      ( cd "$dir" && tar -czf "$out" manifest payload post-install 2>/dev/null || tar -czf "$out" manifest payload )
-      ok "已生成 $out"; pkg_index ;;
-    repo|all)
-      [ -f "$REPO/index.tsv" ] || pkg_index >/dev/null
-      awk -F'\t' '{printf "%-22s %-10s %-6s %s\n",$1,$2,$3,$4}' "$REPO/index.tsv" ;;
-    files)
-      local nm7="${1:-}"; [ -n "$nm7" ] || { echo "用法：motoko pkg files <包>"; return 1; }
-      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then /usr/lib/motoko/bin/motoko-pkg files "$nm7"; return $?; fi
-      local row7; row7=$(awk -F'\t' -v n="$nm7" '$1==n {print; exit}' "$DB")
-      [ -n "$row7" ] || { bad "未安装：$nm7"; return 1; }
-      printf '%s' "$row7" | cut -f3 | tr '|' '\n' | sed '/^$/d' ;;
-    owner|which)
-      local pt="${1:-}"; [ -n "$pt" ] || { echo "用法：motoko pkg owner <路径>"; return 1; }
-      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then /usr/lib/motoko/bin/motoko-pkg owner "$pt"; return $?; fi
-      pt="${pt#/}"
-      awk -F'\t' -v p="$pt" '{n=split($3,a,"|"); for(i=1;i<=n;i++) if(a[i]==p) print $1" "$2}' "$DB" ;;
-    verify)
-      if [ -z "${MOTOKO_REPO:-}" ] && [ -z "${MOTOKO_DB:-}" ] && [ -x /usr/lib/motoko/bin/motoko-pkg ] ; then /usr/lib/motoko/bin/motoko-pkg verify; return $?; fi
-      local miss=0 tot=0 nm8 f8
-      while IFS='	' read -r nm8 _v8 fs8; do
-        [ -n "$nm8" ] || continue
-        for f8 in $(printf '%s' "$fs8" | tr '|' ' '); do
-          tot=$((tot+1)); [ -e "/$f8" ] || { echo "缺失: /$f8 ($nm8)"; miss=$((miss+1)); }
-        done
-      done < "$DB"
-      if [ "$tot" -eq 0 ]; then echo "（没有已安装的原生包）"; else echo "校验完成：$tot 个文件，缺失 $miss 个"; fi ;;
-    repo-path) echo "$REPO" ;;
-    help|"")
-      cat <<'HELP'
-motoko pkg — Motoko 原生包管理器
-  update                 重建原生仓库索引
-  search <词>            搜索原生包
-  info <包>              查看包信息
-  install <包|文件>      安装 .mpk；.deb/.apk 自动转兼容安装
-  deb <命令>             Ubuntu/Debian 兼容（同 motoko compat deb）
-  apk <命令>             Alpine 兼容（同 motoko compat apk）
-  remove <包>            移除原生包
-  list                   已安装原生包（含文件数）
-  files <包>             列出该包安装的文件
-  owner <路径>           反查某文件属于哪个包
-  verify                 校验已安装文件是否齐全
-  repo                   列出仓库全部包
-  status                 包管理状态
-  build <目录>           构建 .mpk
-HELP
-      ;;
-    list|ls)
-      # 原生包清单与卸载由墨语言二进制承担（读 native.tsv、删文件、改库）
-      exec /usr/lib/motoko/bin/motoko-pkg list ;;
-    remove|rm|uninstall)
-      exec /usr/lib/motoko/bin/motoko-pkg remove "${1:-}" ;;
-    *) bad "未知子命令：$sub（motoko pkg help）"; return 1 ;;
-  esac
 }
 
 extract_tar() {
@@ -1319,8 +1100,18 @@ ensure_tmux_entry
 case "${1:-help}" in
   info) cmd_info ;;
   version|--version|-v) cmd_version ;;
-  pkg) ensure_mo_exec; shift; cmd_pkg "$@" ;;
-  build) shift; cmd_build "$@" ;;
+  pkg)
+    shift
+    case "${1:-}" in
+      deb|apk) psub="$1"; shift; cmd_compat "$psub" "$@" ;;
+      *)
+        if [ -x /usr/lib/motoko/bin/motoko-pkg ]; then exec /usr/lib/motoko/bin/motoko-pkg "$@"; fi
+        bad "motoko-pkg 缺失：原生包管理器只有墨语言这一份实现" ;;
+    esac ;;
+  build)
+    shift
+    if [ -x /usr/lib/motoko/bin/motoko-pkg ]; then exec /usr/lib/motoko/bin/motoko-pkg build "$@"; fi
+    bad "motoko-pkg 缺失（.mpk 打包只有墨语言这一份实现）" ;;
   mo2x) shift; exec /usr/lib/motoko/bin/mo2x "$@" ;;
   mux) shift; exec /usr/lib/motoko/bin/mux "$@" ;;
   data) shift; cmd_data "$@" ;;

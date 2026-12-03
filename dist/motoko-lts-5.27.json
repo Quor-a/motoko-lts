@@ -1,0 +1,18 @@
+{
+  "name": "Motoko LTS",
+  "version": "1.0",
+  "rootfs": "5.27",
+  "app": "5.1.7",
+  "base": "Motoko Bootstrap 1.0（自组装，非发行版替换）",
+  "format": "proot rootfs tar.xz（Android 应用内直接运行，无需 root）",
+  "built_at": "2026-12-03T16:27:51Z",
+  "note": "motoko pkg 全部子命令迁墨语言（build 用自家 tar_pack+gzip_write）；tar_unpack 修父目录不建导致解包静默丢文件",
+  "artifacts": [
+    {
+      "arch": "aarch64",
+      "file": "motoko-lts-5.27-arm64.tar.xz",
+      "bytes": 17320892,
+      "sha256": "b3edbf2a90e108eba9d9ca4e40d207d2fad7a7d7432e94aa939d4f5ed2b5aaca"
+    }
+  ]
+}
