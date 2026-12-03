@@ -31,3 +31,5 @@ releases/*/*.tar.zst
 tools/mkobjstore
 tools/objstore_test
 *.mobj
+tools/jdk/
+tools/qemu-aarch64-static
