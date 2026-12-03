@@ -1,0 +1,17 @@
+motoko compat — 外部格式兼容层（不改变 Motoko 系统身份）
+  motoko compat status                         查看兼容层与路径
+  motoko compat path [deb|apk|glibc|all]       输出兼容 PATH
+  motoko compat deb install <file.deb|目录>    安装 deb（支持多文件/目录）到 /opt/compat/deb/root
+  motoko compat deb list                       列出 deb
+  motoko compat deb info <包>                  查看 deb
+  motoko compat deb remove <包>                移除 deb
+  motoko compat deb run <命令> [参数]          用 root 内命令或 glibc loader 运行
+  motoko compat apk install <file.apk>         安装 apk 到 /opt/compat/apk/root
+  motoko compat apk list [包]                  列出 apk
+  motoko compat apk info <包>                  查看 apk
+  motoko compat apk remove <包>                移除 apk
+  motoko compat glibc status                   查看 glibc 运行库
+  motoko compat glibc selftest                 运行 glibc 自检
+  motoko compat glibc run <二进制> [参数]      用对应架构 loader 运行 glibc ELF
+兼容命令：apt / apt-get / dpkg / dpkg-query / apk
+  只处理 .deb/.apk 文件与本地索引，不联网；系统包管理器仍是 motoko pkg。

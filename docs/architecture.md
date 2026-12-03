@@ -64,7 +64,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 
 ## 7. 墨语言化进度（谁真的是 mo 写的）
 
-发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.31）：
+发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.32）：
 
 | 组件 | 实现 | 产物 | 状态 |
 |---|---|---|---|
@@ -77,7 +77,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | `motoko pkg` 全部子命令（含 repo/status/build/update，tar+gzip 真打包） | mo | `motoko-pkg` | 已完成 |
 | `motoko compat`（status/deb/apk/glibc/path，ar+tar+tar.gz+tar.xz 解包） | mo | `motoko-compat` | 已完成（含 xz 载荷） |
 | SELinux 兼容层（MSP：模式/上下文/labels/审批与审计/策略） | mo | `motoko-mo selinux` | 已完成（17 个命令面，含类型白名单校验） |
-| `motoko` 入口 shim | bash | `/usr/bin/motoko` | **纯转发层**（610 行）：`info`/`version`/`init`/`boot`/`compat`/`selinux` 全部 `exec` 到 mo，只剩帮助文本与 shell 启动 |
+| `motoko` 整机入口（分派/帮助/转发/shell 启动） | mo | `/usr/bin/motoko`（ELF 本体） | 已完成：不再有 bash 入口，帮助文本在 `/usr/share/motoko/help/*.txt`；旧脚本归档 `docs/legacy/motoko.bash` |
 | `/usr/local/bin` 标准命令名（chcon/restorecon/matchpathcon/runcon/getenforce/setenforce/sestatus/selinuxenabled/ls -Z） | mo | shim `exec motoko-mo selinux` | 已完成；`msp-lib.sh` 已删除 |
 | `motoko doctor`（14 项自检） | mo | `motoko-mo` | 已完成 |
 | `motoko init deps`（依赖表 + 拓扑） | mo | `motoko-mo` | 已完成 |

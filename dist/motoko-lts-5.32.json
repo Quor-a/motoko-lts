@@ -1,0 +1,18 @@
+{
+  "name": "Motoko LTS",
+  "version": "1.0",
+  "rootfs": "5.32",
+  "app": "5.5.46",
+  "base": "Motoko Bootstrap 1.0（自组装，非发行版替换）",
+  "format": "proot rootfs tar.xz（Android 应用内直接运行，无需 root）",
+  "built_at": "2026-12-03T17:34:12Z",
+  "note": "/usr/bin/motoko 改为墨语言 ELF 本体；bash 入口归档 docs/legacy；帮助文本外置 /usr/share/motoko/help",
+  "artifacts": [
+    {
+      "arch": "aarch64",
+      "file": "motoko-lts-5.32-arm64.tar.xz",
+      "bytes": 17404080,
+      "sha256": "96172a3fe72db986b8f308d8e14b0b6b88a05cfe5c7307012cd4ba02c876ff76"
+    }
+  ]
+}

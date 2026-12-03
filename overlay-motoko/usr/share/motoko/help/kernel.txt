@@ -1,0 +1,7 @@
+motoko kernel — MoKernel 用户态 ELF 执行器（不是 Linux 内核）
+  motoko kernel status              查看执行器与支持的 ELF
+  motoko kernel run <ELF> [参数]    映射 PT_LOAD、重定位并跳转 entry
+  motoko kernel test                运行内置静态 ELF 自检
+  motoko run <ELF> [参数]           同 kernel run
+限制：支持静态 ET_EXEC / static-pie ET_DYN；带 PT_INTERP 的动态 ELF
+      请走 motoko compat glibc run。无 root Android 不能替换 Linux 内核。

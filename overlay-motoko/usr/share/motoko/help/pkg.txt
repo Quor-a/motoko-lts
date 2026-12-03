@@ -1,0 +1,13 @@
+motoko pkg — Motoko 原生包管理器（.mpk）
+  motoko pkg status                 查看包管理状态
+  motoko pkg list                   已安装原生包
+  motoko pkg search <关键词>        搜索原生仓库
+  motoko pkg info <包>              查看包信息
+  motoko pkg install <包|.mpk>      安装原生包
+  motoko pkg install <file.deb>     转 deb 兼容安装
+  motoko pkg install <file.apk>     转 apk 兼容安装
+  motoko pkg remove <包>            移除原生包
+  motoko pkg update                 重建仓库索引
+  motoko pkg build <目录>           构建 .mpk（manifest + payload/）
+  motoko pkg repo                   输出仓库路径
+说明：motoko pkg 是 Motoko 自己的包管理器；apt/dpkg/apk 只是兼容入口。

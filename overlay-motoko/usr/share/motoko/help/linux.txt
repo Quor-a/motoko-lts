@@ -1,0 +1,7 @@
+motoko linux — 用户空间 Linux 虚拟环境
+  motoko linux status                 环境与命名空间可见性
+  motoko linux doctor                 逐项检查（procfs / syscall / mounts）
+  motoko linux init                   初始化 /data 目录布局
+  motoko linux mounts                 可见挂载点
+  motoko linux kernel                 内核信息（uname / 版本）
+说明：proot 用户空间，共享 Android 内核，不替换内核。

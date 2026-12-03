@@ -1,0 +1,4 @@
+motoko selinux — 用户空间 SELinux 兼容层
+  motoko selinux status|getenforce|setenforce|mode
+  motoko selinux context|label|restorecon|check|policy|audit
+说明：策略与标签在 /data/motoko/security；不读写 Android 系统 SELinux。

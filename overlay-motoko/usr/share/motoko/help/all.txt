@@ -1,0 +1,56 @@
+Motoko LTS 完整命令查询
+系统
+  motoko info                         系统身份与状态
+  motoko version                      版本、架构、代号
+  motoko doctor                       用户态自检
+  motoko shell                        查看默认 shell（msh）
+  motoko init start [服务表]          后台启动 init 层（默认 /etc/motoko/services.conf）
+  motoko init run [服务表]            前台运行（当 PID 1 / 调试用）
+  motoko init status                  服务表 + pid/gen/状态 + 存活
+  motoko init reload                  增量重载：命令没变的不动，新增启动，缺失停止
+  motoko init stop                    优雅停止（SIGTERM 各服务，2s 后 SIGKILL）
+  motoko init enable <名> <规格>      写 /etc/motoko/services.d/<名>.conf
+  motoko init disable <名>            删该文件
+  motoko init list                    列出 services.d 里启用的服务
+  motoko init deps                    打印服务依赖（after=）与推导出的启动顺序
+  motoko init restart [名|序号...]    重启指定服务；不带参数=全部在跑的重启
+  motoko boot [服务表]                幂等开机：init 没跑就拉起（登录 profile 自动调用）
+  motoko init logs <名|序号> [行数]   看该服务日志尾部
+  motoko service                      墨语言实现的服务视图（pid/gen/状态/存活）
+  motoko shell bash                   进入 bash 兼容模式
+  motoko data ...                     用户空间 /data：status|init|path|layout|usage
+  motoko linux ...                    用户空间 Linux 虚拟环境：status|doctor|init|mounts
+  motoko selinux ...                  用户空间 SELinux：status|getenforce|setenforce|check
+  motoko help [主题]                  本帮助；主题：pkg compat kernel data linux selinux shell init all
+
+包管理（原生）
+  motoko pkg status|list|search|info|install|remove|update|build|repo
+  motoko pkg install <file.deb>       转 deb 兼容安装
+  motoko pkg install <file.apk>       转 apk 兼容安装
+
+外部格式兼容
+  motoko compat status
+  motoko compat path [deb|apk|glibc|all]
+  motoko compat deb install|list|info|remove|run
+  motoko compat apk install|list|info|remove
+  motoko compat glibc status|selftest|run
+  apt / apt-get / dpkg / dpkg-query / apk   兼容命令（本地文件，不联网）
+
+执行器
+  motoko kernel status|run|test
+  motoko run <ELF> [参数]             静态 ELF；动态 ELF 用 compat glibc run
+
+常用路径
+  /opt/compat/deb/root                deb 兼容根
+  /opt/compat/apk/root                apk 兼容根
+  /opt/compat/glibc/<arch>            glibc 运行库
+  /usr/lib/motoko/repo                原生 .mpk 仓库
+  /var/lib/motoko/native.tsv          原生安装数据库
+
+示例
+  motoko info
+  motoko pkg install /root/demo.mpk
+  motoko compat deb install /root/demo.deb && motoko compat deb run demo
+  motoko compat apk install /root/demo.apk && apk list
+  motoko compat glibc selftest
+  motoko kernel test

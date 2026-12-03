@@ -1,0 +1,5 @@
+Motoko Shell
+  msh                    默认交互 shell；/bin/sh -> /usr/bin/msh
+  motoko shell           查看 shell 状态
+  motoko shell bash      进入 bash 兼容模式（不是系统本体）
+  bash -lc '<命令>'      兼容脚本入口；普通任务优先用 msh

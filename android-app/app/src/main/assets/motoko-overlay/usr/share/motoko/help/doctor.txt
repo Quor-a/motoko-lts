@@ -1,0 +1,4 @@
+系统状态
+  motoko info            系统身份、架构、shell、包管理器、glibc、MoKernel、存储
+  motoko version         版本与架构
+  motoko doctor          自检：ID=motoko、msh、motoko 入口、仓库、glibc、mmk、/sdcard
