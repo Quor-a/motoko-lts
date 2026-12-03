@@ -962,7 +962,8 @@ Motoko LTS 完整命令查询
   motoko version                      版本、架构、代号
   motoko doctor                       用户态自检
   motoko shell                        查看默认 shell（msh）
-  motoko init [服务表]                启动 init 层（服务表驱动、崩溃重启）
+  motoko init [服务表]                启动 init 层（服务表驱动、崩溃重启、SIGHUP 重载）
+  motoko init status                  查看 init 拉起的服务与存活
   motoko shell bash                   进入 bash 兼容模式
   motoko data ...                     用户空间 /data：status|init|path|layout|usage
   motoko linux ...                    用户空间 Linux 虚拟环境：status|doctor|init|mounts
@@ -1017,6 +1018,23 @@ cmd_shell() {
 
 cmd_init() {
   # init 层：服务表驱动的进程监督（moinit，墨语言写）。
+  local sub="${1:-run}"
+  if [ "$sub" = status ]; then
+    local f=/var/run/motoko/sv.tsv
+    [ -r "$f" ] || f=/tmp/motoko-sv.tsv
+    [ -r "$f" ] || { warn "没有状态文件（init 还没跑过）"; return 1; }
+    printf '%-4s %-8s %-4s %-4s %-20s %s\n' 序 PID GEN 状态 命令 存活
+    while IFS=$'\t' read -r idx pid gen st cmd; do
+      [ -n "${idx:-}" ] || continue
+      local alive=-
+      if [ -n "${pid:-}" ] && [ "$pid" -gt 0 ] 2>/dev/null; then
+        if kill -0 "$pid" 2>/dev/null; then alive=up; else alive=down; fi
+      fi
+      printf '%-4s %-8s %-4s %-4s %-20s %s\n' "$idx" "$pid" "$gen" "$st" "$cmd" "$alive"
+    done < "$f"
+    echo "${c_dim}状态文件: $f${c_off}"
+    return 0
+  fi
   local svc="${1:-${MOTOKO_SERVICES:-/etc/motoko/services.conf}}"
   local bin=/usr/lib/motoko/bin/moinit
   [ -x "$bin" ] || { bad "moinit 缺失：$bin"; return 1; }
