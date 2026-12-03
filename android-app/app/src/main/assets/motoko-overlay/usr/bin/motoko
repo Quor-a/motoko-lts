@@ -1070,7 +1070,7 @@ cmd_init() {
   # 控制面已整块迁到墨语言实现（/usr/lib/motoko/bin/motoko-mo）。
   # 这里只做转发：同一份实现，不再 bash/mo 双份逻辑各自漂移。
   case "$sub" in
-  status|reload|stop|restart|list|enable|disable|logs)
+  status|reload|stop|restart|list|enable|disable|logs|deps)
     if [ -x /usr/lib/motoko/bin/motoko-mo ]; then
       exec /usr/lib/motoko/bin/motoko-mo init "$@"
     fi ;;
@@ -1246,69 +1246,7 @@ cmd_init() {
     [ -r "$ld2/sv$hit2.log" ] || { bad "没有日志：$ld2/sv$hit2.log"; return 1; }
     tail -n "$n" "$ld2/sv$hit2.log"
     return 0 ;;
-  deps)
-    # 读主表 + services.d，抽出「程序 basename」与 after= 依赖，给出依赖表与启动顺序
-    local dd=/etc/motoko/services.d
-    local names=() deps=() line base dep f
-    _init_deps_line() {
-      local ln="$1" prog b d
-      [ -n "$ln" ] || return 0
-      case "$ln" in \#*|"") return 0 ;; esac
-      prog="${ln%%|*}"
-      prog="${prog#"${prog%%[![:space:]]*}"}"
-      b="${prog%% *}"; b="${b##*/}"
-      [ -n "$b" ] || return 0
-      d=""
-      case "$ln" in
-        *after=*) d="${ln##*after=}"; d="${d%%|*}"; d="$(printf '%s' "$d" | tr -d ' \t')" ;;
-      esac
-      names+=("$b"); deps+=("$d")
-    }
-    if [ -r "$svcd" ]; then
-      while IFS= read -r line; do _init_deps_line "$line"; done < "$svcd"
-    fi
-    if [ -d "$dd" ]; then
-      for f in "$dd"/*.conf; do
-        [ -f "$f" ] || continue
-        while IFS= read -r line; do _init_deps_line "$line"; done < "$f"
-      done
-    fi
-    if [ "${#names[@]}" -eq 0 ]; then echo "没有服务（$svcd 与 $dd 都为空）"; return 0; fi
-    printf '%-20s %s\n' 服务 依赖
-    local k
-    for k in "${!names[@]}"; do
-      printf '%-20s %s\n' "${names[$k]}" "${deps[$k]:--}"
-    done
-    # 拓扑顺序：每轮挑依赖都已就绪的，无进展则剩下的标为「不可达（依赖缺失或成环）」
-    local done_n=0 done_list=" " order="" prog found i d ok
-    while [ "$done_n" -lt "${#names[@]}" ]; do
-      prog=0
-      for i in "${!names[@]}"; do
-        case "$done_list" in *" ${names[$i]} "*) continue ;; esac
-        ok=1
-        d="${deps[$i]:-}"
-        if [ -n "$d" ]; then
-          local IFS_old="$IFS"; IFS=','
-          for dep in $d; do
-            case "$done_list" in *" $dep "*) ;; *) ok=0 ;; esac
-          done
-          IFS="$IFS_old"
-        fi
-        if [ "$ok" -eq 1 ]; then
-          order="$order ${names[$i]}"
-          done_list="$done_list ${names[$i]} "
-          done_n=$((done_n + 1)); prog=1
-        fi
-      done
-      [ "$prog" -eq 1 ] || break
-    done
-    echo "启动顺序：$(printf '%s' "$order" | sed 's/^ //; s/ / → /g')"
-    local left=()
-    for i in "${!names[@]}"; do
-      case "$done_list" in *" ${names[$i]} "*) ;; *) left+=("${names[$i]}") ;; esac
-    done
-    [ "${#left[@]}" -eq 0 ] || echo "不可达（依赖缺失或成环）：${left[*]}"
-    return 0 ;;
+  deps) exec /usr/lib/motoko/bin/motoko-mo init deps ;;
   list)
     local dd=/etc/motoko/services.d
     if [ ! -d "$dd" ]; then echo "没有启用的服务（$dd 不存在）"; return 0; fi
@@ -1375,40 +1313,6 @@ cmd_boot() {
   return 1
 }
 
-cmd_doctor() {
-  local fails=0
-  echo "${c_bold}Motoko 自检${c_off}"
-  . /etc/os-release 2>/dev/null
-  [ "${ID:-}" = motoko ] && ok "系统身份：ID=motoko" || { bad "系统身份不是 motoko（ID=${ID:-?}）"; fails=$((fails+1)); }
-  [ -x /bin/msh ] && ok "默认 shell msh 存在" || { bad "msh 缺失"; fails=$((fails+1)); }
-  [ -x /bin/bash ] && ok "bash 兼容层存在" || warn "bash 兼容层缺失"
-  [ -x /usr/bin/motoko ] && ok "motoko 入口存在" || { bad "motoko 缺失"; fails=$((fails+1)); }
-  if [ -r /etc/motoko-version ]; then
-    ok "rootfs 版本：$(sed -n 's/^ROOTFS_VERSION=//p' /etc/motoko-version)（构建 $(sed -n 's/^BUILT_AT=//p' /etc/motoko-version)）"
-  else
-    warn "rootfs 未标注版本（/etc/motoko-version 缺失）"
-  fi
-  local ipf
-  if ipf="$(init_pidfile)" && kill -0 "$(cat "$ipf" 2>/dev/null)" 2>/dev/null; then
-    ok "init 层运行中 pid=$(cat "$ipf")"
-  else
-    warn "init 层未运行（motoko boot 拉起）"
-  fi
-  [ -d "$REPO" ] && ok "原生包仓库存在" || warn "原生包仓库为空"
-  if [ -x "$(glibc_loader)" ]; then ok "glibc 兼容运行库存在（$(glibc_arch)）"; else warn "glibc 兼容运行库缺失（$(glibc_arch)）"; fi
-  if [ -x /usr/bin/mmk ]; then
-    if /usr/bin/mmk /opt/compat/mokernel/hello-static >/dev/null 2>&1 || /usr/bin/mmk /opt/compat/mokernel/hello-static-pie >/dev/null 2>&1; then
-      ok "MoKernel 用户态 ELF 执行器自检通过"
-    else warn "MoKernel 存在但自检未通过"; fi
-  else warn "MoKernel 执行器未安装"; fi
-  if grep -q 'ubuntu\|alpine\|debian' /etc/os-release 2>/dev/null; then bad "系统身份仍含外部发行版"; fails=$((fails+1)); else ok "系统身份不含 Ubuntu/Alpine/Debian"; fi
-  [ -d /sdcard ] && { [ -w /sdcard ] && ok "/sdcard 可写" || warn "/sdcard 只读"; } || warn "/sdcard 未挂载"
-  [ -d /sys/kernel ] && ok "Linux /sys 可读" || warn "Linux /sys 不可读"
-  [ -c /dev/null ] && ok "Linux /dev/null 是设备节点" || warn "Linux /dev/null 不是设备节点"
-  echo; [ "$fails" -eq 0 ] && echo "结论：Motoko 用户态健康。" || echo "结论：$fails 项未通过。"
-  [ "$fails" -eq 0 ]
-}
-
 ensure_mo_exec
 ensure_tmux_entry
 
@@ -1431,7 +1335,9 @@ case "${1:-help}" in
     if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo boot "$@"; fi
     cmd_boot "$@" ;;
   shell) shift; [ "${1:-}" = bash ] && exec /bin/bash -l || cmd_shell ;;
-  doctor) cmd_doctor ;;
+  doctor)
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo doctor; fi
+    bad "motoko-mo 缺失，doctor 不可用（自检逻辑只有墨语言这一份）"; return 1 ;;
   service|svc)
     if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo service; fi
     warn "motoko-mo 缺失，无法列出服务（用 motoko init status）"; return 1 ;;
