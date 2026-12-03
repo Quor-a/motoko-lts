@@ -75,14 +75,17 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | 多路复用器（窗口/分屏/布局/缩放/改名/持久化 state） | mo | `/usr/lib/motoko/bin/mux` | 已完成（v31） |
 | shell 主体 | mo | `msh`（msh-mo） | 已完成 |
 | `motoko pkg` 全部子命令（含 repo/status/build/update，tar+gzip 真打包） | mo | `motoko-pkg` | 已完成 |
-| `motoko` 入口 shim | bash | `/usr/bin/motoko` | **兼容层**：`info`/`init`/`boot`/`doctor`/`pkg`/`build` 全部 `exec` 到 mo；只剩 `linux`/`compat`/`kernel`/`data`/`selinux` 的编排还在 bash |
+| `motoko` 入口 shim | bash | `/usr/bin/motoko` | **兼容层**：`info`/`init`/`boot`/`doctor`/`pkg`/`build` 全部 `exec` 到 mo；只剩 `compat` 域（deb/apk/glibc）与 `selinux` 兼容入口还在 bash |
 | `motoko doctor`（14 项自检） | mo | `motoko-mo` | 已完成 |
 | `motoko init deps`（依赖表 + 拓扑） | mo | `motoko-mo` | 已完成 |
+| `motoko linux`（status/doctor/init/mounts/kernel，procfs+syscall） | mo | `motoko-mo` | 已完成 |
+| `motoko kernel`（status/run/test，execve mmk） | mo | `motoko-mo` | 已完成 |
+| `motoko data`（status/init/path/layout/usage，du/df 自算） | mo | `motoko-mo` | 已完成 |
 
 原则：**能迁的迁，不迁的不假装**。bash 脚本只保留尚未迁移的运维子命令，且一旦对应 mo 实现就位就改成 `exec` 转发，避免两份逻辑各自漂移（`init` 已按此处理）。新写功能一律进 `motoko-mo`。
 
 ## 8. 下一步
 
-1. `compat`（deb/apk/glibc 域）与 `linux` 编排迁移。
+1. `compat` 域（deb/apk/glibc）迁移 —— 这是唯一还需要外部工具的一块。
 2. 入口 shim 收敛：`pkg` 之外的分发也能全部落到 `motoko-mo`，bash 降为纯兼容层。
 3. arm64 真机上补测 mo 控制面的 `/proc/<pid>` 存活判断（proot 无 PID namespace，构建机只能验逻辑）。
