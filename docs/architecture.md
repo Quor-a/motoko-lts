@@ -61,3 +61,27 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 - Android 无 root 不能替换 Linux 内核；`mmk` 是用户态执行器，不是内核替代品。
 - `msh` 目前是 Motoko 入口层，交互解析仍借 bash。
 - `.deb` / `.apk` 兼容安装不等于 `motoko pkg`；兼容域里的 ELF 需要显式选择 glibc 或 `mmk` 执行路径。
+
+## 7. 墨语言化进度（谁真的是 mo 写的）
+
+发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.25）：
+
+| 组件 | 实现 | 产物 | 状态 |
+|---|---|---|---|
+| init 守护进程（服务表、依赖排序、SIGHUP 增量重载、PID1 subreaper） | mo | `/usr/lib/motoko/bin/moinit` | 已完成（v8） |
+| `motoko init` 控制面 `status/reload/stop/restart/list/enable/disable/logs` | mo | `motoko-mo` | 已完成 |
+| `motoko boot`（幂等拉起 init） | mo | `motoko-mo` | 已完成 |
+| `motoko info` | mo | `motoko-mo` | 已完成 |
+| 多路复用器（窗口/分屏/布局/缩放/改名/持久化 state） | mo | `/usr/lib/motoko/bin/mux` | 已完成（v31） |
+| shell 主体 | mo | `msh`（msh-mo） | 已完成 |
+| `motoko pkg` / `.mpk` 打包 | mo | `motoko-pkg` | 已完成 |
+| `motoko` 入口 shim | bash | `/usr/bin/motoko` | **兼容层**：`info`/`init *`/`boot` 直接 `exec` 到 mo；`pkg`/`linux`/`compat`/`doctor` 仍是 bash 实现 |
+| `motoko doctor` / `init deps` | bash | 同上 | 未迁 |
+
+原则：**能迁的迁，不迁的不假装**。bash 脚本只保留尚未迁移的运维子命令，且一旦对应 mo 实现就位就改成 `exec` 转发，避免两份逻辑各自漂移（`init` 已按此处理）。新写功能一律进 `motoko-mo`。
+
+## 8. 下一步
+
+1. `motoko doctor`、`init deps` 迁 mo。
+2. 入口 shim 收敛：`pkg` 之外的分发也能全部落到 `motoko-mo`，bash 降为纯兼容层。
+3. arm64 真机上补测 mo 控制面的 `/proc/<pid>` 存活判断（proot 无 PID namespace，构建机只能验逻辑）。
