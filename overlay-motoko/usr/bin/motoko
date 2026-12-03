@@ -965,13 +965,14 @@ Motoko LTS 完整命令查询
   motoko init start [服务表]          后台启动 init 层（默认 /etc/motoko/services.conf）
   motoko init run [服务表]            前台运行（当 PID 1 / 调试用）
   motoko init status                  服务表 + pid/gen/状态 + 存活
-  motoko init reload                  冷重载：全停 → 重读表 → 全起
+  motoko init reload                  增量重载：命令没变的不动，新增启动，缺失停止
   motoko init stop                    优雅停止（SIGTERM 各服务，2s 后 SIGKILL）
   motoko init enable <名> <规格>      写 /etc/motoko/services.d/<名>.conf
   motoko init disable <名>            删该文件
   motoko init list                    列出 services.d 里启用的服务
   motoko init deps                    打印服务依赖（after=）与推导出的启动顺序
-  motoko init restart <名|序号>       单服务重启（SIGTERM，靠策略自动拉起）
+  motoko init restart [名|序号...]    重启指定服务；不带参数=全部在跑的重启
+  motoko boot [服务表]                幂等开机：init 没跑就拉起（登录 profile 自动调用）
   motoko init logs <名|序号> [行数]   看该服务日志尾部
   motoko service                      墨语言实现的服务视图（pid/gen/状态/存活）
   motoko shell bash                   进入 bash 兼容模式
@@ -1308,6 +1309,33 @@ cmd_init() {
   esac
 }
 
+cmd_boot() {
+  # 幂等开机：init 没在跑就拉起来（moinit 自带单实例守卫，重复调用安全）
+  local pf ip svc
+  svc="${1:-/etc/motoko/services.conf}"
+  if pf="$(init_pidfile)"; then
+    ip="$(cat "$pf" 2>/dev/null)"
+    if [ -n "$ip" ] && kill -0 "$ip" 2>/dev/null; then
+      echo "init 已在运行 pid=$ip"
+      return 0
+    fi
+  fi
+  [ -x /usr/lib/motoko/bin/moinit ] || { bad "moinit 缺失：/usr/lib/motoko/bin/moinit"; return 1; }
+  [ -r "$svc" ] || warn "服务表不存在：$svc（init 将空闲待命）"
+  /usr/lib/motoko/bin/moinit --daemon "$svc" || { bad "拉起 init 失败"; return 1; }
+  local i2=0
+  while [ "$i2" -lt 30 ]; do
+    pf="$(init_pidfile)" && break
+    sleep 0.1; i2=$((i2+1))
+  done
+  if pf="$(init_pidfile)"; then
+    echo "init 已启动 pid=$(cat "$pf")  服务表=$svc"
+    return 0
+  fi
+  bad "init 未能写出 init.pid"
+  return 1
+}
+
 cmd_doctor() {
   local fails=0
   echo "${c_bold}Motoko 自检${c_off}"
@@ -1348,6 +1376,7 @@ case "${1:-help}" in
   kernel) shift; cmd_kernel "$@" ;;
   run) shift; cmd_kernel run "$@" ;;
   init) shift; cmd_init "$@" ;;
+  boot) shift; cmd_boot "$@" ;;
   shell) shift; [ "${1:-}" = bash ] && exec /bin/bash -l || cmd_shell ;;
   doctor) cmd_doctor ;;
   service|svc)
