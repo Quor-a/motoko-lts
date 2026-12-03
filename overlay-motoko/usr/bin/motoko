@@ -1067,6 +1067,14 @@ init_logdir() {
 cmd_init() {
   # init 层（moinit，墨语言写）：服务表驱动的进程监督 + 控制面。
   local sub="${1:-start}"
+  # 控制面已整块迁到墨语言实现（/usr/lib/motoko/bin/motoko-mo）。
+  # 这里只做转发：同一份实现，不再 bash/mo 双份逻辑各自漂移。
+  case "$sub" in
+  status|reload|stop|restart|list|enable|disable|logs)
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then
+      exec /usr/lib/motoko/bin/motoko-mo init "$@"
+    fi ;;
+  esac
   local bin=/usr/lib/motoko/bin/moinit
   local svcd=/etc/motoko/services.conf
   local pf svc ip i
@@ -1418,7 +1426,10 @@ case "${1:-help}" in
   kernel) shift; cmd_kernel "$@" ;;
   run) shift; cmd_kernel run "$@" ;;
   init) shift; cmd_init "$@" ;;
-  boot) shift; cmd_boot "$@" ;;
+  boot)
+    shift
+    if [ -x /usr/lib/motoko/bin/motoko-mo ]; then exec /usr/lib/motoko/bin/motoko-mo boot "$@"; fi
+    cmd_boot "$@" ;;
   shell) shift; [ "${1:-}" = bash ] && exec /bin/bash -l || cmd_shell ;;
   doctor) cmd_doctor ;;
   service|svc)

@@ -1,0 +1,18 @@
+{
+  "name": "Motoko LTS",
+  "version": "1.0",
+  "rootfs": "5.25",
+  "app": "5.1.7",
+  "base": "Motoko Bootstrap 1.0（自组装，非发行版替换）",
+  "format": "proot rootfs tar.xz（Android 应用内直接运行，无需 root）",
+  "built_at": "2026-12-03T16:13:03Z",
+  "note": "motoko 控制面整块转墨语言（init status/reload/stop/restart/list/enable/disable/logs + boot）；修 usleep_safe 槽间距",
+  "artifacts": [
+    {
+      "arch": "aarch64",
+      "file": "motoko-lts-5.25-arm64.tar.xz",
+      "bytes": 17313404,
+      "sha256": "dd1b2b0312552b319ba4d05be874ba344660ac1dcdc2df606fc9bdda07b18175"
+    }
+  ]
+}
