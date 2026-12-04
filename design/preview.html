@@ -119,4 +119,49 @@ h1{font-weight:600;font-size:30px;line-height:1.18;font-weight:500;color:var(--i
   <div class="btnbar"><div class="btn bp">保存</div><div class="btn bs">恢复默认</div></div>
   <div class="foot">Motoko LTS · 5.5.62-mo</div>
 </div>
+
+<div class="phone">
+  <div class="status"><span>13:55</span><span>5G · 83%</span></div>
+  <div style="display:flex;align-items:center;padding:10px 14px 9px">
+    <div style="width:22px;height:14px;border-top:1.5px solid var(--ink2);border-bottom:1.5px solid var(--ink2);flex:none"></div>
+    <div style="flex:1;padding-left:14px">
+      <div style="font-size:20px;font-weight:600;color:var(--ink);letter-spacing:-.01em">构建 mux 会话</div>
+      <div style="font-family:'DejaVu Sans Mono',monospace;font-size:11px;color:var(--muted);letter-spacing:.06em;margin-top:3px">AGENT · deepseek-v3 · 空闲</div>
+    </div>
+    <div style="color:var(--ink2);margin-left:10px;font-size:15px">+</div>
+    <div style="color:var(--ink2);margin-left:12px;font-size:15px">⚙</div>
+  </div>
+  <div style="height:1px;background:var(--line2)"></div>
+  <div style="padding:0 20px;flex:1;overflow:hidden">
+    <div style="border-top:1px solid var(--line);padding-top:8px;margin-top:14px">
+      <div style="display:flex;justify-content:space-between;font-family:'DejaVu Sans Mono',monospace;font-size:11px;letter-spacing:.1em">
+        <span style="color:var(--copper)">YOU / 指令</span><span style="color:var(--muted)">13:52</span></div>
+      <div style="font-size:15px;line-height:1.5;color:var(--ink);margin-top:6px">把 mux 的会话文件改成按 pid 校验，别再读 tsv 当权威源。</div>
+    </div>
+    <div style="padding:16px 0 12px">
+      <div style="display:flex;align-items:center;gap:8px">
+        <span style="color:var(--green);font-size:12px">✦</span>
+        <span style="font-family:'DejaVu Sans Mono',monospace;font-size:11px;letter-spacing:.1em;color:var(--green)">AGENT</span>
+        <span style="font-family:'DejaVu Sans Mono',monospace;font-size:11px;color:var(--faint);margin-left:auto">13:53 · 2 步</span>
+      </div>
+      <div style="font-size:15px;line-height:1.6;color:var(--ink);margin-top:8px">改好了。list 现在扫 <span style="font-family:monospace;background:var(--card2);padding:1px 5px;border-radius:4px">/tmp/mux-*.pid</span>，逐个 <span style="font-family:monospace;background:var(--card2);padding:1px 5px;border-radius:4px">/proc/&lt;pid&gt;</span> 探活，死的当场清 socket 和 pid 文件，tsv 退化成缓存。</div>
+      <div style="margin-top:10px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--card)">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="font-family:monospace;font-size:11px;color:var(--green)">✓</span>
+          <span style="font-family:'DejaVu Sans Mono',monospace;font-size:12px;color:var(--ink)">edit tools/mux.mo</span>
+          <span style="font-family:'DejaVu Sans Mono',monospace;font-size:11px;color:var(--faint);margin-left:auto">+38 −21</span>
+        </div>
+        <div style="font-family:'DejaVu Sans Mono',monospace;font-size:11px;color:var(--muted);margin-top:6px;line-height:1.6">活 pid → detached · 死 pid → stale 并删文件 · 幽灵行不出现</div>
+      </div>
+    </div>
+  </div>
+  <div style="padding:4px 12px 10px">
+    <div style="display:flex;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:3px 4px">
+      <div style="width:38px;height:42px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:16px">+</div>
+      <div style="flex:1;font-size:15px;color:var(--faint);padding:10px 2px">交给 MoAgent 一个任务…</div>
+      <div style="width:40px;height:40px;border-radius:20px;background:var(--green);display:flex;align-items:center;justify-content:center;color:#fff;font-size:13px">↑</div>
+    </div>
+    <div style="text-align:center;font-size:11px;color:var(--faint);margin-top:6px">工具会真实执行 · 截图 / 终端 / Shizuku / 文件</div>
+  </div>
+</div>
 </body>

@@ -49,6 +49,15 @@ public final class MoUi {
     public static final int YELLOW = 0xFFA77B2E;
     public static final int RED = 0xFFB04A3E;
 
+    // 深色工作面（终端 / 编辑器 / 预览）：与纸面共用同一套字阶，只换表面
+    public static final int TERM_BG = 0xFF12160F;
+    public static final int TERM_BAR = 0xFF191E17;
+    public static final int TERM_INK = 0xFFDDD8C8;
+    public static final int TERM_MUTED = 0xFF8C948A;
+    public static final int TERM_FAINT = 0xFF5D6659;
+    public static final int TERM_ACCENT = 0xFF7FB79A;
+    public static final int TERM_LINE = 0xFF293225;
+
     public static final Typeface MONO = Typeface.MONOSPACE;
     public static final Typeface SERIF = Typeface.create("serif", Typeface.NORMAL);
 

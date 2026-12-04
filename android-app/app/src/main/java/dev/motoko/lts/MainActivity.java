@@ -325,7 +325,7 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(label);
         t.setTextColor(color);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         t.setTypeface(Typeface.MONOSPACE);
         t.setLetterSpacing(0.12f);
         t.setGravity(Gravity.CENTER);

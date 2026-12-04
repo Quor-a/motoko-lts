@@ -233,7 +233,7 @@ public final class RichView extends LinearLayout {
         TextView tag = new TextView(activity);
         tag.setText(lang.length() == 0 ? "code" : lang.toUpperCase());
         tag.setTextColor(0xFF9FB3A4);
-        tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         tag.setTypeface(Typeface.MONOSPACE);
         tag.setLetterSpacing(0.12f);
         head.addView(tag, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -275,7 +275,7 @@ public final class RichView extends LinearLayout {
     private TextView act(String label, Runnable r) {
         TextView t = new TextView(activity);
         t.setText(label);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         t.setTextColor(0xFFC9D6CB);
         t.setPadding(dp(8), dp(4), dp(8), dp(4));
         t.setClickable(true);
@@ -324,7 +324,7 @@ public final class RichView extends LinearLayout {
         box.setPadding(dp(8), dp(6), dp(8), dp(6));
         TextView tv = new TextView(activity);
         tv.setText(table);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tv.setTypeface(Typeface.MONOSPACE);
         tv.setTextColor(INK);
         tv.setHorizontallyScrolling(true);

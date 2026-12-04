@@ -169,7 +169,7 @@ public class SettingsActivity extends Activity {
 
         TextView footer = new TextView(this);
         footer.setText("MoAgent · Android agent runtime\n" + t("中文默认，可切换英文", "Chinese by default, English available"));
-        footer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        footer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         footer.setTextColor(0xFF9A9E93);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(24), 0, 0);
@@ -200,7 +200,7 @@ public class SettingsActivity extends Activity {
         col.addView(title);
         TextView sub = new TextView(this);
         sub.setText("MOAGENT / CONTROL");
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         sub.setTextColor(MUTED);
         sub.setLetterSpacing(0.14f);
         sub.setTypeface(Typeface.MONOSPACE);
@@ -214,7 +214,7 @@ public class SettingsActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(VERTICAL);
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        card.setBackground(bg(0xFF26362E, 18, 0, 0));
+        card.setBackground(bg(MoUi.TERM_BG, 14, MoUi.TERM_LINE, 1));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(18);
@@ -222,33 +222,33 @@ public class SettingsActivity extends Activity {
 
         TextView kicker = new TextView(this);
         kicker.setText("AGENT STATUS");
-        kicker.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
-        kicker.setTextColor(0xFF9FC2AE);
+        kicker.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        kicker.setTextColor(MoUi.TERM_ACCENT);
         kicker.setLetterSpacing(0.14f);
         kicker.setTypeface(Typeface.MONOSPACE);
         card.addView(kicker);
         heroState = new TextView(this);
         heroState.setText(t("随时接手一个任务", "Ready for a task"));
-        heroState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        heroState.setTextColor(0xFFF6F1E4);
-        heroState.setTypeface(Typeface.create("serif", Typeface.BOLD));
+        heroState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        heroState.setTextColor(MoUi.TERM_INK);
+        heroState.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         heroState.setPadding(0, dp(6), 0, 0);
         card.addView(heroState);
         TextView line = new TextView(this);
         line.setText(t("终端、Shizuku、截图、文件与视觉都在真实设备上执行。",
                 "Terminal, Shizuku, screenshots, files and vision execute on the real device."));
-        line.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        line.setTextColor(0xFFC8D4C9);
+        line.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        line.setTextColor(MoUi.TERM_MUTED);
         line.setPadding(0, dp(4), 0, dp(10));
         card.addView(line);
 
         TextView open = new TextView(this);
         open.setText(t("打开对话  →", "Open chat  →"));
-        open.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        open.setTextColor(0xFFF6F1E4);
-        open.setTypeface(Typeface.MONOSPACE);
-        open.setPadding(dp(10), dp(6), dp(10), dp(6));
-        open.setBackground(bg(0x22FFFFFF, 10, 0, 0));
+        open.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        open.setTextColor(MoUi.TERM_INK);
+        open.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        open.setPadding(dp(12), dp(8), dp(14), dp(8));
+        open.setBackground(bg(0x14FFFFFF, 8, MoUi.TERM_LINE, 1));
         open.setOnClickListener(v -> { MoUi.haptic(v); startActivity(new Intent(this, ChatActivity.class)); });
         card.addView(open);
         return card;
@@ -257,7 +257,7 @@ public class SettingsActivity extends Activity {
     private TextView groupTitle(String title, String sub) {
         TextView t = new TextView(this);
         t.setText(title.toUpperCase() + "   " + sub);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         t.setTextColor(COPPER);
         t.setLetterSpacing(0.1f);
         t.setTypeface(Typeface.MONOSPACE);
@@ -295,12 +295,13 @@ public class SettingsActivity extends Activity {
         col.setOrientation(VERTICAL);
         TextView name = new TextView(this);
         name.setText(title);
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         name.setTextColor(INK);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         col.addView(name);
         TextView val = new TextView(this);
         val.setText(value);
-        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         val.setTextColor(MUTED);
         val.setPadding(0, dp(2), 0, 0);
         val.setMaxLines(2);
@@ -308,8 +309,8 @@ public class SettingsActivity extends Activity {
         row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView chev = new TextView(this);
         chev.setText("›");
-        chev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        chev.setTextColor(0xFFB7B3A7);
+        chev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        chev.setTextColor(MoUi.FAINT);
         chev.setPadding(dp(6), 0, 0, 0);
         row.addView(chev);
         row.setTag(val);

@@ -263,7 +263,7 @@ public class ChatActivity extends Activity {
         });
         d.addView(compact);
         TextView foot = label("Motoko LTS · local-first", MUTED);
-        foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         d.addView(foot);
         refreshDrawer();
         return d;
@@ -290,7 +290,7 @@ public class ChatActivity extends Activity {
             text.addView(t);
             TextView meta = label(new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.US)
                     .format(new java.util.Date(s.updated)) + " · " + s.messages.size() + " 条", MUTED);
-            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             text.addView(meta);
             row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             TextView del = label("×", 0xFFB06A5E);
@@ -321,7 +321,7 @@ public class ChatActivity extends Activity {
         }
         if (memoryList.getChildCount() == 0) {
             TextView empty = label("尚无长期记忆。AI 可用 remember 工具写入。", MUTED);
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             memoryList.addView(empty);
         }
     }
@@ -405,7 +405,7 @@ public class ChatActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(10), dp(8), dp(10), dp(8));
+        bar.setPadding(dp(14), dp(10), dp(8), dp(9));
         bar.setBackgroundColor(PAPER);
 
         bar.addView(icon(MoIcon.MENU, INK, this::openDrawer));
@@ -415,18 +415,18 @@ public class ChatActivity extends Activity {
         titleBox.setPadding(dp(4), 0, dp(8), 0);
         titleView = new TextView(this);
         titleView.setText(session == null || session.title == null ? "MoAgent" : session.title);
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         titleView.setSingleLine(true);
-        titleView.setTypeface(Typeface.create("serif", Typeface.BOLD));
+        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         titleView.setTextColor(INK);
         titleView.setIncludeFontPadding(false);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleBox.addView(titleView);
         statusChip = new TextView(this);
         statusChip.setText(Lang.zh(this) ? "空闲" : "IDLE");
-        statusChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        statusChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         statusChip.setTextColor(MUTED);
-        statusChip.setLetterSpacing(0.08f);
+        statusChip.setLetterSpacing(0.06f);
         statusChip.setTypeface(Typeface.MONOSPACE);
         statusChip.setPadding(0, dp(2), 0, 0);
         statusChip.setSingleLine(true);
@@ -484,7 +484,7 @@ public class ChatActivity extends Activity {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.BOTTOM);
         card.setPadding(dp(4), dp(3), dp(4), dp(3));
-        card.setBackground(bg(CARD, 24, LINE, 1));
+        card.setBackground(bg(CARD, 12, LINE, 1));
 
         MoIcon attach = new MoIcon(this, MoIcon.PLUS, MUTED, dp(40));
         attach.action(() -> { MoUi.haptic(attach); attachSheet(); });
@@ -525,7 +525,7 @@ public class ChatActivity extends Activity {
         hint.setText(Lang.zh(this)
                 ? "工具会真实执行 · 截图 / 终端 / Shizuku / 文件"
                 : "Real execution · screenshot / terminal / Shizuku / files");
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         hint.setTextColor(0xFF9B9F94);
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(0, dp(4), 0, 0);
@@ -614,7 +614,7 @@ public class ChatActivity extends Activity {
             chip.setBackground(bg(0xFFEDE6D7, 12, LINE, 1));
             TextView tv = new TextView(this);
             tv.setText(kindLabel(a) + " · " + a.name + " · " + Attachment.human(a.size));
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             tv.setTextColor(INK);
             tv.setMaxWidth(dp(210));
             tv.setSingleLine(true);
@@ -1330,7 +1330,7 @@ public class ChatActivity extends Activity {
             t.setText(m.content);
             t.setTextColor(INK);
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            t.setLineSpacing(dp(4), 1.0f);
+            t.setLineSpacing(0, 1.5f);
             t.setTextIsSelectable(true);
             t.setPadding(0, dp(1), 0, dp(2));
             block.addView(t);
@@ -1343,9 +1343,9 @@ public class ChatActivity extends Activity {
     private TextView label(String text, int color) {
         TextView t = new TextView(this);
         t.setText(text);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         t.setTypeface(Typeface.MONOSPACE);
-        t.setLetterSpacing(0.08f);
+        t.setLetterSpacing(0.1f);
         t.setTextColor(color);
         t.setSingleLine(true);
         return t;
@@ -1442,7 +1442,7 @@ public class ChatActivity extends Activity {
         head.addView(rail, new LinearLayout.LayoutParams(dp(3), dp(13)));
         TextView spark = new TextView(this);
         spark.setText("THINKING");
-        spark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        spark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         spark.setTextColor(0xFF8B6A43);
         spark.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         spark.setLetterSpacing(0.10f);
@@ -1450,14 +1450,14 @@ public class ChatActivity extends Activity {
         head.addView(spark);
         TextView title = new TextView(this);
         title.setTag("thinkhead-" + m.id);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         title.setTextColor(0xFF9B9182);
         title.setTypeface(Typeface.MONOSPACE);
         title.setPadding(dp(7), 0, 0, 0);
         head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView more = new TextView(this);
         more.setText("实时  ›");
-        more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         more.setTextColor(COPPER);
         more.setTypeface(Typeface.MONOSPACE);
         head.addView(more);
@@ -1474,7 +1474,7 @@ public class ChatActivity extends Activity {
 
         TextView foot = new TextView(this);
         foot.setText(Lang.zh(this) ? "查看完整思考过程  ›" : "View full thinking  ›");
-        foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         foot.setTextColor(0xFF8B6A43);
         foot.setTypeface(Typeface.MONOSPACE);
         foot.setPadding(0, dp(7), 0, 0);
@@ -1707,7 +1707,7 @@ public class ChatActivity extends Activity {
         header.addView(accent, new LinearLayout.LayoutParams(dp(3), dp(14)));
         TextView brand = new TextView(this);
         brand.setText("AGENT RUN");
-        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         brand.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         brand.setLetterSpacing(0.12f);
         brand.setTextColor(0xFF8B6A43);
@@ -1716,14 +1716,14 @@ public class ChatActivity extends Activity {
         TextView meta = new TextView(this);
         meta.setText("· " + totalSteps + (Lang.zh(this) ? " 步" : " steps")
                 + (totalMs >= 1000 ? " · " + durationText(totalMs) : ""));
-        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         meta.setTypeface(Typeface.MONOSPACE);
         meta.setTextColor(0xFF9B9182);
         meta.setPadding(dp(6), 0, 0, 0);
         header.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView state = new TextView(this);
         state.setText(anyFail ? "FAILED" : live ? "RUNNING" : "DONE");
-        state.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        state.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         state.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         state.setLetterSpacing(0.08f);
         state.setTextColor(anyFail ? 0xFFC05A4B : live ? COPPER : 0xFF6F8A66);
@@ -1765,7 +1765,7 @@ public class ChatActivity extends Activity {
             TextView more = new TextView(this);
             more.setText((Lang.zh(this) ? "还有 " : "And ") + (items.size() - 3)
                     + (Lang.zh(this) ? " 条 · 展开全部" : " more · show all"));
-            more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             more.setTextColor(0xFF8B6A43);
             more.setPadding(dp(26), dp(3), 0, dp(2));
             more.setOnClickListener(v -> { MoUi.haptic(v); open[0] = true; renderActivity(outer, owner, tools, live); });
@@ -1785,7 +1785,7 @@ public class ChatActivity extends Activity {
 
         TextView num = new TextView(this);
         num.setText(it.isThink ? "✦" : String.format(Locale.US, "%02d", step));
-        num.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        num.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         num.setTypeface(Typeface.MONOSPACE);
         num.setTextColor(it.isThink ? COPPER : 0xFF9B9182);
         num.setGravity(Gravity.CENTER);
@@ -2093,7 +2093,7 @@ public class ChatActivity extends Activity {
         titles.addView(title);
         TextView dur = new TextView(this);
         dur.setText(m.thinkMs > 0 ? durationText(m.thinkMs) : (Lang.zh(this) ? "完整推理" : "Full reasoning"));
-        dur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        dur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         dur.setTextColor(MUTED);
         dur.setPadding(0, dp(2), 0, 0);
         titles.addView(dur);
@@ -2264,7 +2264,7 @@ public class ChatActivity extends Activity {
                     if (a.kind.equals("video")) {
                         TextView play = new TextView(this);
                         play.setText("▶  " + a.name);
-                        play.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                        play.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                         play.setTextColor(0xFFF5F1E6);
                         play.setPadding(dp(8), dp(4), dp(8), dp(4));
                         play.setBackground(bg(0x99000000, 10, 0, 0));
@@ -2279,14 +2279,14 @@ public class ChatActivity extends Activity {
             chip.setBackground(bg(onDark ? 0x33FFFFFF : 0xFFF4EFE3, 10, 0, 0));
             TextView title = new TextView(this);
             title.setText(kindLabel(a) + "  " + a.name);
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             title.setTextColor(onDark ? 0xFFF5F1E6 : INK);
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             chip.addView(title);
             TextView meta = new TextView(this);
             meta.setText(Attachment.human(a.size) + (a.text != null && a.text.length() > 0 ? " · 可读文本 " + a.text.length() + " 字" : ""));
-            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+            meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             meta.setTextColor(onDark ? 0xFFC9C4B7 : MUTED);
             chip.addView(meta);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -2346,7 +2346,7 @@ public class ChatActivity extends Activity {
 
         TextView kicker = new TextView(this);
         kicker.setText(Lang.zh(this) ? "MOAGENT · 长程任务代理" : "MOAGENT · LONG-HORIZON AGENT");
-        kicker.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        kicker.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         kicker.setTextColor(COPPER);
         kicker.setLetterSpacing(0.14f);
         kicker.setTypeface(Typeface.MONOSPACE);
@@ -2388,7 +2388,7 @@ public class ChatActivity extends Activity {
             t1.setTypeface(Typeface.create("serif", Typeface.BOLD));
             TextView t2 = new TextView(this);
             t2.setText(pair[1]);
-            t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             t2.setTextColor(MUTED);
             t2.setPadding(0, dp(2), 0, 0);
             chip.addView(t1); chip.addView(t2);
