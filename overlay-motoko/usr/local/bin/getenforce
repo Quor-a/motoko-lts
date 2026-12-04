@@ -1,3 +1,1 @@
-#!/bin/sh
-# SELinux 兼容层已迁墨语言：本脚本只是标准命令名的入口
-exec /usr/lib/motoko/bin/motoko-mo selinux getenforce
+/usr/lib/motoko/bin/motoko-mo

@@ -1,3 +1,1 @@
-#!/bin/sh
-# Alpine 兼容入口；真正安装到 /opt/compat/apk/root。
-exec /usr/bin/motoko compat apk "$@"
+/usr/lib/motoko/bin/motoko-mo

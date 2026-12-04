@@ -1,2 +1,1 @@
-#!/bin/sh
-exec /usr/bin/motoko info
+/usr/lib/motoko/bin/motoko-mo

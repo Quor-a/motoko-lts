@@ -1,2 +1,1 @@
-#!/bin/sh
-exec /usr/local/bin/tmux "$@"
+/usr/lib/motoko/bin/motoko-mo

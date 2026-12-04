@@ -1,2 +1,1 @@
-#!/bin/sh
-exec /usr/lib/motoko/bin/motoko-mo selinux matchpathcon "$@"
+/usr/lib/motoko/bin/motoko-mo

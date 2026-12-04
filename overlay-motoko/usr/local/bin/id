@@ -1,5 +1,1 @@
-#!/bin/bash
-for a in "$@"; do
-  case "$a" in -Z|--context) echo "u:r:${MOTOKO_DOMAIN:-motoko}:s0"; exit 0 ;; esac
-done
-exec /usr/bin/id "$@"
+/usr/lib/motoko/bin/motoko-mo

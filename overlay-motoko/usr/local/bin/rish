@@ -1,14 +1,1 @@
-#!/bin/sh
-# Shizuku rish for Motoko terminal. The real privilege check is Shizuku's
-# per-app permission; proot's fake uid 0 never grants Android root.
-DEX="${RISH_DEX:-/opt/motoko/rish/rish_shizuku.dex}"
-if [ ! -f "$DEX" ]; then
-  echo "rish: missing $DEX" >&2
-  exit 127
-fi
-# Android 14+ app_process refuses a writable dex. It lives in Motoko's private
-# rootfs, so the app uid can remove the write bit before loading it.
-chmod 400 "$DEX" 2>/dev/null || true
-export RISH_APPLICATION_ID="${RISH_APPLICATION_ID:-dev.motoko.lts}"
-exec /system/bin/app_process -Djava.class.path="$DEX" /system/bin \
-  --nice-name=rish rikka.shizuku.shell.ShizukuShellLoader "$@"
+/usr/lib/motoko/bin/motoko-mo

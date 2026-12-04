@@ -1,6 +1,0 @@
-#!/bin/sh
-# Motoko LTS has no systemd: this is a proot user-space rootfs, not an init
-# system. Be explicit instead of pretending that `systemctl --failed` returned
-# "0 failed services". Scripts that probe systemd should check the exit code.
-echo "systemctl: Motoko has no systemd (proot user-space); use 'motoko doctor' for service/health checks" >&2
-exit 1

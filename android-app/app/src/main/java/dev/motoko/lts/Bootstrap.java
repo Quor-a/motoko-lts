@@ -13,6 +13,7 @@ import java.io.*;
 /** First-run setup: copy proot, unpack the ABI-matched Motoko LTS rootfs. */
 public final class Bootstrap {
     private static final String TAG = "MotokoBootstrap";
+    private static final String APPLET_TARGET = "/usr/lib/motoko/bin/motoko-mo";
     public static final String ROOTFS_VERSION = "5.7";
     private static final String PROOT_VERSION = "5.0";
     private static final String TMUX_VERSION = "3.4-1build1-r2";
@@ -367,6 +368,8 @@ public final class Bootstrap {
         ensureSymlink(new File(bin, "msh"), "/usr/bin/msh");
         ensureSymlink(new File(rootfs, "usr/bin/sh"), "/bin/bash");
 
+        repairApplets();
+
         // Repair the core busybox/coreutils links that make a terminal usable.
         // Never replace an existing regular file: some images intentionally
         // carry a copy instead of a symlink.
@@ -387,6 +390,22 @@ public final class Bootstrap {
         }
 
         repairTimezone();
+    }
+
+    /**
+     * 26 个系统命令在发行版里是 motoko-mo 的符号链接（busybox 形态，逻辑全在墨语言里）。
+     * APK 的 assets 存不住符号链接：AGP 会把它们解析成 26 份 152KB 的实体副本，白白胖 4MB。
+     * 所以打包侧排除这些路径，安装后在这里按发行版原样重建。
+     */
+    private void repairApplets() {
+        String[] usrBin = {"apk", "apt", "apt-get", "dpkg", "dpkg-query",
+                "mouser", "mux", "sysinfo", "tmux", "msh-mo"};
+        String[] localBin = {"chcon", "getenforce", "id", "locale", "ls", "matchpathcon",
+                "restorecon", "rish", "runcon", "selinuxenabled", "sestatus",
+                "setenforce", "systemctl", "tmux", "uptime"};
+        for (String n : usrBin) ensureSymlink(new File(rootfs, "usr/bin/" + n), APPLET_TARGET);
+        for (String n : localBin) ensureSymlink(new File(rootfs, "usr/local/bin/" + n), APPLET_TARGET);
+        ensureSymlink(new File(rootfs, "usr/lib/motoko/bin/tmux-entry"), APPLET_TARGET);
     }
 
     private void repairTimezone() {

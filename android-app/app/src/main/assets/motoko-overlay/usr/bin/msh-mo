@@ -1,3 +1,0 @@
-#!/bin/sh
-# msh-mo 别名：msh 本体就是 /usr/bin/msh（墨语言 ELF）
-exec /usr/bin/msh "$@"
