@@ -1,0 +1,416 @@
+<!doctype html><meta charset=utf-8>
+<title>Motoko LTS · Component System v3</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{--bg:#0A0C0B;--s1:#101412;--s2:#151A17;--s3:#1B211D;--line:#202822;--line2:#2B342C;
+--t1:#E8EAE4;--t2:#A7AEA6;--t3:#6F776D;--t4:#4C544B;--g:#7FE0A8;--g2:#4E8C6B;--amber:#D9A441;--red:#E0675A;--red2:#7A3A33}
+body{background:#070908;padding:34px 0;font-family:"Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased;display:flex;justify-content:center;gap:36px;flex-wrap:wrap}
+.mono{font-family:'DejaVu Sans Mono',monospace}
+.canvas{width:390px;background:var(--bg);border:1px solid #1a201b;border-radius:18px;overflow:hidden}
+.canvas > .pad{padding:0 18px 26px}
+.group-label{padding:22px 18px 12px;font-family:monospace;font-size:10px;letter-spacing:.18em;color:var(--t4);display:flex;align-items:center;gap:10px}
+.group-label::after{content:"";flex:1;height:1px;background:var(--line)}
+.group-label.first{padding-top:24px}
+
+/* status bar */
+.st{height:32px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;font-family:monospace;font-size:11px;color:var(--t3)}
+
+/* section heading inside a screen */
+.kick{display:flex;justify-content:space-between;align-items:baseline;padding:6px 0 0;font-family:monospace;font-size:10px;letter-spacing:.14em}
+.kick .l{color:var(--g)} .kick .r{color:var(--t4)}
+h1{font-size:27px;font-weight:500;color:var(--t1);letter-spacing:-.02em;padding:8px 0 0}
+.lead{font-size:12.5px;color:var(--t3);padding:7px 0 0;line-height:1.6}
+.hr{height:1px;background:var(--line);margin:14px 0}
+
+/* user bubble */
+.you{display:flex;flex-direction:column;align-items:flex-end}
+.you .meta{font-family:monospace;font-size:10px;color:var(--t4);letter-spacing:.08em;margin-bottom:6px}
+.you .bubble{max-width:88%;background:var(--s3);border:1px solid var(--line2);border-radius:13px 13px 5px 13px;padding:10px 13px;font-size:14px;line-height:1.55;color:var(--t1)}
+
+/* assistant block */
+.ai{margin-top:20px}
+.ai .who{display:flex;align-items:center;gap:8px;font-family:monospace;font-size:10px;letter-spacing:.12em;color:var(--g2)}
+.ai .who .dot{width:6px;height:6px;border-radius:50%;background:var(--g)}
+.ai .body{font-size:14.5px;line-height:1.68;color:var(--t1);margin-top:9px}
+.ai .body p+p{margin-top:9px}
+.ai .body dim{color:var(--t2)}
+.quote{border-left:2px solid var(--g2);background:var(--s2);border-radius:0 8px 8px 0;padding:8px 11px;margin:10px 0;font-size:12.5px;color:var(--t2);line-height:1.6}
+
+/* generic code block */
+.code{background:var(--s1);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:11px 0}
+.code .ch{display:flex;align-items:center;justify-content:space-between;padding:7px 11px;border-bottom:1px solid var(--line);font-family:monospace;font-size:10px;letter-spacing:.12em;color:var(--t3)}
+.code .ch .copy{color:var(--g2);letter-spacing:.06em}
+.code pre{padding:10px 12px;font-family:monospace;font-size:12px;line-height:1.7;color:var(--t2);white-space:pre-wrap;word-break:break-word}
+.code.destructive{border-color:var(--red2)}
+.code.destructive .ch{color:var(--red);border-color:var(--red2)}
+.code.destructive pre{color:#e7a39b}
+
+/* ===== Trace (activity stream) ===== */
+.trace{border:1px solid var(--line);border-radius:13px;background:var(--s1);margin-top:14px;overflow:hidden}
+.trace .head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.trace .head .rail{width:3px;height:13px;border-radius:2px;background:var(--g)}
+.trace .head .name{font-family:monospace;font-size:10.5px;letter-spacing:.14em;color:var(--g);font-weight:bold}
+.trace .head .m{font-family:monospace;font-size:10px;color:var(--t4);flex:1}
+.trace .head .state{font-family:monospace;font-size:10px;font-weight:bold;letter-spacing:.08em}
+.state.run{color:var(--g)} .state.done{color:var(--g2)} .state.fail{color:var(--red)}
+.tline{display:flex;align-items:center;gap:9px;padding:9px 12px;min-height:44px}
+.tline + .tline{border-top:1px solid var(--line)}
+.tline .num{width:18px;font-family:monospace;font-size:10.5px;color:var(--t4);text-align:right;flex:none}
+.tline .ic{width:22px;height:22px;border-radius:7px;background:var(--s3);display:flex;align-items:center;justify-content:center;font-family:monospace;font-size:11px;flex:none}
+.tline .col{flex:1;min-width:0}
+.tline .tt{font-size:13px;color:var(--t1);line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tline .sub{font-size:11px;color:var(--t3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tline .right{font-family:monospace;font-size:10.5px;color:var(--t4);flex:none;display:flex;align-items:center;gap:7px}
+.tline .chev{color:var(--t3);font-size:12px}
+/* states color */
+.run-c .ic{background:rgba(127,224,168,.12);color:var(--g)}
+.run-c .tt{color:var(--t1)}
+.run-c .pulse{width:7px;height:7px;border-radius:50%;background:var(--g);animation:pulse 1.1s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.8)}}
+.think-c .ic{background:rgba(217,164,65,.13);color:var(--amber)}
+.done-c .ic{background:rgba(127,224,168,.1);color:var(--g2)}
+.fail-c .ic{background:rgba(224,103,90,.13);color:var(--red)}
+.fail-c .tt{color:#e7a39b}
+.tline.openable{cursor:pointer}
+.toutput{margin:0 12px 10px 41px;background:var(--s2);border:1px solid var(--line);border-radius:9px;padding:9px 11px;font-family:monospace;font-size:11px;line-height:1.65;color:var(--t2);white-space:pre-wrap;word-break:break-word;max-height:150px;overflow:hidden}
+.toutput.think{color:var(--t2)}
+
+/* approval */
+.approval{margin-top:14px;border:1px solid var(--red2);border-left:3px solid var(--amber);border-radius:12px;background:var(--s2);padding:13px 14px}
+.approval .k{font-family:monospace;font-size:10px;letter-spacing:.14em;color:var(--amber);margin-bottom:7px}
+.approval .q{font-size:13.5px;color:var(--t1);line-height:1.55}
+.approval .acts{display:flex;gap:10px;margin-top:12px}
+.approval .acts button{flex:1;height:42px;border-radius:9px;font-size:13px;font-weight:500;display:flex;align-items:center;justify-content:center}
+.b-yes{background:var(--g);color:#08110b;border:none}
+.b-no{background:transparent;border:1px solid var(--red2);color:var(--red)}
+
+/* buttons */
+.btnrow{display:flex;gap:10px;margin-top:4px}
+.btn{height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:13.5px;font-weight:500;padding:0 18px;flex:1}
+.btn.primary{background:var(--g);color:#08110b}
+.btn.ghost{background:transparent;border:1px solid var(--line2);color:var(--t2)}
+.btn.danger{background:transparent;border:1px solid var(--red2);color:var(--red)}
+.btn.text{background:transparent;color:var(--g2);flex:none;padding:0 10px}
+
+/* chips */
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.chip{font-size:12px;color:var(--t2);border:1px solid var(--line2);border-radius:7px;padding:7px 11px;background:var(--s2)}
+.chip.on{color:var(--g);border-color:var(--g2);background:rgba(127,224,168,.08)}
+
+/* switch */
+.tg{width:44px;height:25px;border-radius:13px;background:var(--s3);border:1px solid var(--line2);position:relative;flex:none}
+.tg.on{background:var(--g2);border-color:var(--g2)}
+.tg .k{position:absolute;top:2px;left:2px;width:19px;height:19px;border-radius:50%;background:var(--t1)}
+.tg.on .k{left:21px}
+
+/* list rows */
+.lrow{display:flex;align-items:center;gap:12px;padding:13px 2px;min-height:48px;border-bottom:1px solid var(--line)}
+.lrow .ic{width:26px;color:var(--g2);font-family:monospace;text-align:center}
+.lrow .c{flex:1}.lrow .t{font-size:14px;color:var(--t1)}
+.lrow .s{font-size:12px;color:var(--t3);margin-top:2px}
+.lrow .g{color:var(--t4);font-size:16px}
+
+/* field */
+.field{margin-top:12px}
+.field label{display:block;font-family:monospace;font-size:10px;letter-spacing:.12em;color:var(--t3);margin-bottom:7px}
+.field .box{background:var(--s2);border:1px solid var(--line2);border-radius:9px;padding:11px 12px;font-size:13.5px;color:var(--t1)}
+.field .box.placeholder{color:var(--t4)}
+
+/* empty state */
+.empty{padding:40px 22px 24px;text-align:left}
+.empty .k{font-family:monospace;font-size:10.5px;letter-spacing:.16em;color:var(--g)}
+.empty h2{font-size:30px;font-weight:500;color:var(--t1);letter-spacing:-.02em;margin-top:12px;line-height:1.2}
+.empty p{font-size:13px;color:var(--t3);line-height:1.65;margin-top:11px}
+.suggest{margin-top:24px}
+.scard{border:1px solid var(--line2);border-radius:12px;background:var(--s1);padding:13px 14px;margin-bottom:10px}
+.scard .t{font-size:13.5px;color:var(--t1);font-weight:500}
+.scard .s{font-size:12px;color:var(--t3);margin-top:3px}
+
+/* skeleton */
+.skel{padding:8px 0}
+.sk{height:13px;border-radius:6px;background:var(--s3);margin-bottom:11px;position:relative;overflow:hidden}
+.sk::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.05),transparent);animation:shimmer 1.4s infinite}
+@keyframes shimmer{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
+.sk.w90{width:90%}.sk.w70{width:70%}.sk.w40{width:40%}.sk.h40{height:42px;border-radius:10px}
+
+/* error state */
+.estate{padding:36px 22px;text-align:center}
+.estate .big{width:48px;height:48px;border-radius:14px;background:rgba(224,103,90,.12);color:var(--red);font-family:monospace;font-size:22px;display:flex;align-items:center;justify-content:center;margin:0 auto}
+.estate h3{font-size:17px;color:var(--t1);margin-top:16px;font-weight:500}
+.estate p{font-size:12.5px;color:var(--t3);line-height:1.6;margin-top:8px}
+
+/* dialog */
+.dialog{margin:6px 0;border-radius:14px;background:var(--s1);border:1px solid var(--line2);overflow:hidden}
+.dialog .dpad{padding:18px 18px 8px}
+.dialog h4{font-size:15.5px;color:var(--t1);font-weight:500}
+.dialog p{font-size:13px;color:var(--t2);line-height:1.6;margin-top:8px}
+.dialog .acts{display:flex;justify-content:flex-end;gap:6px;padding:10px 12px 14px}
+.dialog .acts button{background:transparent;border:none;font-size:13.5px;padding:9px 14px;border-radius:8px;color:var(--g2)}
+.dialog .acts button.danger{color:var(--red)}
+.dialog .acts button.solid{background:var(--g);color:#08110b;font-weight:500}
+
+/* bottom sheet */
+.sheet{border-radius:18px 18px 0 0;background:var(--s1);border:1px solid var(--line2);border-bottom:none;overflow:hidden;margin-top:10px}
+.sheet .grab{width:36px;height:4px;border-radius:3px;background:var(--line2);margin:10px auto 6px}
+.sheet .spad{padding:8px 16px 18px}
+.sheet .sh{display:flex;align-items:center;gap:10px}
+.sheet .sh h4{font-size:16px;color:var(--t1);font-weight:500;flex:1}
+.sheet .sh .x{color:var(--t3);font-family:monospace;width:30px;text-align:center}
+.sheet .meta{display:flex;gap:9px;align-items:center;font-family:monospace;font-size:10.5px;color:var(--t3);margin-top:9px}
+.sheet .meta .ok{color:var(--g2)}
+.sheet .body{margin-top:12px;max-height:230px;overflow:hidden}
+.sheet .seclab{font-family:monospace;font-size:10px;letter-spacing:.12em;color:var(--t3);margin:10px 0 6px}
+.sheet .mblock{background:var(--s2);border:1px solid var(--line);border-radius:9px;padding:9px 11px;font-family:monospace;font-size:11px;line-height:1.65;color:var(--t2);white-space:pre-wrap;word-break:break-word}
+</style>
+<body>
+
+<!-- ============ PHONE 1: CHAT + TRACE ============ -->
+<div class="canvas">
+  <div class="st"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="pad">
+    <div class="kick"><span class="l">● MOTOKO LTS</span><span class="r">5.48 · AARCH64</span></div>
+    <h1>MoAgent</h1>
+    <div class="lead">长程任务代理 · 同一回合内调用终端、文件、截图与网络</div>
+    <div class="hr"></div>
+
+    <!-- user -->
+    <div class="you">
+      <span class="meta">YOU · 13:56</span>
+      <div class="bubble">检查 build 目录，把上次编译失败的日志找出来，看看是哪一步报错。</div>
+    </div>
+
+    <!-- assistant -->
+    <div class="ai">
+      <div class="who"><span class="dot"></span> ASSISTANT</div>
+
+      <!-- TRACE: RUNNING -->
+      <div class="trace">
+        <div class="head"><span class="rail"></span><span class="name">AGENT RUN</span>
+          <span class="m">· 3 步</span><span class="state run">RUNNING</span></div>
+        <div class="tline think-c run-c">
+          <span class="num"></span><span class="ic">◇</span>
+          <div class="col"><div class="tt">正在思考</div><div class="sub">定位日志路径与失败步骤</div></div>
+          <span class="right"><span class="pulse"></span>2.1s</span>
+        </div>
+        <div class="tline run-c">
+          <span class="num">01</span><span class="ic">&gt;_</span>
+          <div class="col"><div class="tt">ls -la build/</div><div class="sub">terminal · 列出构建目录</div></div>
+          <span class="right"><span class="pulse"></span></span>
+        </div>
+        <div class="tline">
+          <span class="num">02</span><span class="ic" style="color:var(--t4);background:var(--s3)">⧖</span>
+          <div class="col"><div class="tt" style="color:var(--t3)">读取 config.log</div></div>
+          <span class="right">等待中</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- TRACE: DONE -->
+    <div class="group-label first">完成态 · 有输出可展开 / 无输出纯行</div>
+    <div class="trace">
+      <div class="head"><span class="rail" style="background:var(--g2)"></span><span class="name" style="color:var(--g2)">AGENT RUN</span>
+        <span class="m">· 4 步 · 6.8s</span><span class="state done">DONE</span></div>
+      <div class="tline think-c openable">
+        <span class="num"></span><span class="ic">◇</span>
+        <div class="col"><div class="tt">已思考 · 12 步</div></div>
+        <span class="right">1.4s <span class="chev">⌄</span></span>
+      </div>
+      <div class="toutput think">先确认 build 目录存在，再按时间倒序找最新的 .log。
+失败信息集中在链接阶段，undefined reference 来自 libmo 未加入链接行。
+下一步读取 config.log 核对 LDFLAGS，再修正构建脚本。</div>
+      <div class="tline done-c openable">
+        <span class="num">01</span><span class="ic">&gt;_</span>
+        <div class="col"><div class="tt">grep -n "error" build/config.log</div></div>
+        <span class="right">0.9s <span class="chev">⌄</span></span>
+      </div>
+      <div class="toutput">142: ld: error: undefined symbol: mo_kernel_init
+143: clang: error: linker command failed with exit code 1
+208: LDFLAGS = -lc -lm</div>
+      <div class="tline done-c">
+        <span class="num">02</span><span class="ic">✓</span>
+        <div class="col"><div class="tt">确认目录存在</div></div>
+        <span class="right">0.1s</span>
+      </div>
+      <div class="tline done-c openable">
+        <span class="num">03</span><span class="ic">✎</span>
+        <div class="col"><div class="tt">修正 build-apk.sh 链接行</div></div>
+        <span class="right">1.2s <span class="chev">⌄</span></span>
+      </div>
+      <div class="toutput">LDFLAGS = -lc -lm -lmo
++ 加入 libmo 路径 -L$ROOT/out/lib</div>
+    </div>
+
+    <!-- TRACE: FAILED -->
+    <div class="group-label first">失败态 · 行内带错误摘要</div>
+    <div class="trace">
+      <div class="head"><span class="rail" style="background:var(--red)"></span><span class="name" style="color:var(--red)">AGENT RUN</span>
+        <span class="m">· 2 步 · 3.2s</span><span class="state fail">FAILED</span></div>
+      <div class="tline done-c">
+        <span class="num">01</span><span class="ic">✓</span>
+        <div class="col"><div class="tt">读取设备信息</div></div>
+        <span class="right">0.4s</span>
+      </div>
+      <div class="tline fail-c openable">
+        <span class="num">02</span><span class="ic">!</span>
+        <div class="col"><div class="tt">执行 pkg install make</div>
+          <div class="sub" style="color:#c9847b">退出码 1 · 仓库索引无此包</div></div>
+        <span class="right" style="color:var(--red)">2.8s <span class="chev">⌄</span></span>
+      </div>
+      <div class="toutput destructive" style="border-color:var(--red2);color:#e7a39b">ERROR: unable to locate package make
+pkg: repository index refreshed, 0 candidate(s)
+提示: 当前 rootfs 未带构建工具链</div>
+    </div>
+
+    <!-- approval -->
+    <div class="approval">
+      <div class="k">需要确认 · APPROVAL</div>
+      <div class="q">将要执行 <span class="mono" style="color:var(--g)">rm -rf build/out</span>，删除后不可恢复，是否继续？</div>
+      <div class="acts"><button class="b-no">拒绝</button><button class="b-yes">允许执行</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ PHONE 2: TERMINAL / RICH / CODE ============ -->
+<div class="canvas">
+  <div class="st"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="pad">
+    <div class="kick"><span class="l">MSH · 终端</span><span class="r">PID 3142</span></div>
+    <h1>终端</h1>
+    <div class="lead">墨语言 shell · 命令与输出留在同一屏</div>
+
+    <div class="code">
+      <div class="ch"><span>MOTOKO · MSH</span><span>5.48 mo</span></div>
+<pre><span style="color:var(--t4)"># arm64 · musl · rootfs 5.48</span>
+<span style="color:var(--g)">mo@lts ~ $</span> motoko version
+5.48 · msh 1.0 · rootfs 已标注
+<span style="color:var(--g)">mo@lts ~ $</span> mux new -d -s build
+build · detached · pid 3142
+<span style="color:var(--g)">mo@lts ~ $</span> mux ls
+build  3142  (detached)</pre>
+    </div>
+
+    <div class="group-label first">助手正文 · 引用与代码</div>
+    <div class="ai" style="margin-top:4px">
+      <div class="body">
+        <p>链接失败的根因是 <dim>libmo 没有进入链接行</dim>，不是编译器版本问题。</p>
+        <div class="quote">LDFLAGS 只保留了 -lc -lm，缺少 -lmo 与库搜索路径，因此 ld 找不到 mo_kernel_init。</div>
+        <p>把链接行补全即可：</p>
+        <div class="code">
+          <div class="ch"><span>SH · build-apk.sh</span><span class="copy">复制</span></div>
+<pre>LDFLAGS="-lc -lm -lmo"
+clang "$OBJS" -L"$OUT/lib" $LDFLAGS -o app</pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="group-label first">错误输出 · destructive</div>
+    <div class="code destructive">
+      <div class="ch"><span>TOOL OUTPUT · EXIT 1</span><span>stderr</span></div>
+<pre>ld: error: undefined symbol: mo_kernel_init
+referenced by main.c:18
+clang: error: linker command failed with exit code 1</pre>
+    </div>
+
+    <div class="group-label first">基础组件</div>
+    <div class="btnrow">
+      <div class="btn primary">主要操作</div>
+      <div class="btn ghost">次要</div>
+    </div>
+    <div class="btnrow" style="margin-top:10px">
+      <div class="btn danger">危险操作</div>
+      <div class="btn text">文字按钮</div>
+    </div>
+    <div class="chips">
+      <span class="chip on">终端</span><span class="chip">文件</span>
+      <span class="chip">截图</span><span class="chip">网络</span>
+    </div>
+
+    <div class="lrow" style="margin-top:14px">
+      <span class="ic">&gt;_</span>
+      <div class="c"><div class="t">终端工具</div><div class="s">在 rootfs 内执行命令</div></div>
+      <span class="g">›</span>
+    </div>
+    <div class="lrow">
+      <span class="ic">✎</span>
+      <div class="c"><div class="t">写入文件</div><div class="s">路径与内容作为参数</div></div>
+      <span class="tg on"><span class="k"></span></span>
+    </div>
+    <div class="lrow">
+      <span class="ic">⌁</span>
+      <div class="c"><div class="t">网络请求</div><div class="s">抓取网页或接口</div></div>
+      <span class="g">›</span>
+    </div>
+
+    <div class="field">
+      <label>API ENDPOINT</label>
+      <div class="box">https://api.motoko.local/v1</div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ PHONE 3: STATES / DIALOG / SHEET ============ -->
+<div class="canvas">
+  <div class="st"><span>13:55</span><span>5G · 83%</span></div>
+
+  <div class="group-label first">空态</div>
+  <div class="empty">
+    <div class="k">MOAGENT · LONG-HORIZON</div>
+    <h2>让 Agent<br>动手。</h2>
+    <p>描述目标，MoAgent 在同一回合内调用终端、Shizuku、截图、文件与网络工具，自己完成。</p>
+    <div class="suggest">
+      <div class="scard"><div class="t">查看设备状态</div><div class="s">系统版本、存储、Shizuku 与网络</div></div>
+      <div class="scard"><div class="t">截屏并描述</div><div class="s">截取当前屏幕并说明画面内容</div></div>
+      <div class="scard"><div class="t">整理下载目录</div><div class="s">列出 Download 并按类型分组</div></div>
+    </div>
+  </div>
+
+  <div class="group-label first">加载骨架</div>
+  <div class="pad" style="padding-bottom:8px">
+    <div class="skel">
+      <div class="sk h40"></div>
+      <div class="sk w90"></div><div class="sk w70"></div>
+      <div class="sk w40"></div>
+    </div>
+  </div>
+
+  <div class="group-label first">错误态</div>
+  <div class="estate">
+    <div class="big">!</div>
+    <h3>请求失败</h3>
+    <p>连接超时，已等待 30 秒无响应。检查网络或接口地址后重试。</p>
+    <div class="btnrow" style="justify-content:center;margin-top:16px">
+      <div class="btn ghost" style="flex:none;min-width:120px">重新尝试</div>
+    </div>
+  </div>
+
+  <div class="group-label first">对话框</div>
+  <div class="pad" style="padding-bottom:10px">
+    <div class="dialog">
+      <div class="dpad"><h4>切换模型配置</h4>
+        <p>切换后当前回合的上下文会保留，但新的回复将使用所选模型生成。</p></div>
+      <div class="acts"><button>取消</button><button class="solid">确认切换</button></div>
+    </div>
+    <div class="dialog" style="margin-top:14px">
+      <div class="dpad"><h4>删除该会话？</h4>
+        <p>会话内的全部消息与执行记录将被永久删除，无法恢复。</p></div>
+      <div class="acts"><button>取消</button><button class="danger">删除</button></div>
+    </div>
+  </div>
+
+  <div class="group-label first">底部面板 · 工具详情</div>
+  <div class="sheet">
+    <div class="grab"></div>
+    <div class="spad">
+      <div class="sh"><h4>grep -n "error" config.log</h4><span class="x">✕</span></div>
+      <div class="meta"><span>COMMAND</span><span class="ok">已完成 · 退出 0</span><span>0.9s</span></div>
+      <div class="seclab">命令</div>
+      <div class="mblock">$ grep -n "error" build/config.log</div>
+      <div class="seclab">输出</div>
+      <div class="mblock">142: ld: error: undefined symbol: mo_kernel_init
+143: clang: error: linker command failed with exit code 1</div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>
