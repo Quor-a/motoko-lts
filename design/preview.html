@@ -1,0 +1,122 @@
+<!doctype html><meta charset=utf-8>
+<style>
+:root{
+--paper:#F6F2E8; --card:#FFFDF7; --card2:#EFE8D8; --line:#E3DCCB; --line2:#D6CDB9;
+--ink:#1E231E; --ink2:#4B524A; --muted:#787F73; --faint:#A9A293;
+--green:#2F5B4C; --green2:#43705F; --copper:#9C6B41; --red:#A8463A; --yellow:#8F6A22;
+--term:#12160F; --termline:#232A20; --termprompt:#7FB79A; --termtext:#DDD8C8;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#cfc9bb;font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;
+ -webkit-font-smoothing:antialiased;display:flex;gap:40px;padding:40px;align-items:flex-start}
+.phone{width:390px;height:844px;background:var(--paper);position:relative;overflow:hidden;
+ border-radius:0;display:flex;flex-direction:column}
+.kickrow{display:flex;justify-content:space-between;align-items:baseline;padding-top:8px}
+.mastl{font-family:"DejaVu Sans Mono",monospace;font-size:9.5px;letter-spacing:.2em;color:var(--green2)}
+.mastr{font-family:"DejaVu Sans Mono",monospace;font-size:9.5px;letter-spacing:.12em;color:var(--muted)}
+.status{height:36px;display:flex;align-items:center;justify-content:space-between;
+ padding:0 20px;font-size:11px;color:var(--ink2);letter-spacing:.02em}
+.pad{padding:0 20px}
+.kicker{font-size:11px;font-weight:600;letter-spacing:.14em;color:var(--green2);
+ text-transform:uppercase;display:flex;align-items:center;gap:7px}
+.dot{width:5px;height:5px;border-radius:50%;background:var(--green);display:inline-block}
+h1{font-weight:600;font-size:30px;line-height:1.18;font-weight:500;color:var(--ink);letter-spacing:-.01em;margin-top:14px}
+.sub{font-size:12.5px;color:var(--muted);margin-top:7px;line-height:1.5}
+.rule{height:1px;background:var(--line2);margin:18px 0 0}
+.term{margin:18px 20px 0;background:var(--term);border-radius:14px;padding:14px 16px 12px;
+ border:1px solid #293225}
+.tbar{display:flex;align-items:center;justify-content:space-between;padding-bottom:10px}
+.tl{font-family:"JetBrains Mono","DejaVu Sans Mono",monospace;font-size:10px;letter-spacing:.16em;
+ color:#6E7B6C;text-transform:uppercase}
+.tbadge{font-family:monospace;font-size:10px;color:#8FA394;border:1px solid var(--termline);
+ border-radius:5px;padding:2px 6px}
+.lines{font-family:"DejaVu Sans Mono",monospace;font-size:13px;line-height:1.75;color:var(--termtext)}
+.l1{color:#6E7B6C}
+.p{color:var(--termprompt)}
+.out{color:#A9B0A0}
+.cursor{display:inline-block;width:7px;height:14px;background:var(--termprompt);vertical-align:-2px}
+.input{margin:10px 20px 0;display:flex;align-items:center;gap:10px;background:var(--card);
+ border:1px solid var(--line);border-radius:10px;padding:0 12px;height:46px}
+.input .ph{flex:1;font-size:13px;color:var(--faint)}
+.send{width:30px;height:30px;border-radius:8px;background:var(--green);display:flex;
+ align-items:center;justify-content:center;color:#fff;font-size:14px}
+.keys{display:flex;gap:8px;margin:12px 20px 0;overflow:hidden}
+.key{font-family:"DejaVu Sans Mono",monospace;font-size:11px;color:var(--ink2);background:var(--card2);
+ border-radius:6px;padding:7px 10px;white-space:nowrap}
+.sect{margin:26px 20px 0;display:flex;align-items:center;gap:10px}
+.num{font-size:11px;font-weight:600;color:var(--copper);letter-spacing:.06em}
+.sectt{font-size:11px;font-weight:600;letter-spacing:.1em;color:var(--ink2);text-transform:uppercase}
+.sectline{flex:1;height:1px;background:var(--line)}
+.row{display:flex;align-items:center;gap:12px;padding:13px 20px;border-bottom:1px solid var(--line)}
+.row:active{background:var(--card2)}
+.rt{flex:1}
+.rtt{font-size:14.5px;color:var(--ink);font-weight:500}
+.rts{font-size:12px;color:var(--muted);margin-top:3px;line-height:1.45}
+.chev{color:var(--faint);font-size:16px}
+.toggle{width:44px;height:26px;border-radius:13px;background:var(--line2);position:relative;flex:none}
+.toggle.on{background:var(--green)}
+.knob{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:10px;background:#fff;
+ box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.toggle.on .knob{left:21px}
+.foot{margin:28px 20px 0;padding-top:14px;border-top:1px solid var(--line);font-size:11px;color:var(--faint)}
+.btnbar{display:flex;gap:10px;margin:22px 20px 0}
+.btn{height:46px;flex:1;border-radius:8px;display:flex;align-items:center;justify-content:center;
+ font-size:14px;font-weight:600}
+.bp{background:var(--green);color:#fff}
+.bs{background:transparent;border:1px solid var(--line2);color:var(--ink2)}
+</style>
+<body>
+<div class="phone">
+  <div class="status"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="pad">
+    <div class="kickrow"><span class="kicker"><span class="dot"></span>MOTOKO LTS</span><span class="mastr">5.48 · AARCH64</span></div>
+    <h1>终端</h1>
+    <div class="sub">墨语言 shell · 直接敲命令，输出留在这一屏里</div>
+    <div class="rule"></div>
+  </div>
+  <div class="term">
+    <div class="tbar"><span class="tl">MOTOKO · MSH</span><span class="tbadge">5.48 mo</span></div>
+    <div class="lines">
+      <div class="l1"># arm64 · musl · rootfs 5.48</div>
+      <div><span class="p">mo@lts ~ $</span> motoko version</div>
+      <div class="out">motoko 5.48 · msh 1.0 · rootfs 已标注</div>
+      <div><span class="p">mo@lts ~ $</span> mux new -d -s build</div>
+      <div class="out">build · detached · pid 3142</div>
+      <div><span class="p">mo@lts ~ $</span> <span class="cursor"></span></div>
+    </div>
+  </div>
+  <div class="input"><div class="ph">输入命令，或交给 MoAgent…</div><div class="send">↑</div></div>
+  <div class="keys"><div class="key">ls</div><div class="key">motoko pkg</div><div class="key">mux ls</div><div class="key">clear</div></div>
+  <div class="sect"><span class="num">01</span><span class="sectt">最近</span><div class="sectline"></div><span class="num" style="color:var(--muted)">3</span></div>
+  <div class="row"><div class="rt"><div class="rtt" style="font-family:'DejaVu Sans Mono',monospace;font-size:13px">mux new -d -s build</div>
+    <div class="rts">13:54 · build · detached</div></div><div class="chev">›</div></div>
+  <div class="row"><div class="rt"><div class="rtt" style="font-family:'DejaVu Sans Mono',monospace;font-size:13px">motoko pkg list</div>
+    <div class="rts">13:47 · 26 个包 · 全部 ok</div></div><div class="chev">›</div></div>
+  <div class="row"><div class="rt"><div class="rtt" style="font-family:'DejaVu Sans Mono',monospace;font-size:13px">motoko version</div>
+    <div class="rts">13:40 · 5.48 · arm64</div></div><div class="chev">›</div></div>
+  <div style="flex:1"></div>
+  <div class="foot" style="display:flex;justify-content:space-between;margin-bottom:16px">
+    <span class="mastl" style="color:var(--muted)">MSH · 8/8 GREEN</span><span class="mastl" style="color:var(--muted)">ARM64</span></div>
+</div>
+
+<div class="phone">
+  <div class="status"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="pad">
+    <div class="kickrow"><span class="kicker"><span class="dot"></span>MOTOKO LTS</span><span class="mastr">SETTINGS</span></div>
+    <h1>偏好与环境</h1>
+    <div class="sub">语言、终端行为、Shizuku 权限</div>
+    <div class="rule"></div>
+  </div>
+  <div class="sect"><span class="num">01</span><span class="sectt">外观</span><div class="sectline"></div></div>
+  <div class="row"><div class="rt"><div class="rtt">跟随系统深色</div><div class="rts">终端与阅读面同时切换</div></div>
+    <div class="toggle on"><div class="knob"></div></div></div>
+  <div class="row"><div class="rt"><div class="rtt">界面语言</div><div class="rts">简体中文</div></div><div class="chev">›</div></div>
+  <div class="sect"><span class="num">02</span><span class="sectt">终端</span><div class="sectline"></div></div>
+  <div class="row"><div class="rt"><div class="rtt">命令超时</div><div class="rts">180 秒 · 超时后回收进程树</div></div><div class="chev">›</div></div>
+  <div class="row"><div class="rt"><div class="rtt">保留历史</div><div class="rts">最近 200 条</div></div><div class="chev">›</div></div>
+  <div class="sect"><span class="num">03</span><span class="sectt">权限</span><div class="sectline"></div></div>
+  <div class="row"><div class="rt"><div class="rtt">Shizuku</div><div class="rts">已连接 · 可用于文件与截图</div></div><div class="chev">›</div></div>
+  <div class="btnbar"><div class="btn bp">保存</div><div class="btn bs">恢复默认</div></div>
+  <div class="foot">Motoko LTS · 5.5.62-mo</div>
+</div>
+</body>

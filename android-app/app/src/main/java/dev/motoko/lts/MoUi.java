@@ -70,7 +70,7 @@ public final class MoUi {
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
         t.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
         t.setIncludeFontPadding(false);
-        t.setLineSpacing(dp(c, 2), 1.0f);
+        t.setLineSpacing(dp(c, 1), 1.35f);
         return t;
     }
 
@@ -81,13 +81,13 @@ public final class MoUi {
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
         t.setTypeface(SERIF, Typeface.NORMAL);
         t.setIncludeFontPadding(false);
-        t.setLineSpacing(dp(c, 3), 1.0f);
+        t.setLineSpacing(dp(c, 2), 1.5f);
         return t;
     }
 
     public static TextView micro(Context c, String s, int color) {
-        TextView t = text(c, s, color, 9f, false);
-        t.setLetterSpacing(0.18f);
+        TextView t = text(c, s, color, 11f, false);
+        t.setLetterSpacing(0.12f);
         t.setAllCaps(true);
         return t;
     }
@@ -141,6 +141,19 @@ public final class MoUi {
         return s;
     }
 
+    /** 刊头版：kicker 左、meta 右，同一基线。 */
+    public static LinearLayout header(Activity a, LinearLayout parent, String kicker, String title,
+                                      String subtitle, String meta, String backLabel, Runnable back) {
+        LinearLayout head = header(a, parent, kicker, title, subtitle, backLabel, back);
+        if (meta != null) {
+            LinearLayout top = (LinearLayout) head.getChildAt(0);
+            TextView m = text(a, meta, MUTED, 10f, false);
+            m.setLetterSpacing(0.12f);
+            top.addView(m);
+        }
+        return head;
+    }
+
     /** Kicker + oversized title + volatile live dot. Returns the header container. */
     public static LinearLayout header(Activity a, LinearLayout parent, String kicker, String title,
                                       String subtitle, String backLabel, Runnable back) {
@@ -173,14 +186,15 @@ public final class MoUi {
         top.addView(kick, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(top);
 
-        TextView t = text(a, title, INK, 29f, false);
-        t.setLetterSpacing(-0.02f);
+        TextView t = text(a, title, INK, 30f, false);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setLetterSpacing(-0.01f);
         t.setPadding(0, dp(a, 12), 0, 0);
         head.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         if (subtitle != null) {
-            TextView s = text(a, subtitle, MUTED, 10f, false);
-            s.setPadding(0, dp(a, 5), 0, 0);
+            TextView s = text(a, subtitle, MUTED, 12.5f, false);
+            s.setPadding(0, dp(a, 7), 0, 0);
             head.addView(s);
         }
         View rule = new View(a);
@@ -206,12 +220,11 @@ public final class MoUi {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(c, 18), 0, dp(c, 7));
 
-        TextView n = text(c, num, COPPER, 10f, true);
-        n.setLetterSpacing(0.08f);
+        TextView n = text(c, num, COPPER, 11f, true);
+        n.setLetterSpacing(0.06f);
         row.addView(n, new LinearLayout.LayoutParams(dp(c, 26), ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView t = text(c, title, INK2, 10f, true);
-        t.setLetterSpacing(0.14f);
-        t.setAllCaps(true);
+        TextView t = text(c, title, INK2, 11f, true);
+        t.setLetterSpacing(0.1f);
         row.addView(t);
         View line = new View(c);
         line.setBackgroundColor(LINE);
@@ -219,7 +232,7 @@ public final class MoUi {
         llp.leftMargin = dp(c, 10);
         row.addView(line, llp);
         if (meta != null) {
-            TextView m = text(c, meta, MUTED, 9f, false);
+            TextView m = text(c, meta, MUTED, 11f, false);
             m.setPadding(dp(c, 10), 0, 0, 0);
             row.addView(m);
         }
@@ -242,7 +255,7 @@ public final class MoUi {
             this.view = new LinearLayout(a);
             this.view.setOrientation(LinearLayout.HORIZONTAL);
             this.view.setGravity(Gravity.CENTER_VERTICAL);
-            this.view.setPadding(0, dp(a, 9), 0, dp(a, 9));
+            this.view.setPadding(0, dp(a, 12), 0, dp(a, 11));
             this.view.setClickable(action != null);
             this.view.setFocusable(action != null);
 
@@ -255,7 +268,7 @@ public final class MoUi {
             view.addView(accent, alp);
 
             if (index != null && index.length() > 0) {
-                TextView i = text(a, index, MUTED, 9f, false);
+                TextView i = text(a, index, FAINT, 11f, false);
                 i.setGravity(Gravity.TOP);
                 i.setPadding(0, dp(a, 5), dp(a, 10), 0);
                 view.addView(i, new LinearLayout.LayoutParams(dp(a, 24),
@@ -264,15 +277,16 @@ public final class MoUi {
 
             LinearLayout col = new LinearLayout(a);
             col.setOrientation(LinearLayout.VERTICAL);
-            this.title = text(a, title, INK, 14f, false);
+            this.title = text(a, title, INK, 14.5f, false);
+            this.title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             col.addView(this.title);
-            this.value = text(a, value == null ? "" : value, MUTED, 10f, false);
-            this.value.setPadding(0, dp(a, 4), 0, 0);
+            this.value = text(a, value == null ? "" : value, MUTED, 12f, false);
+            this.value.setPadding(0, dp(a, 3), 0, 0);
             col.addView(this.value);
             view.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             if (action != null) {
-                TextView chev = text(a, "›", MUTED, 15f, false);
+                TextView chev = text(a, "›", FAINT, 16f, false);
                 chev.setPadding(dp(a, 8), 0, 0, 0);
                 view.addView(chev);
                 bindPress();
@@ -315,6 +329,10 @@ public final class MoUi {
         Row r = new Row(a, index, title, value, action);
         parent.addView(r.view, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        View hair = new View(a);
+        hair.setBackgroundColor(LINE);
+        parent.addView(hair, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(a, 1)));
         return r;
     }
 
@@ -345,10 +363,11 @@ public final class MoUi {
     }
 
     public static TextView action(Context c, String label, boolean primary, Runnable run) {
-        TextView t = text(c, label, primary ? GREEN : INK2, 10f, true);
-        t.setLetterSpacing(0.12f);
-        t.setAllCaps(true);
-        t.setPadding(dp(c, 10), dp(c, 7), dp(c, 10), dp(c, 7));
+        TextView t = text(c, label, primary ? GREEN : INK2, 13f, false);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setLetterSpacing(0.02f);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(c, 16), dp(c, 11), dp(c, 16), dp(c, 11));
         t.setClickable(true);
         if (primary) t.setBackground(bracket(c, GREEN_DIM));
         t.setOnClickListener(v -> {
@@ -365,7 +384,7 @@ public final class MoUi {
         g.setColor(0x00000000);
         g.setColor(color == GREEN_DIM ? 0x142E5B4E : 0x00000000);
         g.setStroke(dp(c, 1), color);
-        g.setCornerRadius(dp(c, 16));
+        g.setCornerRadius(dp(c, 8));
         return g;
     }
 
@@ -375,7 +394,7 @@ public final class MoUi {
         e.setHint(hint == null ? "" : hint);
         e.setHintTextColor(FAINT);
         e.setTextColor(INK);
-        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         e.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         e.setBackgroundColor(Color.TRANSPARENT);
         e.setPadding(0, dp(c, 5), 0, dp(c, 5));
@@ -437,8 +456,8 @@ public final class MoUi {
     }
 
     public static TextView choice(Activity a, String label, boolean selected, Runnable run) {
-        TextView t = text(a, label, selected ? GREEN : INK2, 10f, selected);
-        t.setLetterSpacing(0.05f);
+        TextView t = text(a, label, selected ? GREEN : INK2, 12.5f, selected);
+        t.setLetterSpacing(0.02f);
         t.setPadding(dp(a, 10), dp(a, 8), dp(a, 10), dp(a, 8));
         t.setBackground(selected ? bracket(a, GREEN_DIM) : null);
         t.setClickable(true);
@@ -477,7 +496,7 @@ public final class MoUi {
     public static void footer(Activity a, LinearLayout parent) {
         gap(parent, 24);
         rule(parent, 0);
-        TextView t = text(a, "MoAgent", GREEN, 11f, true);
+        TextView t = text(a, "MoAgent", GREEN, 12f, true);
         t.setLetterSpacing(0.08f);
         t.setPadding(0, dp(a, 12), 0, dp(a, 3));
         parent.addView(t);

@@ -172,7 +172,7 @@ public class MainActivity extends Activity {
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         // 终端工作面：深墨卡 + 圆角 + 内缩，浮在纸色底上，而不是整屏皆黑
-        content.setBackground(round(PANEL, 14f));
+        content.setBackground(roundStroke(PANEL, 14f, 0xFF293225));
         content.setPadding(dp(12), dp(10), dp(12), dp(10));
         content.addView(screen, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -267,15 +267,8 @@ public class MainActivity extends Activity {
         rail.setOrientation(LinearLayout.HORIZONTAL);
         rail.setGravity(Gravity.CENTER_VERTICAL);
         rail.setPadding(0, 0, 0, dp(1));
-        TextView brand = new TextView(this);
-        brand.setText("MOAGENT / SYSTEM");
-        brand.setTextColor(MoUi.MUTED);
-        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
-        brand.setTypeface(Typeface.MONOSPACE);
-        brand.setLetterSpacing(0.16f);
-        brand.setGravity(Gravity.CENTER_VERTICAL);
-        brand.setPadding(dp(2), 0, dp(8), 0);
-        rail.addView(brand, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        View railSpacer = new View(this);
+        rail.addView(railSpacer, new LinearLayout.LayoutParams(0, dp(38), 1f));
         rail.addView(actionLabel("SESS", CYAN, this::showTermSessions),
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
         MoIcon agentIcon = new MoIcon(this, MoIcon.SPARK, CYAN, dp(34));
@@ -285,13 +278,11 @@ public class MainActivity extends Activity {
         gearIcon.action(this::openSettings);
         rail.addView(gearIcon, new LinearLayout.LayoutParams(dp(36), dp(38)));
         root.addView(rail, 0, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
-        View railRule = new View(this);
-        railRule.setBackgroundColor(MoUi.LINE2);
-        root.addView(railRule, 1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
-        MoUi.header(this, root, "MOTOKO LTS", "终端", "墨语言 shell · 直接敲命令", null, null);
+        MoUi.header(this, root, "MOTOKO LTS", "终端", "墨语言 shell · 直接敲命令",
+                "5.48 · AARCH64", null, null);
         View hv = root.getChildAt(root.getChildCount() - 1);
         root.removeView(hv);
-        root.addView(hv, 2);
+        root.addView(hv, 1);
         setContentView(root);
 
         input.setOnEditorActionListener((v, actionId, event) -> {
@@ -352,6 +343,15 @@ public class MainActivity extends Activity {
             action.run();
         });
         return t;
+    }
+
+    private android.graphics.drawable.Drawable roundStroke(int color, float radius, int stroke) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        g.setColor(color);
+        g.setCornerRadius((int) (radius * getResources().getDisplayMetrics().density + 0.5f));
+        g.setStroke(dp(1), stroke);
+        return g;
     }
 
     private android.graphics.drawable.Drawable round(int color, float radius) {
