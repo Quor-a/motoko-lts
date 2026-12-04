@@ -1,0 +1,132 @@
+<!doctype html><meta charset=utf-8>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#d8d4cb;display:flex;gap:36px;padding:36px;font-family:"Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased}
+.phone{width:390px;height:820px;overflow:hidden;display:flex;flex-direction:column;position:relative}
+.st{height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;font-size:11px}
+
+/* A: dark terminal first */
+.A{background:#0A0C0B;color:#E6E8E2}
+.A .st{color:#6C746A}
+.A .hdr{padding:6px 18px 0;display:flex;justify-content:space-between;align-items:baseline;
+ font-family:'DejaVu Sans Mono',monospace;font-size:10px;letter-spacing:.16em;color:#5C6459}
+.A .hdr b{color:#7FE0A8;font-weight:400}
+.A .flow{flex:1;padding:18px 18px 0;font-family:'DejaVu Sans Mono',monospace;font-size:13px;line-height:1.72;overflow:hidden}
+.A .cmd{color:#E6E8E2}
+.A .pr{color:#7FE0A8}
+.A .cm{color:#6C746A}
+.A .ok{color:#9FB8A6}
+.A .warn{color:#D9A441}
+.A .dim{color:#5C6459}
+.A .box{border:1px solid #202822;border-radius:10px;margin:10px 0;padding:10px 12px}
+.A .box .t{font-size:10px;letter-spacing:.14em;color:#7FE0A8;margin-bottom:6px}
+.A .box .l{color:#C9CEC6;font-size:12px}
+.A .inp{margin:0 14px 12px;background:#121614;border:1px solid #232B25;border-radius:12px;
+ padding:10px 12px;display:flex;align-items:center;gap:10px}
+.A .inp .p{color:#7FE0A8;font-family:monospace;font-size:13px}
+.A .inp .h{color:#4E564C;font-size:13px;flex:1}
+.A .inp .k{background:#1C231D;color:#7FE0A8;border-radius:5px;font-size:11px;padding:3px 7px;font-family:monospace}
+
+/* B: neutral modern */
+.B{background:#FAFAF9;color:#18181B}
+.B .st{color:#71717A}
+.B .barbox{padding:8px 20px 0}
+.B .kick{font-size:11px;color:#A1A1AA;letter-spacing:.08em}
+.B h1{font-size:26px;font-weight:600;letter-spacing:-.02em;margin-top:6px}
+.B .line{height:1px;background:#E7E5E4;margin:14px 0 0}
+.B .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:14px 20px 0}
+.B .stat{background:#fff;border:1px solid #E7E5E4;border-radius:10px;padding:12px}
+.B .stat .n{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.B .stat .c{font-size:11px;color:#71717A;margin-top:2px}
+.B .sec{padding:18px 20px 0}
+.B .sect{font-size:11px;font-weight:600;color:#18181B;letter-spacing:.04em}
+.B .list{margin:6px 0 0;border:1px solid #E7E5E4;border-radius:10px;overflow:hidden;background:#fff}
+.B .r{display:flex;align-items:center;padding:12px 14px;border-bottom:1px solid #F4F4F5;font-size:14px;gap:10px}
+.B .r:last-child{border-bottom:0}
+.B .r .ic{width:26px;height:26px;border-radius:7px;background:#F4F4F5;color:#71717A;display:flex;align-items:center;justify-content:center;font-family:monospace;font-size:11px}
+.B .r .tx{flex:1}
+.B .r .tx .s{font-size:12px;color:#71717A;margin-top:2px}
+.B .r .go{color:#A1A1AA;font-size:14px}
+.B .cta{margin:18px 20px 0;height:44px;border-radius:10px;background:#18181B;color:#fff;
+ display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:500}
+.B .foot{margin-top:auto;padding:0 20px 16px;font-size:11px;color:#A1A1AA}
+
+/* C: editorial paper (current line, pushed) */
+.C{background:#F6F2E8;color:#1E231E}
+.C .st{color:#4B524A}
+.C .hd{display:flex;justify-content:space-between;align-items:baseline;padding:8px 20px 0;
+ font-family:'DejaVu Sans Mono',monospace;font-size:9.5px;letter-spacing:.2em;color:#43705F}
+.C h1{font-size:34px;font-weight:500;letter-spacing:-.02em;padding:2px 20px;line-height:1.15}
+.C .sub{font-size:12.5px;color:#787F73;padding:0 20px 14px}
+.C .hair{margin:0 20px;height:1px;background:#D6CDB9}
+.C .term{margin:16px 20px 0;background:#12160F;border:1px solid #293225;border-radius:0;padding:14px}
+.C .term .t{font-family:monospace;font-size:10px;letter-spacing:.16em;color:#6E7B6C}
+.C .m{font-family:'DejaVu Sans Mono',monospace;font-size:13px;color:#DDD8C8;line-height:1.8}
+.C .m .p{color:#7FB79A}
+.C .led{margin:22px 20px 0}
+.C .led .n{font-family:monospace;font-size:10px;color:#9C6B41;letter-spacing:.1em}
+.C .led .t{font-size:9px;letter-spacing:.18em}
+.C .big{font-size:46px;font-weight:500;letter-spacing:-.03em;padding:0 20px;line-height:1.1}
+</style>
+<body>
+<div class="phone A">
+  <div class="st"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="hdr"><span><b>●</b> MOTOKO LTS</span><span>5.48 · AARCH64</span></div>
+  <div class="flow">
+    <div class="dim"># arm64 · musl · rootfs 5.48</div>
+    <div><span class="pr">mo@lts ~ $</span> motoko version</div>
+    <div class="ok">5.48 · msh 1.0 · rootfs 已标注</div>
+    <div><span class="pr">mo@lts ~ $</span> mux new -d -s build</div>
+    <div class="ok">build · detached · pid 3142</div>
+    <div><span class="pr">mo@lts ~ $</span> mux ls</div>
+    <div class="box">
+      <div class="t">SESSIONS</div>
+      <div class="l">build      detached   3142    12m</div>
+      <div class="l dim">test       stale      —      已清理</div>
+    </div>
+    <div><span class="pr">mo@lts ~ $</span> ls /nonexist 2>&amp;1</div>
+    <div class="warn">ls: cannot access '/nonexist'</div>
+    <div><span class="pr">mo@lts ~ $</span> <span style="background:#7FE0A8;color:#0A0C0B"> </span></div>
+  </div>
+  <div class="inp"><span class="p">$</span><span class="h">输入命令</span><span class="k">↵</span></div>
+</div>
+
+<div class="phone B">
+  <div class="st"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="barbox">
+    <div class="kick">Motoko LTS</div>
+    <h1>终端</h1>
+    <div class="line"></div>
+  </div>
+  <div class="grid2">
+    <div class="stat"><div class="n">8/8</div><div class="c">msh 回归</div></div>
+    <div class="stat"><div class="n">26</div><div class="c">applet</div></div>
+    <div class="stat"><div class="n">5.48</div><div class="c">rootfs</div></div>
+    <div class="stat"><div class="n">3</div><div class="c">活动会话</div></div>
+  </div>
+  <div class="sec">
+    <div class="sect">快捷操作</div>
+    <div class="list">
+      <div class="r"><span class="ic">&gt;_</span><div class="tx">打开终端<div class="s">msh · 直接敲命令</div></div><span class="go">›</span></div>
+      <div class="r"><span class="ic">▤</span><div class="tx">包管理<div class="s">26 个包已安装</div></div><span class="go">›</span></div>
+      <div class="r"><span class="ic">◍</span><div class="tx">会话<div class="s">3 个运行中</div></div><span class="go">›</span></div>
+    </div>
+  </div>
+  <div class="cta">进入终端</div>
+  <div class="foot">Motoko LTS · 5.48 · arm64</div>
+</div>
+
+<div class="phone C">
+  <div class="st"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="hd"><span>MOTOKO LTS</span><span>AARCH64</span></div>
+  <h1>终端</h1>
+  <div class="sub">墨语言 shell · 命令与输出留在这一屏</div>
+  <div class="hair"></div>
+  <div class="term">
+    <div class="t">MOTOKO · MSH</div>
+    <div class="m"><span class="p">mo@lts ~ $</span> motoko version<br>5.48 · msh 1.0 · rootfs 已标注<br><span class="p">mo@lts ~ $</span> mux new -d -s build<br>build · detached · pid 3142</div>
+  </div>
+  <div class="led"><div class="n">01</div><div class="t">最近</div></div>
+  <div class="big">3</div>
+</div>
+</body>

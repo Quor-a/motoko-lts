@@ -34,13 +34,13 @@ import static android.widget.LinearLayout.VERTICAL;
 public class SettingsActivity extends Activity {
     private static final String SHIZUKU_PKG = "moe.shizuku.privileged.api";
 
-    private static final int PAPER = 0xFFF6F2E8;
-    private static final int CARD = 0xFFFFFDF7;
-    private static final int INK = 0xFF20241E;
-    private static final int MUTED = 0xFF74796E;
+    private static final int PAPER = 0xFF0A0C0B;
+    private static final int CARD = 0xFF101412;
+    private static final int INK = 0xFFE8EAE4;
+    private static final int MUTED = 0xFF6F776D;
     private static final int LINE = 0xFFE4DDCE;
-    private static final int ACCENT = 0xFF2E5B4E;
-    private static final int COPPER = 0xFFA96F43;
+    private static final int ACCENT = 0xFF7FE0A8;
+    private static final int COPPER = 0xFFD9A441;
 
     private TextView aiValue, autoValue, keepValue, permValue, batteryValue;
     private TextView shizukuValue, wirelessValue, usbValue, versionValue;
@@ -285,7 +285,7 @@ public class SettingsActivity extends Activity {
         row.setOnClickListener(v -> { MoUi.haptic(v); if (action != null) action.run(); });
         LinearLayout badge = new LinearLayout(this);
         badge.setGravity(Gravity.CENTER);
-        badge.setBackground(bg(0xFFEDF1E9, 9, 0, 0));
+        badge.setBackground(bg(0xFF1B211D, 9, 0, 0));
         MoIcon icon = new MoIcon(this, iconType, ACCENT, dp(30));
         badge.addView(icon, new LinearLayout.LayoutParams(dp(28), dp(28)));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(30), dp(30));

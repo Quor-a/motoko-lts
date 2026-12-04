@@ -47,7 +47,7 @@ public class MainActivity extends Activity {
     private static final int TEXT = 0xFFE8E4D8;
     private static final int DIM = 0xFF8B9186;
     private static final int GREEN = 0xFF3F7F66;
-    private static final int CYAN = 0xFF2E5B4E;
+    private static final int CYAN = 0xFF7FE0A8;
     private static final int RED = MoUi.RED;
     private static final int MAX_LOG = 80000;
     private static final int KEEP_LOG = 55000;
@@ -172,7 +172,7 @@ public class MainActivity extends Activity {
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         // 终端工作面：深墨卡 + 圆角 + 内缩，浮在纸色底上，而不是整屏皆黑
-        content.setBackground(roundStroke(PANEL, 14f, 0xFF293225));
+        content.setBackground(roundStroke(PANEL, 14f, 0xFF2B342C));
         content.setPadding(dp(12), dp(10), dp(12), dp(10));
         content.addView(screen, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));

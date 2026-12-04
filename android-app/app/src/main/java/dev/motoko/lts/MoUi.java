@@ -33,30 +33,31 @@ import java.util.List;
  * Type, rules and motion; no terminal chrome, no neon.
  */
 public final class MoUi {
-    public static final int BG = 0xFFF5F1E7;
+    public static final int BG = 0xFF0A0C0B;
     public static final int PANEL = 0xFFFFFDF6;
-    public static final int PANEL2 = 0xFFEDE6D7;
-    public static final int INK = 0xFF20241E;
-    public static final int INK2 = 0xFF4E554A;
-    public static final int MUTED = 0xFF7A8074;
-    public static final int FAINT = 0xFFB0AA9C;
-    public static final int LINE = 0xFFE7E0D1;
-    public static final int LINE2 = 0xFFD9D1C0;
-    public static final int GREEN = 0xFF2E5B4E;
-    public static final int GREEN_DIM = 0xFF4C7A67;
-    public static final int COPPER = 0xFFA96F43;
-    public static final int COPPER_DIM = 0xFF8A5C38;
-    public static final int YELLOW = 0xFFA77B2E;
-    public static final int RED = 0xFFB04A3E;
+    public static final int PANEL2 = 0xFF1B211D;
+    public static final int INK = 0xFFE8EAE4;
+    public static final int INK2 = 0xFFA7AEA6;
+    public static final int MUTED = 0xFF6F776D;
+    public static final int FAINT = 0xFF4C544B;
+    public static final int LINE = 0xFF202822;
+    public static final int LINE2 = 0xFF2B342C;
+    public static final int GREEN = 0xFF7FE0A8;
+    public static final int GREEN_DIM = 0xFF4E8C6B;
+    public static final int COPPER = 0xFFD9A441;
+    public static final int COPPER_DIM = 0xFFB98A38;
+    public static final int YELLOW = 0xFFD9A441;
+    public static final int RED = 0xFFE0675A;
 
     // 深色工作面（终端 / 编辑器 / 预览）：与纸面共用同一套字阶，只换表面
-    public static final int TERM_BG = 0xFF12160F;
-    public static final int TERM_BAR = 0xFF191E17;
-    public static final int TERM_INK = 0xFFDDD8C8;
-    public static final int TERM_MUTED = 0xFF8C948A;
-    public static final int TERM_FAINT = 0xFF5D6659;
-    public static final int TERM_ACCENT = 0xFF7FB79A;
-    public static final int TERM_LINE = 0xFF293225;
+    public static final int TERM_BG = 0xFF0A0C0B;
+    public static final int TERM_BAR = 0xFF101412;
+    public static final int TERM_INK = 0xFFE8EAE4;
+    public static final int TERM_MUTED = 0xFF6F776D;
+    public static final int TERM_FAINT = 0xFF4C544B;
+    public static final int TERM_ACCENT = 0xFF7FE0A8;
+    public static final int TERM_LINE = 0xFF2B342C;
+    public static final int SURFACE = 0xFF151A17;
 
     public static final Typeface MONO = Typeface.MONOSPACE;
     public static final Typeface SERIF = Typeface.create("serif", Typeface.NORMAL);
@@ -130,7 +131,7 @@ public final class MoUi {
         a.getWindow().setStatusBarColor(BG);
         a.getWindow().setNavigationBarColor(BG);
         if (Build.VERSION.SDK_INT >= 23) {
-            a.getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            a.getWindow().getDecorView().setSystemUiVisibility(0);
         }
         LinearLayout root = new LinearLayout(a);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -391,7 +392,7 @@ public final class MoUi {
     public static Drawable bracket(Context c, int color) {
         android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
         g.setColor(0x00000000);
-        g.setColor(color == GREEN_DIM ? 0x142E5B4E : 0x00000000);
+        g.setColor(color == GREEN_DIM ? 0x1A7FE0A8 : 0x00000000);
         g.setStroke(dp(c, 1), color);
         g.setCornerRadius(dp(c, 8));
         return g;

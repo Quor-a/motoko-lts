@@ -30,12 +30,12 @@ public final class RichView extends LinearLayout {
         void onOpenIde(String code, String lang);
     }
 
-    public static final int INK = 0xFF20241E;
-    public static final int MUTED = 0xFF71766B;
-    public static final int ACCENT = 0xFF2E5B4E;
-    public static final int COPPER = 0xFFA96F43;
-    public static final int LINE = 0xFFE5DECF;
-    public static final int CARD = 0xFFFFFDF7;
+    public static final int INK = 0xFFE8EAE4;
+    public static final int MUTED = 0xFF6F776D;
+    public static final int ACCENT = 0xFF7FE0A8;
+    public static final int COPPER = 0xFFD9A441;
+    public static final int LINE = 0xFF202822;
+    public static final int CARD = 0xFF101412;
     public static final int CODE = 0xFF1E231F;
 
     private final Activity activity;

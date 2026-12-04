@@ -1,0 +1,162 @@
+<!doctype html><meta charset=utf-8>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0f1210;display:flex;gap:40px;padding:36px;font-family:"Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased}
+:root{--bg:#0A0C0B;--s1:#101412;--s2:#151A17;--s3:#1B211D;--line:#202822;--line2:#2B342C;
+--t1:#E8EAE4;--t2:#A7AEA6;--t3:#6F776D;--t4:#4C544B;--g:#7FE0A8;--g2:#4E8C6B;--amber:#D9A441;--red:#E0675A}
+.phone{width:390px;height:840px;background:var(--bg);display:flex;flex-direction:column;overflow:hidden}
+.st{height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;font-size:11px;color:var(--t3)}
+.bar{display:flex;align-items:center;padding:8px 14px 10px;gap:10px}
+.bar .ic{width:32px;height:32px;display:flex;align-items:center;justify-content:center;color:var(--t2);font-size:15px}
+.bar .tt{flex:1}
+.bar .tt .a{font-size:17px;font-weight:500;color:var(--t1);letter-spacing:-.01em}
+.bar .tt .b{font-family:'DejaVu Sans Mono',monospace;font-size:10px;color:var(--t3);letter-spacing:.1em;margin-top:3px}
+.hr{height:1px;background:var(--line)}
+.kick{display:flex;justify-content:space-between;align-items:baseline;padding:10px 18px 0;font-family:'DejaVu Sans Mono',monospace;font-size:10px;letter-spacing:.16em}
+.kick .l{color:var(--g)} .kick .r{color:var(--t3)}
+h1{font-size:28px;font-weight:500;color:var(--t1);letter-spacing:-.02em;padding:6px 18px 0}
+.sub{font-size:12.5px;color:var(--t3);padding:6px 18px 14px}
+.flow{flex:1;padding:16px 18px 0;overflow:hidden}
+.you{border-top:1px solid var(--line);padding-top:8px}
+.you .h{display:flex;justify-content:space-between;font-family:'DejaVu Sans Mono',monospace;font-size:10px;letter-spacing:.1em}
+.you .h .l{color:var(--g)} .you .h .r{color:var(--t4)}
+.you p{font-size:15px;line-height:1.55;color:var(--t1);margin-top:6px}
+.ag{margin-top:18px}
+.ag .h{display:flex;align-items:center;gap:7px;font-family:'DejaVu Sans Mono',monospace;font-size:10px;letter-spacing:.1em;color:var(--g2)}
+.ag .h .r{margin-left:auto;color:var(--t4)}
+.ag p{font-size:15px;line-height:1.65;color:var(--t1);margin-top:7px}
+.run{margin-top:12px;border:1px solid var(--line);border-radius:12px;background:var(--s1);padding:10px 12px 9px}
+.run .h{display:flex;align-items:center;gap:7px}
+.run .h .bar3{width:2px;height:12px;background:var(--g2)}
+.run .h .n{font-family:'DejaVu Sans Mono',monospace;font-size:10px;letter-spacing:.14em;color:var(--g)}
+.run .h .m{font-family:'DejaVu Sans Mono',monospace;font-size:10px;color:var(--t4);flex:1}
+.run .h .s{font-family:'DejaVu Sans Mono',monospace;font-size:10px;letter-spacing:.08em;color:var(--t3)}
+.run .row{display:flex;align-items:center;padding:7px 0;gap:8px}
+.run .row .i{width:20px;height:20px;border-radius:6px;background:var(--s3);color:var(--g2);font-family:monospace;font-size:9px;display:flex;align-items:center;justify-content:center;flex:none}
+.run .row .t{font-size:12.5px;color:var(--t2);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.run .row .d{font-family:monospace;font-size:10px;color:var(--t4)}
+.run .row .k{font-family:monospace;font-size:10px;color:var(--g2)}
+.run .row.act{background:#17201A;border-radius:7px}
+.run .row.act .t{color:var(--t1)}
+.run .row.act .k{color:var(--amber)}
+.feed{border-top:1px solid var(--line);margin-top:14px;padding-top:8px}
+.feed .row{display:flex;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}
+.feed .row .t{flex:1;font-size:14px;color:var(--t1)}
+.feed .row .s{font-size:11.5px;color:var(--t3);margin-top:3px}
+.feed .row .g{color:var(--t4)}
+.inp{margin:0 12px 14px;border:1px solid var(--line2);border-radius:14px;background:var(--s1);padding:8px 8px 8px 14px;display:flex;align-items:center;gap:10px}
+.inp .ph{flex:1;font-size:14px;color:var(--t4)}
+.inp .send{width:34px;height:34px;border-radius:10px;background:var(--g);color:#0A0C0B;display:flex;align-items:center;justify-content:center;font-size:14px}
+.foot{text-align:center;font-size:10.5px;color:var(--t4);padding-bottom:10px}
+
+/* settings */
+.sect{display:flex;align-items:center;gap:10px;padding:18px 18px 8px}
+.sect .n{font-family:monospace;font-size:10px;color:var(--amber);letter-spacing:.08em}
+.sect .t{font-size:10px;letter-spacing:.16em;color:var(--t3)}
+.sect .l{flex:1;height:1px;background:var(--line)}
+.setrow{display:flex;align-items:center;gap:12px;padding:13px 18px;border-bottom:1px solid var(--line)}
+.setrow .x{flex:1}
+.setrow .x .t{font-size:14.5px;color:var(--t1)}
+.setrow .x .s{font-size:12px;color:var(--t3);margin-top:3px}
+.setrow .c{color:var(--t4);font-size:15px}
+.tg{width:42px;height:24px;border-radius:12px;background:var(--s3);position:relative;flex:none;border:1px solid var(--line2)}
+.tg.on{background:var(--g2);border-color:var(--g2)}
+.tg .k{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:9px;background:#E8EAE4}
+.tg.on .k{left:20px}
+.btns{display:flex;gap:10px;padding:20px 18px 0}
+.btn{flex:1;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:14px}
+.bp{background:var(--g);color:#0A0C0B;font-weight:500}
+.bs{border:1px solid var(--line2);color:var(--t2)}
+.tip{margin:18px 18px 0;padding:12px;border-radius:10px;background:var(--s1);border:1px solid var(--line);font-size:12px;color:var(--t3);line-height:1.6}
+</style>
+<body>
+<div class="phone">
+  <div class="st"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="kick"><span class="l">● MOTOKO LTS</span><span class="r">5.48 · AARCH64</span></div>
+  <h1>终端</h1>
+  <div class="sub">墨语言 shell · 命令与输出留在这一屏</div>
+  <div class="hr" style="margin:0 18px"></div>
+  <div class="flow" style="padding-top:14px">
+    <div style="border:1px solid var(--line);border-radius:14px;background:var(--s1);padding:12px 14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:8px">
+        <span style="font-family:monospace;font-size:10px;letter-spacing:.16em;color:var(--g2)">MOTOKO · MSH</span>
+        <span style="font-family:monospace;font-size:10px;color:var(--t4);border:1px solid var(--line2);border-radius:5px;padding:1px 6px">5.48 mo</span>
+      </div>
+      <div style="font-family:'DejaVu Sans Mono',monospace;font-size:13px;line-height:1.75">
+        <div style="color:var(--t4)"># arm64 · musl · rootfs 5.48</div>
+        <div style="color:var(--t1)"><span style="color:var(--g)">mo@lts ~ $</span> motoko version</div>
+        <div style="color:var(--t3)">5.48 · msh 1.0 · rootfs 已标注</div>
+        <div style="color:var(--t1)"><span style="color:var(--g)">mo@lts ~ $</span> mux new -d -s build</div>
+        <div style="color:var(--t3)">build · detached · pid 3142</div>
+        <div style="color:var(--t1)"><span style="color:var(--g)">mo@lts ~ $</span> <span style="background:var(--g)">&nbsp;</span></div>
+      </div>
+    </div>
+    <div style="margin-top:12px;border:1px solid var(--line2);border-radius:14px;background:var(--s1);padding:8px 12px;display:flex;align-items:center;gap:10px">
+      <span style="font-family:monospace;color:var(--g);font-size:13px">$</span>
+      <span style="flex:1;font-size:13.5px;color:var(--t4)">输入命令，或交给 MoAgent…</span>
+      <span style="width:30px;height:30px;border-radius:9px;background:var(--g);color:#0A0C0B;display:flex;align-items:center;justify-content:center;font-size:13px">↑</span>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:10px;overflow:hidden">
+      <span style="font-family:monospace;font-size:11px;color:var(--t2);background:var(--s2);border:1px solid var(--line);border-radius:6px;padding:6px 9px">ls</span>
+      <span style="font-family:monospace;font-size:11px;color:var(--t2);background:var(--s2);border:1px solid var(--line);border-radius:6px;padding:6px 9px">motoko pkg</span>
+      <span style="font-family:monospace;font-size:11px;color:var(--t2);background:var(--s2);border:1px solid var(--line);border-radius:6px;padding:6px 9px">mux ls</span>
+      <span style="font-family:monospace;font-size:11px;color:var(--t2);background:var(--s2);border:1px solid var(--line);border-radius:6px;padding:6px 9px">clear</span>
+    </div>
+    <div class="sect" style="padding:20px 0 6px"><span class="n">01</span><span class="t">最近</span><div class="l"></div><span style="font-family:monospace;font-size:10px;color:var(--t4)">3</span></div>
+    <div class="feed" style="margin-top:0;border-top:1px solid var(--line);padding-top:0">
+      <div class="row"><div style="flex:1"><div class="t" style="font-family:'DejaVu Sans Mono',monospace;font-size:13px">mux new -d -s build</div><div class="s">13:54 · build detached 3142</div></div><span class="g">›</span></div>
+      <div class="row"><div style="flex:1"><div class="t" style="font-family:'DejaVu Sans Mono',monospace;font-size:13px">motoko pkg list</div><div class="s">13:47 · 26 个包 · 全部 ok</div></div><span class="g">›</span></div>
+      <div class="row"><div style="flex:1"><div class="t" style="font-family:'DejaVu Sans Mono',monospace;font-size:13px">motoko version</div><div class="s">13:40 · 5.48 · arm64</div></div><span class="g">›</span></div>
+    </div>
+  </div>
+  <div style="display:flex;justify-content:space-between;padding:8px 18px 14px;border-top:1px solid var(--line);font-family:monospace;font-size:9.5px;letter-spacing:.16em;color:var(--t4)">
+    <span>MSH · 8/8 GREEN</span><span>ARM64</span></div>
+</div>
+
+<div class="phone">
+  <div class="st"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="bar"><span class="ic">☰</span>
+    <div class="tt"><div class="a">构建 mux 会话</div><div class="b">AGENT · DEEPSEEK-V3 · 空闲</div></div>
+    <span class="ic">+</span><span class="ic">⚙</span></div>
+  <div class="hr"></div>
+  <div class="flow">
+    <div class="you"><div class="h"><span class="l">YOU</span><span class="r">13:52</span></div>
+      <p>把 mux 的会话文件改成按 pid 校验，别再读 tsv 当权威源。</p></div>
+    <div class="ag"><div class="h"><span>✦</span><span>AGENT</span><span class="r">13:53 · 2 步</span></div>
+      <p>改好了。list 现在扫 <span style="font-family:monospace;color:var(--g)">/tmp/mux-*.pid</span>，逐个 /proc/&lt;pid&gt; 探活，死的当场清 socket 和 pid 文件，tsv 退化成缓存。</p>
+      <div class="run">
+        <div class="h"><span class="bar3"></span><span class="n">AGENT RUN</span><span class="m">4 步 · 4.2s</span><span class="s">DONE</span></div>
+        <div class="row"><span class="i">✦</span><span class="t">思考了 1.8秒 · 3 步</span><span class="k">✓</span></div>
+        <div class="row"><span class="i">&gt;_</span><span class="t">运行命令：ls /nonexist 2&gt;&amp;1</span><span class="d">0.3s</span><span class="k">✓</span></div>
+        <div class="row"><span class="i">&gt;_</span><span class="t">运行命令：mux ls</span><span class="d">0.6s</span><span class="k">✓</span></div>
+      </div>
+    </div>
+    <div class="feed">
+      <div class="row"><div style="flex:1"><div class="t">mux new -d -s build</div><div class="s">13:54 · build detached 3142</div></div><span class="g">›</span></div>
+      <div class="row"><div style="flex:1"><div class="t">motoko pkg list</div><div class="s">13:47 · 26 个包 · 全部 ok</div></div><span class="g">›</span></div>
+    </div>
+  </div>
+  <div class="inp"><span class="ph">交给 MoAgent 一个任务…</span><span class="send">↑</span></div>
+  <div class="foot">工具会真实执行 · 截图 / 终端 / Shizuku / 文件</div>
+</div>
+
+<div class="phone">
+  <div class="st"><span>13:55</span><span>5G · 83%</span></div>
+  <div class="kick"><span class="l">● MOTOKO LTS</span><span class="r">SETTINGS</span></div>
+  <div class="bar"><span class="ic">‹</span><div class="tt"><div class="a">偏好与环境</div><div class="b">语言 · 终端行为 · 权限</div></div></div>
+  <div class="hr"></div>
+  <div class="sect"><span class="n">01</span><span class="t">外观</span><div class="l"></div></div>
+  <div class="setrow"><div class="x"><div class="t">深色工作面</div><div class="s">终端与阅读面同时切换</div></div>
+    <div class="tg on"><div class="k"></div></div></div>
+  <div class="setrow"><div class="x"><div class="t">界面语言</div><div class="s">简体中文</div></div><span class="c">›</span></div>
+  <div class="sect"><span class="n">02</span><span class="t">终端</span><div class="l"></div></div>
+  <div class="setrow"><div class="x"><div class="t">命令超时</div><div class="s">180 秒 · 超时回收进程树</div></div><span class="c">›</span></div>
+  <div class="setrow"><div class="x"><div class="t">保留历史</div><div class="s">最近 200 条</div></div><span class="c">›</span></div>
+  <div class="sect"><span class="n">03</span><span class="t">权限</span><div class="l"></div></div>
+  <div class="setrow"><div class="x"><div class="t">Shizuku</div><div class="s">已连接 · 文件与截图</div></div><span class="c">›</span></div>
+  <div class="btns"><div class="btn bp">保存</div><div class="btn bs">恢复默认</div></div>
+  <div class="tip">MoAgent 调用的能力都在真实设备上执行：终端走 msh，文件与截图走 Shizuku。没有授权时不会静默降级。</div>
+  <div style="flex:1"></div>
+  <div class="foot" style="text-align:left;padding:0 18px 14px">MOTOKO LTS · 5.5.65-mo</div>
+</div>
+</body>
