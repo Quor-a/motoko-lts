@@ -1,0 +1,13 @@
+PRETTY_NAME="Motoko LTS 1.0 (Android proot)"
+NAME="Motoko LTS"
+VERSION_ID="1.0"
+VERSION="1.0 (Aurora)"
+VERSION_CODENAME=aurora
+ID=motoko
+ID_LIKE=linux
+HOME_URL="https://motoko.dev/"
+SUPPORT_URL="https://motoko.dev/support"
+BUG_REPORT_URL="https://motoko.dev/issues"
+MOTOKO_BASE="Motoko Bootstrap"
+MOTOKO_SHELL="msh"
+MOTOKO_PACKAGE_MANAGER="motoko pkg"
