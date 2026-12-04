@@ -1581,6 +1581,18 @@ public class ChatActivity extends Activity {
         return b.toString();
     }
 
+    /** 执行卡出现后，压掉消息体里那行重复的「思考了 N 秒」。 */
+    private void hideThinkBox(ChatMessage owner) {
+        if (owner == null || feed == null) return;
+        LinearLayout box = feed.findViewWithTag("thinkbox-" + owner.id);
+        if (box != null && box.getVisibility() != View.GONE) {
+            box.animate().alpha(0f).setDuration(160).withEndAction(() -> {
+                box.setVisibility(View.GONE);
+                box.setAlpha(1f);
+            }).start();
+        }
+    }
+
     private View addToolCard(ChatMessage m) {
         liveTools.add(m);
         if (liveActivity == null) {
@@ -1629,7 +1641,9 @@ public class ChatActivity extends Activity {
             think.category = "think";
             think.isThink = true;
             int steps = thinkSteps(owner.thinking.trim()).size();
-            think.title = thinkLabel(owner) + (steps > 0 ? " · " + steps + (Lang.zh(this) ? " 步" : " steps") : "");
+            boolean liveThink = owner == streaming && busy && thinkingLive;
+            think.title = (liveThink ? (Lang.zh(this) ? "正在思考" : "Thinking")
+                    : thinkLabel(owner)) + (steps > 0 ? " · " + steps + (Lang.zh(this) ? " 步" : " steps") : "");
             think.durationMs = owner.thinkMs;
             out.add(think);
         }
@@ -1667,6 +1681,8 @@ public class ChatActivity extends Activity {
         outer.setOrientation(VERTICAL);
         outer.setPadding(0, dp(2), 0, dp(9));
         outer.setTag(new boolean[]{true});
+        // 执行卡接管思考与工具，消息内那行折叠思考要收掉，否则同一次思考有两个入口
+        hideThinkBox(owner);
         renderActivity(outer, owner, tools, animate);
         feed.addView(outer);
         if (animate) entrance(outer);
@@ -1683,8 +1699,8 @@ public class ChatActivity extends Activity {
         long totalMs = 0;
         boolean anyFail = false;
         for (ActivityItem it : items) {
-            totalSteps += Math.max(1, it.repeat);
-            totalMs = Math.max(totalMs, it.durationMs);
+            totalSteps += it.isThink ? 1 : Math.max(1, it.repeat);
+            totalMs += it.durationMs;
             anyFail = anyFail || it.failed;
         }
         if (!live && stopped) anyFail = true;
@@ -1758,7 +1774,18 @@ public class ChatActivity extends Activity {
         LinearLayout rows = new LinearLayout(this);
         rows.setOrientation(VERTICAL);
         int from = open[0] ? 0 : Math.max(0, items.size() - 3);
-        for (int i = from; i < items.size(); i++) rows.addView(activityRow(items.get(i), i + 1));
+        int toolIdx = 0;
+        for (int i = 0; i < items.size(); i++) if (!items.get(i).isThink) toolIdx++;
+        int seen = 0;
+        for (int i = from; i < items.size(); i++) {
+            ActivityItem it = items.get(i);
+            int stepNo = 0;
+            if (!it.isThink) {
+                stepNo = 0;
+                for (int k = 0; k <= i; k++) if (!items.get(k).isThink) stepNo++;
+            }
+            rows.addView(activityRow(it, stepNo));
+        }
         card.addView(rows);
 
         if (!open[0] && items.size() > 3) {
@@ -1774,7 +1801,9 @@ public class ChatActivity extends Activity {
     }
 
     private View activityRow(ActivityItem it, int step) {
-        boolean running = !it.isThink && (it.results.isEmpty() || isRunningText(it.results.get(it.results.size() - 1)));
+        boolean running = it.failed ? false : it.isThink
+                ? (it.source == streaming && busy && thinkingLive)
+                : (it.results.isEmpty() || isRunningText(it.results.get(it.results.size() - 1)));
         int stateColor = it.failed ? 0xFFC05A4B : running ? COPPER : 0xFF6F8A66;
 
         LinearLayout row = new LinearLayout(this);
@@ -1784,7 +1813,7 @@ public class ChatActivity extends Activity {
         if (running) row.setBackground(bg(0xFFF1E7D8, 8, 0, 0));
 
         TextView num = new TextView(this);
-        num.setText(it.isThink ? "✦" : String.format(Locale.US, "%02d", step));
+        num.setText(it.isThink ? "" : String.format(Locale.US, "%02d", step));
         num.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         num.setTypeface(Typeface.MONOSPACE);
         num.setTextColor(it.isThink ? COPPER : 0xFF9B9182);
@@ -1810,6 +1839,15 @@ public class ChatActivity extends Activity {
         text.setPadding(dp(8), 0, dp(6), 0);
         row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        if (!it.isThink && it.durationMs > 0) {
+            TextView dur = new TextView(this);
+            dur.setText(durationText(it.durationMs));
+            dur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            dur.setTypeface(Typeface.MONOSPACE);
+            dur.setTextColor(0xFF9B9182);
+            dur.setPadding(dp(6), 0, dp(4), 0);
+            row.addView(dur);
+        }
         TextView mark = new TextView(this);
         mark.setText(it.failed ? "!" : running ? "…" : "✓");
         mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
