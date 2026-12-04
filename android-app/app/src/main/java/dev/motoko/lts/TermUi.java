@@ -14,16 +14,21 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-/** Shared editorial styling for secondary setting screens. */
+/**
+ * 兼容层：所有旧调用点（Licenses / SystemInfo / Settings 等）保持原签名，
+ * 内部一律委托 MoUi —— 项目里曾经存在三套并行 UI（MoUi / TermUi / 各页手写），
+ * 颜色相同但排版各不相同，正是"同一产品像三个 App"的根源。
+ * 这里不再自己造样式，只做转发。
+ */
 public final class TermUi {
-    public static final int BG = 0xFFF5F1E7;
-    public static final int TEXT = 0xFF20241E;
-    public static final int DIM = 0xFF7A8074;
-    public static final int FAINT = 0xFFB0AA9C;
-    public static final int GREEN = 0xFF2E5B4E;
-    public static final int CYAN = 0xFF3D6B70;
-    public static final int YELLOW = 0xFFA77B2E;
-    public static final int RED = 0xFFB04A3E;
+    public static final int BG = MoUi.BG;
+    public static final int TEXT = MoUi.INK;
+    public static final int DIM = MoUi.MUTED;
+    public static final int FAINT = MoUi.FAINT;
+    public static final int GREEN = MoUi.GREEN;
+    public static final int CYAN = MoUi.GREEN_DIM;
+    public static final int YELLOW = MoUi.YELLOW;
+    public static final int RED = MoUi.RED;
 
     public static final class Item {
         public final LinearLayout view;
@@ -31,99 +36,61 @@ public final class TermUi {
         Item(LinearLayout view, TextView value) { this.view = view; this.value = value; }
     }
 
+    private static LinearLayout lastHeadTop = null;
+
     private TermUi() {}
 
     public static int dp(Context c, float v) {
-        return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
+        return MoUi.dp(c, v);
     }
 
     public static LinearLayout content(Activity a) {
-        a.getWindow().setStatusBarColor(BG);
-        a.getWindow().setNavigationBarColor(BG);
-        if (android.os.Build.VERSION.SDK_INT >= 23) {
-            a.getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-        }
-        LinearLayout root = new LinearLayout(a);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
-        root.setPadding(dp(a, 14), dp(a, 10), dp(a, 14), dp(a, 8));
-        ScrollView scroll = new ScrollView(a);
-        scroll.setFillViewport(false);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout root = MoUi.root(a);
         LinearLayout content = new LinearLayout(a);
         content.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(content, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ScrollView scroll = MoUi.scroll(a, content);
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         a.setContentView(root);
         return content;
     }
 
     public static TextView text(Context c, CharSequence s, int color, float sp, boolean bold) {
-        TextView t = new TextView(c);
-        t.setText(s);
-        t.setTextColor(color);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        t.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
-        t.setIncludeFontPadding(false);
-        t.setLineSpacing(dp(c, 2), 1.0f);
-        return t;
+        return MoUi.text(c, s, color, sp, bold);
     }
 
     public static void title(LinearLayout c, String title, String subtitle) {
-        c.addView(text(c.getContext(), title, GREEN, 16f, true),
-                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
-        if (subtitle != null && subtitle.length() > 0) {
-            TextView s = text(c.getContext(), subtitle, DIM, 11f, false);
-            s.setPadding(0, dp(c.getContext(), 2), 0, 0);
-            c.addView(s, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        Activity a = (Activity) c.getContext();
+        MoUi.header(a, c, "MOTOKO LTS", title, subtitle, null, null);
+        LinearLayout head = (LinearLayout) c.getChildAt(c.getChildCount() - 1);
+        if (head != null && head.getChildCount() > 0
+                && head.getChildAt(0) instanceof LinearLayout) {
+            lastHeadTop = (LinearLayout) head.getChildAt(0);
+        } else {
+            lastHeadTop = null;
         }
     }
 
     public static void section(LinearLayout c, String label) {
-        TextView h = text(c.getContext(), "# " + label, DIM, 11f, false);
-        h.setPadding(0, dp(c.getContext(), 18), 0, dp(c.getContext(), 4));
-        c.addView(h, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        Context ctx = c.getContext();
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, MoUi.dp(ctx, 18), 0, MoUi.dp(ctx, 7));
+        TextView t = MoUi.text(ctx, label, MoUi.INK2, 10f, true);
+        t.setLetterSpacing(0.14f);
+        t.setAllCaps(true);
+        row.addView(t);
+        View line = new View(ctx);
+        line.setBackgroundColor(MoUi.LINE);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, MoUi.dp(ctx, 1), 1f);
+        llp.leftMargin = MoUi.dp(ctx, 10);
+        row.addView(line, llp);
+        c.addView(row);
     }
 
     public static Item row(LinearLayout c, Activity a, String key, String title, String value, Runnable action) {
-        LinearLayout row = new LinearLayout(a);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.TOP);
-        row.setPadding(0, dp(a, 7), 0, dp(a, 7));
-        if (key != null && key.length() > 0) {
-            TextView k = text(a, key, action == null ? DIM : CYAN, 13f, false);
-            k.setGravity(Gravity.TOP);
-            LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(dp(a, 24),
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            row.addView(k, klp);
-        }
-        LinearLayout col = new LinearLayout(a);
-        col.setOrientation(LinearLayout.VERTICAL);
-        TextView t = text(a, title, TEXT, 14f, false);
-        col.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView v = text(a, value == null ? "" : value, DIM, 11f, false);
-        v.setPadding(0, dp(a, 2), 0, 0);
-        col.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        if (action != null) {
-            TextView chevron = text(a, "›", DIM, 14f, false);
-            chevron.setPadding(dp(a, 6), 0, 0, 0);
-            row.addView(chevron, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
-            row.setClickable(true);
-            row.setFocusable(false);
-            row.setOnClickListener(v1 -> action.run());
-        }
-        c.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        return new Item(row, v);
+        MoUi.Row r = MoUi.row(c, a, key, title, value, action);
+        return new Item(r.view, r.value);
     }
 
     public static Item plain(LinearLayout c, String title, String value) {
@@ -132,17 +99,29 @@ public final class TermUi {
 
     public static void gap(LinearLayout c, int dp) {
         View v = new View(c.getContext());
-        c.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(c.getContext(), dp)));
+        c.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(c.getContext(), dp)));
     }
 
     public static void note(LinearLayout c, String s, int color, float sp) {
-        TextView t = text(c.getContext(), s, color, sp, false);
-        t.setPadding(0, dp(c.getContext(), 6), 0, dp(c.getContext(), 4));
+        TextView t = MoUi.text(c.getContext(), s, color, sp, false);
+        t.setPadding(0, MoUi.dp(c.getContext(), 6), 0, MoUi.dp(c.getContext(), 4));
         c.addView(t, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     public static void back(Activity a, LinearLayout c, String label) {
+        // 返回键放进标题行左侧，而不是在标题下面另起一行堆积
+        if (lastHeadTop != null && lastHeadTop.getParent() != null) {
+            TextView b = MoUi.text(a, "‹ " + label, MoUi.INK2, 10f, false);
+            b.setLetterSpacing(0.08f);
+            b.setPadding(0, MoUi.dp(a, 6), MoUi.dp(a, 12), MoUi.dp(a, 6));
+            b.setClickable(true);
+            b.setOnClickListener(v -> { MoUi.haptic(v); a.finish(); });
+            lastHeadTop.addView(b, 0);
+            lastHeadTop = null;
+            return;
+        }
         Item i = row(c, a, "‹", label, "", a::finish);
         i.value.setVisibility(View.GONE);
     }

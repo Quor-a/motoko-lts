@@ -40,13 +40,15 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int REQ_STORAGE = 1001;
-    private static final int BG = 0xFF0B0E0D;
-    private static final int PANEL = 0xFF0B0E0D;
-    private static final int TEXT = 0xFFD7DEDA;
-    private static final int DIM = 0xFF75827C;
-    private static final int GREEN = 0xFF69E59A;
-    private static final int CYAN = 0xFF7CDBD7;
-    private static final int RED = 0xFFF07A7A;
+    // 首页原来是纯黑一套，其余页面是暖纸一套 —— 两套语言并存正是"乱"的来源。
+    // 统一到 MoUi 的 editorial 体系：纸色底 + 深墨终端工作面 + 单一绿色信号。
+    private static final int BG = MoUi.BG;
+    private static final int PANEL = 0xFF1D211C;
+    private static final int TEXT = 0xFFE8E4D8;
+    private static final int DIM = 0xFF8B9186;
+    private static final int GREEN = 0xFF3F7F66;
+    private static final int CYAN = 0xFF2E5B4E;
+    private static final int RED = MoUi.RED;
     private static final int MAX_LOG = 80000;
     private static final int KEEP_LOG = 55000;
     private static final String PREF = "motoko.term";
@@ -122,7 +124,7 @@ public class MainActivity extends Activity {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(12), dp(6), dp(12), dp(4));
+        root.setPadding(dp(16), dp(8), dp(16), dp(6));
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(false);
@@ -131,7 +133,7 @@ public class MainActivity extends Activity {
         scroll.setClipToPadding(false);
 
         screen = new TextView(this);
-        screen.setBackgroundColor(PANEL);
+        screen.setBackgroundColor(0x00000000);
         screen.setTextColor(TEXT);
         screen.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         screen.setTypeface(Typeface.MONOSPACE);
@@ -169,7 +171,9 @@ public class MainActivity extends Activity {
         });
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setBackgroundColor(PANEL);
+        // 终端工作面：深墨卡 + 圆角 + 内缩，浮在纸色底上，而不是整屏皆黑
+        content.setBackground(round(PANEL, 14f));
+        content.setPadding(dp(12), dp(10), dp(12), dp(10));
         content.addView(screen, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         scroll.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -194,7 +198,7 @@ public class MainActivity extends Activity {
 
         inputRow = new LinearLayout(this);
         inputRow.setOrientation(LinearLayout.HORIZONTAL);
-        inputRow.setBackgroundColor(PANEL);
+        inputRow.setBackgroundColor(MoUi.PANEL2);
         inputRow.setGravity(Gravity.CENTER_VERTICAL);
         inputRow.setPadding(0, dp(5), 0, dp(4));
 
@@ -265,7 +269,7 @@ public class MainActivity extends Activity {
         rail.setPadding(0, 0, 0, dp(1));
         TextView brand = new TextView(this);
         brand.setText("MOAGENT / SYSTEM");
-        brand.setTextColor(DIM);
+        brand.setTextColor(MoUi.MUTED);
         brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
         brand.setTypeface(Typeface.MONOSPACE);
         brand.setLetterSpacing(0.16f);
@@ -282,8 +286,12 @@ public class MainActivity extends Activity {
         rail.addView(gearIcon, new LinearLayout.LayoutParams(dp(36), dp(38)));
         root.addView(rail, 0, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
         View railRule = new View(this);
-        railRule.setBackgroundColor(0xFF24302B);
+        railRule.setBackgroundColor(MoUi.LINE2);
         root.addView(railRule, 1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        MoUi.header(this, root, "MOTOKO LTS", "终端", "墨语言 shell · 直接敲命令", null, null);
+        View hv = root.getChildAt(root.getChildCount() - 1);
+        root.removeView(hv);
+        root.addView(hv, 2);
         setContentView(root);
 
         input.setOnEditorActionListener((v, actionId, event) -> {
@@ -346,6 +354,13 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    private android.graphics.drawable.Drawable round(int color, float radius) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius((int) (radius * getResources().getDisplayMetrics().density + 0.5f));
+        return g;
+    }
+
     private void addKey(String label, int color) {
         TextView k = new TextView(this);
         k.setText(label);
@@ -353,7 +368,8 @@ public class MainActivity extends Activity {
         k.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         k.setTypeface(Typeface.MONOSPACE);
         k.setGravity(Gravity.CENTER);
-        k.setPadding(dp(9), dp(5), dp(9), dp(5));
+        k.setBackground(round(MoUi.PANEL2, 6f));
+        k.setPadding(dp(10), dp(5), dp(10), dp(5));
         k.setClickable(true);
         k.setFocusable(false);
         k.setOnClickListener(v -> onKey(label));
