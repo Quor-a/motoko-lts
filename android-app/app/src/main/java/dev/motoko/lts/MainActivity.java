@@ -448,7 +448,7 @@ public class MainActivity extends Activity {
             labels[i] = (s.id.equals(termSession.id) ? "● " : "○ ") + s.title
                     + "  ·  " + s.cwd + "  ·  " + (s.log.length() / 1024) + "KB";
         }
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
+        AlertDialog.Builder b = new AlertDialog.Builder(this, R.style.MoDialog)
                 .setTitle("终端会话")
                 .setItems(labels, (d, which) -> switchTermSession(all.get(which)))
                 .setPositiveButton("新会话", (d, w) -> newTermSession())
@@ -490,7 +490,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmDeleteTerm() {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.MoDialog)
                 .setTitle("删除当前终端会话？")
                 .setMessage(termSession.title)
                 .setNegativeButton("取消", null)

@@ -38,7 +38,7 @@ public class SettingsActivity extends Activity {
     private static final int CARD = 0xFF101412;
     private static final int INK = 0xFFE8EAE4;
     private static final int MUTED = 0xFF6F776D;
-    private static final int LINE = 0xFFE4DDCE;
+    private static final int LINE = 0xFF202822;
     private static final int ACCENT = 0xFF7FE0A8;
     private static final int COPPER = 0xFFD9A441;
 
@@ -501,7 +501,7 @@ public class SettingsActivity extends Activity {
             PackageInfo pi = getPackageManager().getPackageInfo(SHIZUKU_PKG, 0);
             installed = true; version = pi.versionName;
         } catch (Exception e) { installed = false; }
-        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        AlertDialog.Builder b = new AlertDialog.Builder(this, R.style.MoDialog);
         b.setTitle("Shizuku");
         if (!installed) {
             b.setMessage(t("Shizuku 未安装。\n\n它通过无线调试 / USB 调试启动 ADB 服务，为普通应用提供 shell 级能力。",
@@ -541,7 +541,7 @@ public class SettingsActivity extends Activity {
     private void testShizuku() {
         new Thread(() -> {
             final String out = ShizukuBridge.exec("id");
-            runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Shizuku shell").setMessage(out)
+            runOnUiThread(() -> new AlertDialog.Builder(this, R.style.MoDialog).setTitle("Shizuku shell").setMessage(out)
                     .setPositiveButton(t("关闭", "Close"), null).show());
         }, "moagent-shizuku-test").start();
     }

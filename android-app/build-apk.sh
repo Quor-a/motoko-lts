@@ -18,17 +18,18 @@ if [ -d "$ROOT/app/src/main/assets/vm" ]; then
 fi
 
 rm -rf "$OUT"
-mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res"
+mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res" "$OUT/gen"
 
 "$BT/aapt2" compile --dir "$ROOT/app/src/main/res" -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/base.apk" \
   -I "$AJ" --manifest "$ROOT/app/src/main/AndroidManifest.xml" \
   -A "$ROOT/app/src/main/assets" --auto-add-overlay \
+  --java "$OUT/gen" \
   "$OUT/res.zip"
 
 "$JAVA_HOME/bin/javac" -source 8 -target 8 -encoding UTF-8 \
   -classpath "$AJ":"$ROOT/libs/xz-1.9.jar:$ROOT/libs/shizuku-api.jar:$ROOT/libs/shizuku-provider.jar:$ROOT/libs/shizuku-aidl.jar" \
-  -d "$OUT/classes" $(find "$ROOT/app/src/main/java" -name '*.java')
+  -d "$OUT/classes" $(find "$ROOT/app/src/main/java" "$OUT/gen" -name '*.java')
 
 "$BT/d8" --lib "$AJ" --min-api 24 --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class') "$ROOT/libs/xz-1.9.jar" \

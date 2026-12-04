@@ -225,7 +225,7 @@ public class ChatActivity extends Activity {
         memoryInput.setHintTextColor(0xFF4C544B);
         memoryInput.setTextColor(INK);
         memoryInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        memoryInput.setBackgroundColor(0xFFF3EDE2);
+        memoryInput.setBackgroundColor(MoUi.SURFACE);
         memoryInput.setPadding(dp(8), dp(3), dp(8), dp(3));
         memoryInput.setSingleLine(true);
         memRow.addView(memoryInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -278,7 +278,7 @@ public class ChatActivity extends Activity {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(2), dp(7), dp(2), dp(7));
-            if (s.id.equals(session.id)) row.setBackgroundColor(0xFFF3EDE2);
+            if (s.id.equals(session.id)) row.setBackgroundColor(MoUi.PANEL2);
             LinearLayout text = new LinearLayout(this);
             text.setOrientation(LinearLayout.VERTICAL);
             TextView t = new TextView(this);
@@ -379,7 +379,7 @@ public class ChatActivity extends Activity {
 
     private void confirmDelete(ChatStore.Session s) {
         if (busy) { Toast.makeText(this, "先停止当前任务再删除会话", Toast.LENGTH_SHORT).show(); return; }
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.MoDialog)
                 .setTitle("删除会话？")
                 .setMessage(s.title)
                 .setNegativeButton("取消", null)
@@ -544,7 +544,7 @@ public class ChatActivity extends Activity {
         String[] labels = Lang.zh(this)
                 ? new String[]{"图片", "视频", "文档 / 文件", "截取当前屏幕", "取消"}
                 : new String[]{"Image", "Video", "Document / file", "Capture screen", "Cancel"};
-        AlertDialog d = new AlertDialog.Builder(this).setTitle(
+        AlertDialog d = new AlertDialog.Builder(this, R.style.MoDialog).setTitle(
                 Lang.zh(this) ? "添加内容" : "Add content").setItems(labels, (dd, which) -> {
             if (which == 0) pick("image/*");
             else if (which == 1) pick("video/*");
@@ -2059,7 +2059,7 @@ public class ChatActivity extends Activity {
             thinkText.setLineSpacing(dp(4), 1.0f);
             thinkText.setTextIsSelectable(true);
             thinkText.setPadding(dp(10), dp(8), dp(10), dp(8));
-            thinkText.setBackground(bg(0xFFF4EFE3, 9, 0, 0));
+            thinkText.setBackground(bg(MoUi.SURFACE, 9, 0, 0));
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             tlp.bottomMargin = dp(8);
@@ -2350,7 +2350,7 @@ public class ChatActivity extends Activity {
 
     private void showAttachment(Attachment a) {
         String body = a.text != null && a.text.length() > 0 ? a.text : a.meta();
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.MoDialog)
                 .setTitle(a.name)
                 .setMessage(clip(body, 6000))
                 .setPositiveButton("关闭", null)
@@ -2369,7 +2369,7 @@ public class ChatActivity extends Activity {
             JSONObject args = new JSONObject();
             try { args.put("command", code); } catch (Exception ignored) {}
             ToolRegistry.Result r = ToolRegistry.run(this, "terminal_exec", args);
-            runOnUiThread(() -> new AlertDialog.Builder(this)
+            runOnUiThread(() -> new AlertDialog.Builder(this, R.style.MoDialog)
                     .setTitle(Lang.zh(this) ? "运行结果" : "Output")
                     .setMessage(clip(r.text, 5000))
                     .setPositiveButton("关闭", null).show());

@@ -175,7 +175,7 @@ public class PermissionCenterActivity extends Activity {
 
     private void shizukuAction() {
         if (!shizukuInstalled()) {
-            AlertDialog.Builder b = new AlertDialog.Builder(this);
+            AlertDialog.Builder b = new AlertDialog.Builder(this, R.style.MoDialog);
             b.setTitle("Shizuku");
             b.setMessage(t("还没有安装 Shizuku。它是通过无线调试或 root 启动的 ADB 服务，MoAgent 用它获得 shell 权限。\n\n安装并启动后，回到这里点“请求授权”，Shizuku 里就会出现 MoAgent。",
                     "Shizuku is not installed. It is an ADB service started via wireless debugging or root; MoAgent uses it for shell access.\n\nInstall and start it, then request access here. MoAgent will appear inside Shizuku."));
@@ -185,7 +185,7 @@ public class PermissionCenterActivity extends Activity {
             return;
         }
         if (!ShizukuBridge.available()) {
-            AlertDialog.Builder b = new AlertDialog.Builder(this);
+            AlertDialog.Builder b = new AlertDialog.Builder(this, R.style.MoDialog);
             b.setTitle("Shizuku");
             b.setMessage(t("Shizuku 已安装，但服务没有运行。先在 Shizuku 内启动服务（无线调试或 root），再回来授权。",
                     "Shizuku is installed but its service is off. Start it inside Shizuku (wireless debugging or root), then request access here."));

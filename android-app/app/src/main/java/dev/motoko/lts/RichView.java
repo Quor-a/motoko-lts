@@ -36,7 +36,7 @@ public final class RichView extends LinearLayout {
     public static final int COPPER = 0xFFD9A441;
     public static final int LINE = 0xFF202822;
     public static final int CARD = 0xFF101412;
-    public static final int CODE = 0xFF1E231F;
+    public static final int CODE = 0xFF101412;
 
     private final Activity activity;
     private Actions actions;
@@ -121,7 +121,7 @@ public final class RichView extends LinearLayout {
             if (trim.startsWith(">")) {
                 flush(para);
                 TextView q = body(trim.substring(1).trim(), 14, MUTED);
-                q.setBackgroundColor(0xFFF1ECE0);
+                q.setBackgroundColor(0xFF151A17);
                 q.setPadding(dp(12), dp(8), dp(10), dp(8));
                 addView(q);
                 i++;
@@ -181,7 +181,7 @@ public final class RichView extends LinearLayout {
                     int at = out.length();
                     out.append(src.substring(i + 1, close));
                     out.setSpan(new TypefaceSpan("monospace"), at, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    out.setSpan(new BackgroundColorSpan(0xFFF0EBDD), at, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    out.setSpan(new BackgroundColorSpan(0x337FE0A8), at, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     out.setSpan(new ForegroundColorSpan(ACCENT), at, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = close + 1;
                     continue;
@@ -218,7 +218,7 @@ public final class RichView extends LinearLayout {
     private void addCode(String code, String lang) {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(VERTICAL);
-        card.setBackgroundColor(CODE);
+        card.setBackgroundColor(MoUi.PANEL);
         card.setPadding(dp(1), dp(1), dp(1), dp(1));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -229,7 +229,7 @@ public final class RichView extends LinearLayout {
         head.setOrientation(HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setPadding(dp(10), dp(6), dp(6), dp(6));
-        head.setBackgroundColor(0xFF272D27);
+        head.setBackgroundColor(MoUi.PANEL2);
         TextView tag = new TextView(activity);
         tag.setText(lang.length() == 0 ? "code" : lang.toUpperCase());
         tag.setTextColor(0xFF9FB3A4);
@@ -320,7 +320,7 @@ public final class RichView extends LinearLayout {
     private void addTable(String table) {
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(VERTICAL);
-        box.setBackgroundColor(0xFFF4EFE3);
+        box.setBackgroundColor(0xFF151A17);
         box.setPadding(dp(8), dp(6), dp(8), dp(6));
         TextView tv = new TextView(activity);
         tv.setText(table);

@@ -34,7 +34,7 @@ import java.util.List;
  */
 public final class MoUi {
     public static final int BG = 0xFF0A0C0B;
-    public static final int PANEL = 0xFFFFFDF6;
+    public static final int PANEL = 0xFF101412;
     public static final int PANEL2 = 0xFF1B211D;
     public static final int INK = 0xFFE8EAE4;
     public static final int INK2 = 0xFFA7AEA6;

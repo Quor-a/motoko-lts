@@ -89,7 +89,7 @@ public class LicensesActivity extends Activity {
     }
 
     private void showComponent(LicenseCatalog.Component comp) {
-        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        AlertDialog.Builder b = new AlertDialog.Builder(this, R.style.MoDialog);
         b.setTitle(comp.name);
         b.setMessage("许可证: " + comp.license + "\n\n" + comp.note
                 + "\n\n来源:\n" + comp.source);

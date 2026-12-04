@@ -305,7 +305,7 @@ public class ModelConfigActivity extends Activity {
         input.setTextColor(MoUi.INK);
         input.setHintTextColor(MoUi.MUTED);
         input.setSingleLine(true);
-        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        AlertDialog.Builder b = new AlertDialog.Builder(this, R.style.MoDialog);
         b.setTitle(t("保存配置", "save profile"));
         b.setView(input);
         b.setNegativeButton(t("取消", "cancel"), null);
@@ -342,7 +342,7 @@ public class ModelConfigActivity extends Activity {
                 status.setText(t("已获取 " + models.size() + " 个模型", "fetched " + models.size() + " models"));
                 status.setTextColor(MoUi.GREEN);
                 String[] arr = models.toArray(new String[0]);
-                new AlertDialog.Builder(this).setTitle(t("选择模型", "select model"))
+                new AlertDialog.Builder(this, R.style.MoDialog).setTitle(t("选择模型", "select model"))
                         .setItems(arr, (d, which) -> { model.setText(arr[which]); cfg.model = arr[which]; })
                         .setNegativeButton(t("取消", "cancel"), null).show();
             });
@@ -359,7 +359,7 @@ public class ModelConfigActivity extends Activity {
             runOnUiThread(() -> {
                 status.setText(result);
                 status.setTextColor(result.startsWith("连接成功") ? MoUi.GREEN : MoUi.RED);
-                new AlertDialog.Builder(this).setTitle(t("连接测试", "connection test"))
+                new AlertDialog.Builder(this, R.style.MoDialog).setTitle(t("连接测试", "connection test"))
                         .setMessage(result).setPositiveButton(t("好", "ok"), null).show();
             });
         });

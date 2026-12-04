@@ -194,7 +194,7 @@ public class IdeActivity extends Activity {
             String out = ShizukuBridge.granted() ? ShizukuBridge.exec(code) : fallback(code);
             runOnUiThread(() -> {
                 run.setEnabled(true);
-                new android.app.AlertDialog.Builder(this)
+                new android.app.AlertDialog.Builder(this, R.style.MoDialog)
                         .setTitle("运行结果")
                         .setMessage(out)
                         .setPositiveButton("关闭", null)
