@@ -64,7 +64,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 
 ## 7. 墨语言化进度（谁真的是 mo 写的）
 
-发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.37）：
+发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.38）：
 
 | 组件 | 实现 | 产物 | 状态 |
 |---|---|---|---|
@@ -75,7 +75,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | 多路复用器（窗口/分屏/布局/缩放/改名/持久化 state） | mo | `/usr/lib/motoko/bin/mux` | 已完成（v31） |
 | shell 主体（交互入口 `/usr/bin/msh`） | mo | `/usr/bin/msh`（ELF） | 已完成：`;`/`&&`/`||`、管道、重定向、glob、登录环境（TZ/LANG/boot）全部 mo 自己做 |
 | `/bin/sh`（POSIX 兼容层） | bash（alpine 二进制） | `/bin/sh` → `/bin/bash` | 明确为兼容层：msh 不是 POSIX 解析器，镜像里所有 `#!/bin/sh` 脚本仍走 bash |
-| `motoko pkg` 全部子命令（含 repo/status/build/update，tar+gzip 真打包） | mo | `motoko-pkg` | 已完成 |
+| `motoko pkg`（install 依赖闭包、remove、upgrade、repo/status/build、files/owner/verify，tar+gzip 真打包） | mo | `motoko-pkg` | 已完成（v3：DEPENDS + 版本比较 + 循环检测） |
 | `motoko compat`（status/deb/apk/glibc/path，ar+tar+tar.gz+tar.xz 解包） | mo | `motoko-compat` | 已完成（含 xz 载荷） |
 | SELinux 兼容层（MSP：模式/上下文/labels/审批与审计/策略） | mo | `motoko-mo selinux` | 已完成（17 个命令面，含类型白名单校验） |
 | `motoko` 整机入口（分派/帮助/转发/shell 启动） | mo | `/usr/bin/motoko`（ELF 本体） | 已完成：不再有 bash 入口，帮助文本在 `/usr/share/motoko/help/*.txt`；旧脚本归档 `docs/legacy/motoko.bash` |
@@ -90,6 +90,8 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 终端信封已由 msh 承载（rootfs 5.36 / APK 5.5.49）：`-lc` 多行脚本、`$?`/`$VAR` 展开、`export`/`export -p`（`declare -x K="V"`）、`declare -x`/`declare -f`、`NAME=VALUE` 赋值、`cd` 回写 `PWD`、`/proc/self/environ` 整块继承、glob 支持目录前缀并在 builtin 之前展开。`ShellRunner.shellEntry()` 现已优先 `/usr/bin/msh`，bash 只在 msh 缺失时兜底。
 踩到的坑（都在环上验证过）：`str.mo` 里 `substr()` 的堆指针与 `strcat_i64()` 的 `[24]` 局部队列同名，mo2x 按变量名记维度 → 长度 ≥24 的字符串一律 `OOB` 退出（改名 `nbuf` 解决）；mo2x 的 `print/eprint` 用 stdio 且不 flush，管道下 `echo A; printf B` 输出成 `B A`（已全部 `fflush`）；`SH_ENV` 64 槽在继承父进程 environ 后装满，`HOME/PATH/SHELL` 全被丢弃（扩到 512）；glob 只 `dir_open(".")` 且排在 builtin 之后，`echo /tmp/*.log` 永远字面。
 
+包管理器 v3（rootfs 5.38 / APK 5.5.51）：`manifest` 支持 `DEPENDS=a,b,c`，安装库从 3 列改成 4 列（name/version/files/depends）。`install` 现在做依赖闭包——已装的跳过、仓库里递归找 `<name>-<版本>.mpk`、递归栈按名字去重（10 层上限），命中即报循环依赖而不是无限递归；缺包明确提示要往 `/usr/lib/motoko/repo` 放什么文件。递归会把全局 manifest 缓冲冲掉，所以装本层前重读一次 manifest。版本比较 `ver_cmp` 按数字段走（`1.2.10 > 1.2.9`，不是字符串序）。`repo_best` 在同名多版本里挑最高：`repo_find` 只返回目录扫描到的最后一个，实测会把 1.2.9 当成最新。`upgrade` 遍历已装包，仓库版本更高就重装。改 4 列后 `files`/`owner`/`verify`/`remove`/`list` 的行内解析统一在 TAB 处收尾，否则依赖列会被当成文件路径（`files` 会把 `libfoo,libbar` 列出来、`remove` 删不掉文件、`verify` 报假缺失）。解包临时目录复用前先 `rm_tree`，否则上一轮的 payload 残片会混进新包的文件清单。
+
 原则：**能迁的迁，不迁的不假装**。bash 脚本只保留尚未迁移的运维子命令，且一旦对应 mo 实现就位就改成 `exec` 转发，避免两份逻辑各自漂移（`init` 已按此处理）。新写功能一律进 `motoko-mo`。
 
 ## 8. 下一步
@@ -98,5 +100,6 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 2. zstd 载荷：当前明确拒绝（报错提示先 `zstd -dc`），是否引入 zstd 解码器待定。
 3. arm64 真机上补测 mo 控制面与 `motoko-compat`（xzdec 交叉编译已过，真机未跑）。
 4. msh 无 `printf`/`test`/`case` 内建，靠外部命令；`for/case` 仍是 bash 域。
-5. applet 的 `ls` 对目录仍要调 `/bin/ls` 取长格式（细节格式化不重复造），但语义与退出码由 mo 决定。
-6. `gunzip_file` 4MB 输出上限 —— 大 deb/apk 载荷会明确失败，是否需要堆分配扩容待定。
+5. 包管理器还缺：`remove` 不检查被依赖（删掉别人依赖的包只打印提示）、没有签名/校验和、没有远程仓库（只能放本地 `.mpk`）。
+6. applet 的 `ls` 对目录仍要调 `/bin/ls` 取长格式（细节格式化不重复造），但语义与退出码由 mo 决定。
+7. `gunzip_file` 4MB 输出上限 —— 大 deb/apk 载荷会明确失败，是否需要堆分配扩容待定。
