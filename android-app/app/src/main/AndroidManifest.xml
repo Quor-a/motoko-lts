@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.motoko.lts"
-    android:versionCode="83"
-    android:versionName="5.5.51-mo">
+    android:versionCode="84"
+    android:versionName="5.5.52-mo">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
 
