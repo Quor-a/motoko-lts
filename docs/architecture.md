@@ -64,7 +64,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 
 ## 7. 墨语言化进度（谁真的是 mo 写的）
 
-发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.39）：
+发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.40）：
 
 | 组件 | 实现 | 产物 | 状态 |
 |---|---|---|---|
@@ -73,7 +73,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | `motoko boot`（幂等拉起 init） | mo | `motoko-mo` | 已完成 |
 | `motoko info` | mo | `motoko-mo` | 已完成 |
 | 多路复用器（窗口/分屏/布局/缩放/改名/持久化 state） | mo | `/usr/lib/motoko/bin/mux` | 已完成（v31） |
-| shell 主体（交互入口 `/usr/bin/msh`） | mo | `/usr/bin/msh`（ELF，61KB） | 已完成：`;`/`&&`/`||`、管道、重定向、glob、登录环境；**复合语句 if/while/until/for、test/[、printf 也自己做** |
+| shell 主体（交互入口 `/usr/bin/msh`） | mo | `/usr/bin/msh`（ELF，72KB） | 已完成：`;`/`&&`/`||`、管道、重定向、glob、登录环境；**复合语句 if/while/until/for/case、函数定义与调用、`$( )` 命令替换、`$(( ))` 算术、test/[、printf 也自己做** |
 | `/bin/sh`（POSIX 兼容层） | bash（alpine 二进制） | `/bin/sh` → `/bin/bash` | 明确为兼容层：msh 不是 POSIX 解析器，镜像里所有 `#!/bin/sh` 脚本仍走 bash |
 | `motoko pkg`（install 依赖闭包、remove、upgrade、repo/status/build、files/owner/verify，tar+gzip 真打包） | mo | `motoko-pkg` | 已完成（v3：DEPENDS + 版本比较 + 循环检测） |
 | `motoko compat`（status/deb/apk/glibc/path，ar+tar+tar.gz+tar.xz 解包） | mo | `motoko-compat` | 已完成（含 xz 载荷） |
@@ -96,6 +96,10 @@ msh 复合语句（rootfs 5.39 / APK 5.5.52）：`if/then/elif/else/fi`、`while
 
 踩到的坑：`dir_open()` 对普通文件也返回成功，导致 `[ -f file ]` 恒为假 —— 改用 `dir.mo` 的 `stat_mode()` 判类型（它自带 x86/aarch64 偏移自适应）；`for` 的列表/变量名/词数组原来只有一份全局，嵌套 `for a in x y; do for b in 1 2` 外层永远停在第一轮，改成按嵌套深度分层；`sm_emit` 里曾用函数内数组装关键字表，`store64(&kws, "then")` 在 mo2x 下拿不到有效地址，改成直接顺序比较。
 
+msh 函数 / 命令替换 / 算术（rootfs 5.40 / APK 5.5.53）：`name() { ... }` 支持多行与单行两种写法（单行在解析期按 `{` 与 `; }` 拆段，保持段顺序），参数 `$1..$9`、`$#`、`$@`/`$*` 走环境变量注入并带嵌套深度栈（8 层，`return` 逐层弹出、`$?` 取返回值）；同名函数后定义覆盖前定义。`$( ... )` 由 fork 出的子进程执行整段小脚本、经管道收回 stdout 并去掉尾部换行，`sh_split` 与 `sh_segments` 都按 `$(` 深度屏蔽内层的空格与 `;`/`&&` 切分。`$(( ... ))` 是独立的递归下降求值器：整数、`$var`/裸变量名、`+ - * / %`、`< <= > >= == !=`、`&& || !`、括号与一元负号。
+
+踩到的坑：函数体执行会用同一块 `WB` 行缓冲，`f; g` 这种一行两段的写法里，`g` 的指针会指到函数体残留文本（实测报 `command not found: dy`）—— 调用前按嵌套深度备份 `WB` 与分段表、返回时恢复；`sm_func_head` 只认 `name()` 后跟 `{`，所以 `sm_find_name` 不能拿「0 结尾」的词比较（段首后面还有 `()`）；`for` 的列表若含 `$@` 必须先展开再切词，否则整个 `"$@"` 会被当成一个词；`put_i64` 原实现只处理非负，`$(( -5 + 2 ))` 输出空字符串，补了减号分支；`sm_emit` 尾部曾把 `;` 一并 trim，`;;` 被吃成空段导致 case 找不到分支边界，改成只去空白。
+
 原则：**能迁的迁，不迁的不假装**。bash 脚本只保留尚未迁移的运维子命令，且一旦对应 mo 实现就位就改成 `exec` 转发，避免两份逻辑各自漂移（`init` 已按此处理）。新写功能一律进 `motoko-mo`。
 
 ## 8. 下一步
@@ -103,7 +107,7 @@ msh 复合语句（rootfs 5.39 / APK 5.5.52）：`if/then/elif/else/fi`、`while
 1. ~~`selinux` 兼容入口迁 mo~~ —— 已完成，`msp-lib.sh` 已删除，bash 只剩转发 shim。
 2. zstd 载荷：当前明确拒绝（报错提示先 `zstd -dc`），是否引入 zstd 解码器待定。
 3. arm64 真机上补测 mo 控制面与 `motoko-compat`（xzdec 交叉编译已过，真机未跑）。
-4. msh 仍缺 `case/esac`、函数定义与调用、`$( )` 命令替换、`$(( ))` 算术、`{ }` 块与子 shell；这些是下一步把 `/bin/sh` 真正从 bash 换掉的前置。
+4. msh 已补齐 `case/esac`、函数、`$( )`、`$(( ))`；仍缺 `{ }` 块、子 shell（`( )`）、`break/continue`、`trap`，以及 `"$@"` 的严格分词语义（当前按单 token 展开）。这些是把 `/bin/sh` 真正从 bash 换掉的前置。
 5. 包管理器还缺：`remove` 不检查被依赖（删掉别人依赖的包只打印提示）、没有签名/校验和、没有远程仓库（只能放本地 `.mpk`）。
 6. applet 的 `ls` 对目录仍要调 `/bin/ls` 取长格式（细节格式化不重复造），但语义与退出码由 mo 决定。
 7. `gunzip_file` 4MB 输出上限 —— 大 deb/apk 载荷会明确失败，是否需要堆分配扩容待定。
