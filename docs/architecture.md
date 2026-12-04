@@ -64,7 +64,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 
 ## 7. 墨语言化进度（谁真的是 mo 写的）
 
-发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.41）：
+发行版的判定标准不是"装了个 mo 解释器"，而是**系统主路径由墨语言实现**。当前状态（rootfs 5.42）：
 
 | 组件 | 实现 | 产物 | 状态 |
 |---|---|---|---|
@@ -73,7 +73,7 @@ Ubuntu / Debian / Alpine 不参与系统身份：`/etc/os-release` 写 `ID=motok
 | `motoko boot`（幂等拉起 init） | mo | `motoko-mo` | 已完成 |
 | `motoko info` | mo | `motoko-mo` | 已完成 |
 | 多路复用器（窗口/分屏/布局/缩放/改名/持久化 state） | mo | `/usr/lib/motoko/bin/mux` | 已完成（v31） |
-| shell 主体（交互入口 `/usr/bin/msh`） | mo | `/usr/bin/msh`（ELF，77KB） | 已完成：`;`/`&&`/`||`、管道、重定向、glob、登录环境；**复合语句 if/while/until/for/case、`{ }` 块、子 shell `( )`、break/continue、函数、`$( )`、`$(( ))`、test/[、printf 也自己做** |
+| shell 主体（交互入口 `/usr/bin/msh`） | mo | `/usr/bin/msh`（ELF，84KB） | 已完成：`;`/`&&`/`||`、管道、重定向、`1>&2`/`2>&1`、glob、登录环境；**复合语句 if/while/until/for/case、`{ }` 块、子 shell `( )`、break/continue、函数、`$( )`、`$(( ))`、`${var...}` 参数展开、`"$@"` 严格分词、trap EXIT、test/[、printf 也自己做** |
 | `/bin/sh`（POSIX 兼容层） | bash（alpine 二进制） | `/bin/sh` → `/bin/bash` | 明确为兼容层：msh 不是 POSIX 解析器，镜像里所有 `#!/bin/sh` 脚本仍走 bash |
 | `motoko pkg`（install 依赖闭包、remove、upgrade、repo/status/build、files/owner/verify，tar+gzip 真打包） | mo | `motoko-pkg` | 已完成（v3：DEPENDS + 版本比较 + 循环检测） |
 | `motoko compat`（status/deb/apk/glibc/path，ar+tar+tar.gz+tar.xz 解包） | mo | `motoko-compat` | 已完成（含 xz 载荷） |
@@ -101,6 +101,8 @@ msh 函数 / 命令替换 / 算术（rootfs 5.40 / APK 5.5.53）：`name() { ...
 踩到的坑：函数体执行会用同一块 `WB` 行缓冲，`f; g` 这种一行两段的写法里，`g` 的指针会指到函数体残留文本（实测报 `command not found: dy`）—— 调用前按嵌套深度备份 `WB` 与分段表、返回时恢复；`sm_func_head` 只认 `name()` 后跟 `{`，所以 `sm_find_name` 不能拿「0 结尾」的词比较（段首后面还有 `()`）；`for` 的列表若含 `$@` 必须先展开再切词，否则整个 `"$@"` 会被当成一个词；`put_i64` 原实现只处理非负，`$(( -5 + 2 ))` 输出空字符串，补了减号分支；`sm_emit` 尾部曾把 `;` 一并 trim，`;;` 被吃成空段导致 case 找不到分支边界，改成只去空白。
 
 msh 块 / 子 shell / 循环控制（rootfs 5.41 / APK 5.5.54）：`{ ... }` 在当前 shell 执行（变量回流），`( ... )` fork 子进程执行、父进程取退出码、变量不回流；两种单行写法（`{ x=2; echo $x; }`、`( x=9; echo $x )`）在解析期剥出首尾括并把中间照常切段。`break`/`continue` 带层数（`break 2` 一次跳两层），靠全局计数器冒泡：内层如果体停下后，外层 sm_exec 也要停，否则 `if ...; then continue; fi` 后面的语句照旧执行。
+
+msh 参数展开与真实脚本适配（rootfs 5.42 / APK 5.5.55）：`${var}` 一族（`:-`/`-`/`:=`/`:+`/`:?`/`#`/`##`/`%`/`%%`/`:off:len`/`${#var}`）全部落地，11 条对拍全过。三个真坑：(a) `env_get` 未命中返回 **-1**（不是 0），`memcpy(dst, ..., -1)` 会覆写整片缓冲，必须先夹成 0；(b) 子串分支把 `${a:-def}` 的 `:-` 误认成负偏移，负号必须要求后紧跟数字；(c) i64 数组用表达式下标（`SMLN[i + 1]`）在 mo2x 下不可靠，改 `load64(&SMLN + (i+1)*8)`。函数头 `name()` 与 `{` 分行的 POSIX 写法（`IsError()` 换行 `{`）要单独识别：`sm_func_head` 返回 -2，`sm_func_def` 看下一段首字节是否为 `{`，扫 `}` 时从 `{` 之后起。`"$@"` 要展开成**多个词**，改在 `lib/sh.mo` 的 `sh_split` 里逐参数推 token（`sh_set_args` 由 msh 每次分词前注入）；ARGC=0 时不能留空 token。行内 `;` 现在在解析期一律拆段（`$( )`/`$(( ))`/`;;`/`;&` 屏蔽），否则 `f() { echo x; return 3; }` 里的 `return` 会被 `sh_segments` 当普通命令。行尾 `|`/`||`/`&&` 是续行（换行当空格吞掉），但续行后是 `{` 时不合并——块留给 sm_exec 按上一条 `LAST` 决定跑不跑，这样 `A ||` 换行 `{ ... }` 的写法语义才对。
 
 踩到的坑：函数定义扫 `}` 收尾时会把函数体里 `{ ... }` 块自己的 `}` 当函数结束，后面的 `}` 就成了孤立命令（实测报 `command not found: }`）—— 改成按 `{`/`}` 深度配对；`while` 的循环条件原来只在进入循环前拷一次到 CND，而 `if`/`case` 也拿 CND 当条件缓冲，体内有 `if` 时第二轮就拿着上一次 if 的条件去判（实测 `while [ $n -lt 5 ]` 只跑一轮）—— 改成每轮重拷。
 
