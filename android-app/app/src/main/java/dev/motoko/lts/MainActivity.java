@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
     // 统一到 MoUi 的 editorial 体系：纸色底 + 深墨终端工作面 + 单一绿色信号。
     private static final int BG = MoUi.BG;
     private static final int PANEL = 0xFF1D211C;
-    private static final int TEXT = 0xFFE8E4D8;
+    private static final int TEXT = 0xFFE8EAE4;
     private static final int DIM = 0xFF8B9186;
     private static final int GREEN = 0xFF3F7F66;
     private static final int CYAN = 0xFF7FE0A8;

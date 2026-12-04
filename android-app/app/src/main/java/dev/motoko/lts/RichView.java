@@ -232,7 +232,7 @@ public final class RichView extends LinearLayout {
         head.setBackgroundColor(MoUi.PANEL2);
         TextView tag = new TextView(activity);
         tag.setText(lang.length() == 0 ? "code" : lang.toUpperCase());
-        tag.setTextColor(0xFF9FB3A4);
+        tag.setTextColor(0xFF6F776D);
         tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         tag.setTypeface(Typeface.MONOSPACE);
         tag.setLetterSpacing(0.12f);
@@ -262,7 +262,7 @@ public final class RichView extends LinearLayout {
         tv.setText(highlight(code, lang));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tv.setTypeface(Typeface.MONOSPACE);
-        tv.setTextColor(0xFFE6E1D5);
+        tv.setTextColor(0xFFE8EAE4);
         tv.setIncludeFontPadding(false);
         tv.setPadding(dp(12), dp(10), dp(12), dp(12));
         tv.setLineSpacing(dp(3), 1.0f);
@@ -276,7 +276,7 @@ public final class RichView extends LinearLayout {
         TextView t = new TextView(activity);
         t.setText(label);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        t.setTextColor(0xFFC9D6CB);
+        t.setTextColor(0xFFA7AEA6);
         t.setPadding(dp(8), dp(4), dp(8), dp(4));
         t.setClickable(true);
         t.setOnClickListener(v -> { MoUi.haptic(v); r.run(); });
@@ -291,11 +291,11 @@ public final class RichView extends LinearLayout {
 
     private SpannableStringBuilder highlight(String code, String lang) {
         SpannableStringBuilder b = new SpannableStringBuilder(code);
-        int base = 0xFFE6E1D5;
+        int base = 0xFFE8EAE4;
         b.setSpan(new ForegroundColorSpan(base), 0, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         String l = lang == null ? "" : lang.toLowerCase();
         if (l.equals("json")) {
-            color(b, "\\\"([^\\\"]*)\\\"\\s*:", 0xFFB9D7C4);
+            color(b, "\\\"([^\\\"]*)\\\"\\s*:", 0xFF7FE0A8);
             color(b, ":\\s*\\\"([^\\\"]*)\\\"", 0xFFD9C08F);
             color(b, "(true|false|null|\\d+)", 0xFFD6A77A);
         } else {
